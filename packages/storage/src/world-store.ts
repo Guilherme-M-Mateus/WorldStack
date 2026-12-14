@@ -321,12 +321,11 @@ export class WorldStore {
     if (!entry) throw new StorageError(`No entity ${id}`);
     removeEntity(this.index, id);
     this.releaseEntity(id);
-    this.queue.push(async () => {
+    await this.queue.run(async () => {
       await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
       await this.db.run('DELETE FROM links WHERE src = ?', [id]);
       await this.db.run('DELETE FROM search WHERE id = ?', [id]);
     });
-    await this.flush();
   }
 
   async listTrash(): Promise<TrashItem[]> {
@@ -339,9 +338,8 @@ export class WorldStore {
     this.#assertWritable();
     const doc = await this.entity(id);
     restoreEntry(this.index, doc);
-    this.queue.push(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
     this.#scheduleReindex(id, doc);
-    await this.flush();
+    await this.queue.run(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
     return doc;
   }
 
@@ -350,9 +348,9 @@ export class WorldStore {
     this.#assertWritable();
     if (getEntry(this.index, id)) throw new StorageError('Only trashed entities can be purged');
     this.releaseEntity(id);
+    // Rows first, then the trash row: if the second step fails the entity stays in the trash and can be purged again.
     await this.store.purge(entityDocName(id));
-    this.queue.push(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
-    await this.flush();
+    await this.queue.run(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
   }
 
   /** Stores bytes once under their sha256 and returns the hash (the value image fields hold). */
@@ -369,8 +367,7 @@ export class WorldStore {
       await fs.writeFile(`${path}.tmp`, bytes);
       await fs.rename(`${path}.tmp`, path);
     }
-    this.queue.push(() => this.db.run('INSERT OR IGNORE INTO assets (hash, ext, size) VALUES (?, ?, ?)', [hash, ext, bytes.length]));
-    await this.flush();
+    await this.queue.run(() => this.db.run('INSERT OR IGNORE INTO assets (hash, ext, size) VALUES (?, ?, ?)', [hash, ext, bytes.length]));
     return hash;
   }
 

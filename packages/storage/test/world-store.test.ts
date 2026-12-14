@@ -330,6 +330,25 @@ describe('unwritten updates', () => {
     await again.close();
   });
 
+  it('does not let explicit writes report or consume earlier background errors (I1)', async () => {
+    const { world, failing, person } = await failingWorld();
+    const a = await world.createEntity(person.id, 'A');
+    const bid = entityMeta(await world.createEntity(person.id, 'B')).id;
+    await world.flush();
+    failing.on = true;
+    write(a, 'x');
+    await world.search('zz'); // waits for the failing write without consuming its error
+    failing.on = false;
+    await world.trashEntity(bid);
+    await world.restoreEntity(bid);
+    await world.trashEntity(bid);
+    await world.purgeEntity(bid);
+    await world.putAsset(new Uint8Array([1, 2]), 'png');
+    expect(getEntry(world.index, bid)).toBeUndefined();
+    await expect(world.flush()).rejects.toThrow('injected');
+    await world.close();
+  });
+
   it('keeps a failed edit when the doc is released and reloaded (C2)', async () => {
     const { dir, world, failing, person } = await failingWorld();
     const doc = await world.createEntity(person.id, 'Aria');
