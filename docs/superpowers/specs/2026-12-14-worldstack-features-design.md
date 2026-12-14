@@ -83,7 +83,9 @@ Dates come from context; the GM never fills in a start/end form to create or cha
 
 ### Players and the future
 
-Players view the world at the campaign date or earlier; later dates are spoilers and are blocked by default. A GM can allow players to view later dates per world. Combined with §A, a player sees only facts they have been shown, as they were at the chosen date.
+Players view the world at the campaign date or earlier; later dates are spoilers and are hidden by default. A GM can allow players to view later dates per world. Combined with §A, a player sees only facts they have been shown, as they were at the chosen date.
+
+**This is a display rule, not a secret** (decided in plan 5b): sync sends whole documents, so a field's future-dated values do reach players' devices; the app never shows them, but a player inspecting their files could. Anything that would truly spoil the game belongs in a GM secret (§A), which never reaches players' machines.
 
 ### Markdown mirror
 
@@ -104,18 +106,18 @@ Timelines are written in frontmatter as lists, e.g. `Ruler: [{ value: "[[House V
 
 ### Doc layout
 
-The server checks every doc request against role and doc name and refuses anything not listed for that role.
+The server checks every doc request against role and doc name and refuses anything not listed for that role. Every server doc name starts with the world id (plan 5b), so each doc belongs to exactly one world. Viewers receive only the index, public entity docs and the journal, all read-only.
 
 | Doc | Contains | Received by |
 |---|---|---|
 | `<world>/index` | Public types and entities | All members |
 | `<world>/gm-index` | Secret entities and types | Owner, GM |
-| `entity/<id>` | Public fields and body | All members |
-| `entity/<id>/gm` | GM-only fields (FieldDef flag `gmOnly`) and secret body blocks | Owner, GM |
+| `<world>/entity/<id>` | Public fields and body | All members; players write only entities they own |
+| `<world>/entity/<id>/gm` | GM-only fields (FieldDef flag `gmOnly`) and secret body blocks | Owner, GM |
 | `<world>/known/<userId>` | Content revealed to that player only | That player, owner, GM |
 | `<world>/journal` | Party journal | All members; players, GMs and owner write |
 | `<world>/notes/<userId>` | Private notes | That user; owner/GM only if the user enables "GM can read my notes" (default off) |
-| `map/<id>/gm` | Secret map features and fog (§C) | Owner, GM |
+| `<world>/map/<id>/gm` | Secret map features and fog (§C) | Owner, GM |
 
 ### Reveals
 

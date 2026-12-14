@@ -126,7 +126,7 @@ The mirror runs for both local and synced worlds (synced worlds mirror their loc
 
 ## 4. Sync & server
 
-**Connection:** one WebSocket per server, multiplexing all docs. Doc names: `<worldId>/index`, `<worldId>/entity/<entityId>`. Assets over HTTP: `PUT/GET /worlds/:id/assets/:hash`.
+**Connection:** one WebSocket per server, multiplexing all docs. Doc names: `<worldId>/index`, `<worldId>/entity/<entityId>`, and the per-role docs of features spec §A, all prefixed with the world id. Assets over HTTP: `PUT/GET /worlds/:id/assets/:hash`.
 
 **Auth:**
 1. HTTP login returns a short-lived access token and a refresh token; desktop stores them in the OS keychain.
