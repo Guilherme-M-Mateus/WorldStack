@@ -124,6 +124,10 @@ export function changeFieldKind(
   const before = readField(f);
   checkField(kind, before.label, options);
   const after: FieldDef = { ...before, kind, options };
+  const given = new Set(entityDocs.map((d) => d.getMap('meta').get('id')));
+  for (const [id, e] of index.getMap<YMap>('entities')) {
+    if (e.get('typeId') === typeId && !given.has(id)) throw new ValidationError(`Missing entity doc: ${id}`);
+  }
   let converted = 0;
   let flagged = 0;
   for (const doc of entityDocs) {

@@ -56,9 +56,20 @@ describe('types', () => {
     expect(result).toEqual({ converted: 1, flagged: 1 });
     expect(getFieldValues(a)[fieldId]).toBe(3);
     expect(getFieldValues(b)[fieldId]).toBe('ninth');
-    expect(attentionFields(b)[fieldId]).toMatch(/Could not convert/);
+    expect(attentionFields(index, b)[fieldId]).toMatch(/Could not convert/);
     setField(index, b, fieldId, 9); // fixing the value clears the flag
-    expect(attentionFields(b)).toEqual({});
+    expect(attentionFields(index, b)).toEqual({});
+  });
+
+  it('kind change requires a doc for every entity of the type, before mutating', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'text' }] });
+    const fieldId = t.fields[0]!.id;
+    const a = createEntity(index, t.id, 'Fireball').doc;
+    createEntity(index, t.id, 'Wish');
+    setField(index, a, fieldId, '3');
+    expect(() => changeFieldKind(index, t.id, fieldId, 'number', {}, [a])).toThrow(ValidationError);
+    expect(getType(index, t.id)!.fields[0]!.kind).toBe('text');
+    expect(getFieldValues(a)[fieldId]).toBe('3');
   });
 
   it('blocks deleting a type that is in use', () => {

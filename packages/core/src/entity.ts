@@ -133,9 +133,17 @@ export function orphanFields(index: Y.Doc, doc: Y.Doc): Record<string, unknown> 
   return Object.fromEntries(Object.entries(getFieldValues(doc)).filter(([k]) => !known.has(k)));
 }
 
-/** fieldId → reason, for values that need the user's attention (e.g. failed kind conversion). */
-export function attentionFields(doc: Y.Doc): Record<string, string> {
-  return doc.getMap('attention').toJSON() as Record<string, string>;
+/**
+ * fieldId → reason, for values that need the user's attention: stored flags (e.g. failed kind conversion)
+ * plus any value that no longer fits its field, since concurrent edits can invalidate values without a flag.
+ */
+export function attentionFields(index: Y.Doc, doc: Y.Doc): Record<string, string> {
+  const values = getFieldValues(doc);
+  const out: Record<string, string> = {};
+  for (const f of getType(index, entityMeta(doc).typeId)?.fields ?? []) {
+    if (f.id in values && validateFieldValue(f, values[f.id]) !== null) out[f.id] = `Value does not match field kind ${f.kind}`;
+  }
+  return { ...out, ...(doc.getMap('attention').toJSON() as Record<string, string>) };
 }
 
 /** Rich-text body (ProseMirror/TipTap via y-prosemirror). Mentions are `mention` elements with an `entityId` attribute. */

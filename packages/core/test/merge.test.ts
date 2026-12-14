@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  addType, createEntity, entityBody, entityMeta, getEntry, getFieldValues, getType, listEntries, renameEntity, renameField,
+  addType, attentionFields, changeFieldKind, createEntity, entityBody, entityMeta, getEntry, getFieldValues, getType, listEntries, renameEntity, renameField,
   setField, syncEntry,
 } from '../src/index.js';
 
@@ -73,5 +73,21 @@ describe('concurrent edits converge', () => {
     }
     expect(getEntry(indexA, entry.id)).toEqual(getEntry(indexB, entry.id));
     expect(syncEntry(indexA, docA)).toBe(false); // equal: no write
+  });
+
+  it('kind change vs offline setField: the stale value is reported for attention', () => {
+    const indexA = new Y.Doc();
+    const t = addType(indexA, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'text' }] });
+    const fieldId = t.fields[0]!.id;
+    const { doc: docA } = createEntity(indexA, t.id, 'Wish');
+    const indexB = clone(indexA);
+    const docB = clone(docA);
+    changeFieldKind(indexA, t.id, fieldId, 'number', {}, [docA]);
+    setField(indexB, docB, fieldId, 'ninth');
+    sync(indexA, indexB);
+    sync(docA, docB);
+    for (const [index, doc] of [[indexA, docA], [indexB, docB]] as const) {
+      expect(attentionFields(index, doc)).toEqual({ [fieldId]: 'Value does not match field kind number' });
+    }
   });
 });
