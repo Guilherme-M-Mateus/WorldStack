@@ -16,7 +16,8 @@ CREATE TABLE sessions (
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   -- 'used': a rotated refresh token, kept until it expires so a replay can be caught
   kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh', 'used')),
-  expires INTEGER NOT NULL
+  expires INTEGER NOT NULL,
+  rotated INTEGER -- when a 'used' token was rotated
 );
 CREATE INDEX sessions_user ON sessions (user_id);
 CREATE INDEX sessions_expires ON sessions (expires);

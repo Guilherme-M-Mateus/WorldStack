@@ -298,14 +298,25 @@ describe('review fixes', () => {
   });
 
   it('treats a reused refresh token as stolen and ends every session of the user', async () => {
-    const { register, req } = await server();
+    const { register, req, tick } = await server();
     const { refreshToken: stolen } = (await register('victim')).json;
     const other = (await req('POST', '/api/auth/login', { username: 'victim', password: PASSWORD })).json;
     const rotated = (await req('POST', '/api/auth/refresh', { refreshToken: stolen })).json;
+    tick(31_000); // past the grace window
     expect((await req('POST', '/api/auth/refresh', { refreshToken: stolen })).status).toBe(401);
     expect((await req('POST', '/api/auth/refresh', { refreshToken: rotated.refreshToken })).status).toBe(401);
     expect((await req('GET', '/api/me', undefined, rotated.accessToken)).status).toBe(401);
     expect((await req('GET', '/api/me', undefined, other.accessToken)).status).toBe(401);
+  });
+
+  it('lets a just-rotated refresh token fail quietly for 30 s (two windows refreshing at once)', async () => {
+    const { register, req, tick } = await server();
+    const { refreshToken } = (await register('twotabs')).json;
+    const rotated = (await req('POST', '/api/auth/refresh', { refreshToken })).json;
+    tick(29_000);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401);
+    expect((await req('GET', '/api/me', undefined, rotated.accessToken)).status).toBe(200);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken: rotated.refreshToken })).status).toBe(200);
   });
 
   it('keeps at most 20 refresh tokens per user, dropping the oldest', async () => {

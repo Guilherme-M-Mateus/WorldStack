@@ -35,6 +35,7 @@ const WORLD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 1024;
 const MAX_REFRESH = 20;
+const REUSE_GRACE_MS = 30_000;
 
 type Env = { Variables: { user: User } };
 const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
@@ -205,19 +206,20 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     return c.json({ user: userOf(row), ...tokens });
   });
 
-  /** Rotates: the refresh token used here stops working. Using it again ends every session of the user (it was stolen). */
+  /** Rotates: the refresh token used here stops working. Using it again more than 30 s later ends every session of the user (it was stolen). */
   app.post('/api/auth/refresh', async (c) => {
     const b = await body(c);
     if (typeof b?.refreshToken !== 'string') return fail(c, 400, 'refreshToken is required');
     const h = tokenHash(b.refreshToken);
     const result = await tx(async () => {
-      const s = await one<{ user_id: string; kind: string }>("SELECT user_id, kind FROM sessions WHERE token_hash = ? AND kind IN ('refresh', 'used') AND expires > ?", [h, now()]);
+      const s = await one<{ user_id: string; kind: string; rotated: number | null }>("SELECT user_id, kind, rotated FROM sessions WHERE token_hash = ? AND kind IN ('refresh', 'used') AND expires > ?", [h, now()]);
       if (!s) return undefined;
       if (s.kind === 'used') {
-        await db.run('DELETE FROM sessions WHERE user_id = ?', [s.user_id]);
+        // within the grace window it's most likely a second window of the same user refreshing at once
+        if (now() - s.rotated! >= REUSE_GRACE_MS) await db.run('DELETE FROM sessions WHERE user_id = ?', [s.user_id]);
         return undefined;
       }
-      await db.run("UPDATE sessions SET kind = 'used' WHERE token_hash = ?", [h]);
+      await db.run("UPDATE sessions SET kind = 'used', rotated = ? WHERE token_hash = ?", [now(), h]);
       const u = await one<{ id: string; username: string; is_admin: number }>('SELECT id, username, is_admin FROM users WHERE id = ?', [s.user_id]);
       return u && { user: userOf(u), ...(await issue(u.id)) };
     });
