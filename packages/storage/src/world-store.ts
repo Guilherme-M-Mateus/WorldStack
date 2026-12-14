@@ -340,6 +340,7 @@ export class WorldStore {
       await this.#transaction(async () => {
         await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
         await this.db.run('DELETE FROM links WHERE src = ?', [id]);
+        await this.db.run('DELETE FROM anchors WHERE src = ?', [id]);
         await this.db.run('DELETE FROM search WHERE id = ?', [id]);
       });
       removeEntity(this.index, id);

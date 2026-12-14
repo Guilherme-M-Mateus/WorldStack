@@ -95,6 +95,15 @@ describe('changes caused by an event', () => {
     await world.close();
   });
 
+  it('forgets facts of trashed entities, and lists them again once restored', async () => {
+    const { world, siegeId, highmoorId, status } = await warWorld();
+    await world.trashEntity(highmoorId);
+    expect(await world.causedBy(siegeId)).toEqual([]);
+    await world.restoreEntity(highmoorId);
+    expect(await world.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    await world.close();
+  });
+
   it('is rebuilt for worlds saved before the anchors table existed', async () => {
     const dir = await tempDir();
     const { world, siegeId, highmoorId, status } = await warWorld(dir);
