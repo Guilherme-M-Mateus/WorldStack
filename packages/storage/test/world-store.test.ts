@@ -241,6 +241,28 @@ describe('failed writes', () => {
   });
 });
 
+describe('reads after a failed write', () => {
+  it('do not throw or consume the write error', async () => {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    const aria = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(aria).id;
+    await world.flush();
+    failing.on = true;
+    write(aria, 'Unsaved.');
+    expect((await world.search('aria')).map((h) => h.id)).toEqual([id]);
+    expect(await world.backlinks(id)).toEqual([]);
+    expect(await world.listTrash()).toEqual([]);
+    expect(await world.assetPath('0'.repeat(64))).toBeUndefined();
+    expect(world.health.ok).toBe(false);
+    await expect(world.flush()).rejects.toThrow('injected');
+    failing.on = false;
+    await world.close();
+  });
+});
+
 describe('assets', () => {
   it('stores each content once under its sha256', async () => {
     const { dir, world } = await newWorld();

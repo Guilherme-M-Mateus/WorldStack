@@ -234,7 +234,7 @@ export class WorldStore {
   async search(input: string, limit = 20): Promise<SearchHit[]> {
     const q = ftsQuery(input);
     if (!q) return [];
-    await this.flush();
+    await this.queue.idle();
     return this.db.all<SearchHit>(
       `SELECT id, name, snippet(search, 2, '[', ']', '…', 8) AS snippet FROM search WHERE search MATCH ? ORDER BY rank LIMIT ?`,
       [q, limit],
@@ -243,7 +243,7 @@ export class WorldStore {
 
   /** Ids of entities that link to or mention `id`. */
   async backlinks(id: string): Promise<string[]> {
-    await this.flush();
+    await this.queue.idle();
     const rows = await this.db.all<{ src: string }>('SELECT src FROM links WHERE dst = ? ORDER BY src', [id]);
     return rows.map((r) => r.src);
   }
@@ -264,7 +264,7 @@ export class WorldStore {
   }
 
   async listTrash(): Promise<TrashItem[]> {
-    await this.flush();
+    await this.queue.idle();
     return this.db.all<TrashItem>('SELECT id, type_id AS typeId, name, deleted_at AS deletedAt FROM trash ORDER BY deleted_at DESC');
   }
 
@@ -302,6 +302,7 @@ export class WorldStore {
 
   /** Absolute path of a stored asset, or undefined if this world doesn't have it. */
   async assetPath(hash: string): Promise<string | undefined> {
+    await this.queue.idle();
     const [row] = await this.db.all<{ ext: string }>('SELECT ext FROM assets WHERE hash = ?', [hash]);
     return row ? join(internal(this.dir), 'assets', `${hash}.${row.ext}`) : undefined;
   }
