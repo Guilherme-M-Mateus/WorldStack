@@ -282,8 +282,9 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   authed.post('/worlds', async (c) => {
     const b = await body(c);
     const id = b?.id;
-    // control and format characters (bidi marks/overrides, zero-width) could disguise the name in other members' lists
-    const name = typeof b?.name === 'string' ? b.name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim() : '';
+    // control and format characters (bidi marks/overrides, zero-width) could disguise the name in other members' lists;
+    // the zero-width joiner stays because it holds combined emoji together
+    const name = typeof b?.name === 'string' ? b.name.replace(/(?!\u200D)[\p{Cc}\p{Cf}]/gu, '').trim() : '';
     if (typeof id !== 'string' || !WORLD_ID.test(id)) return fail(c, 400, 'id must be the world\'s id');
     if (!name || name.length > 100) return fail(c, 400, 'name must be 1–100 characters');
     const created = await tx(async () => {

@@ -432,6 +432,8 @@ describe('review fixes', () => {
     const id2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     expect((await req('POST', '/api/worlds', { id: id2, name: 'Ash\u200Ffall\u061C\u200B' }, owner)).json.name).toBe('Ashfall'); // RLM, ALM, ZWSP
     expect((await req('POST', '/api/worlds', { id: id2.replace('c', 'd'), name: '\u200F\u200B' }, owner)).status).toBe(400);
+    // the zero-width joiner holds combined emoji together, so it stays
+    expect((await req('POST', '/api/worlds', { id: id2.replace('c', 'e'), name: 'House \u{1F468}\u200D\u{1F469}\u200D\u{1F467}' }, owner)).json.name).toBe('House \u{1F468}\u200D\u{1F469}\u200D\u{1F467}');
   });
 
   it('keeps a committed change when onAccessChange throws', async () => {
