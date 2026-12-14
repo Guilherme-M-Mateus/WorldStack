@@ -76,6 +76,14 @@ export function createApp(opts: ServerOptions): Hono<Env> {
 
   const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
   const hash = opts.hashPassword ?? hashPassword;
+  /** The change is already committed: a failing hook is logged, never turned into a 500. */
+  const accessChanged = (worldId: string, userId: string | null) => {
+    try {
+      opts.onAccessChange?.(worldId, userId);
+    } catch (e) {
+      console.error(e);
+    }
+  };
 
   async function issue(userId: string) {
     const accessToken = newToken();
@@ -279,7 +287,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       await requireRole(id, c.get('user').id, 'Only the owner can delete a world');
       await db.run('DELETE FROM worlds WHERE id = ?', [id]);
     });
-    opts.onAccessChange?.(id, null);
+    accessChanged(id, null);
     return c.body(null, 204);
   });
 
@@ -306,7 +314,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       if (current === 'owner') stop(409, 'The owner\'s role can\'t be changed');
       await db.run('UPDATE members SET role = ? WHERE world_id = ? AND user_id = ?', [role, id, userId]);
     });
-    opts.onAccessChange?.(id, userId);
+    accessChanged(id, userId);
     return c.json({ userId, role });
   });
 
@@ -324,7 +332,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       }
       await db.run('DELETE FROM members WHERE world_id = ? AND user_id = ?', [id, userId]);
     });
-    opts.onAccessChange?.(id, userId);
+    accessChanged(id, userId);
     return c.body(null, 204);
   });
 

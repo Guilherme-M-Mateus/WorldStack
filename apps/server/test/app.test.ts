@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { nodePlatform } from '@worldstack/storage/node';
 import { ACCESS_TTL_MS, createApp, hashPassword, migrateServer } from '../src/index.js';
 
@@ -338,6 +338,21 @@ describe('review fixes', () => {
     const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     expect((await req('POST', '/api/worlds', { id, name: '\u202Eevil\u0000 \u2066map\u2069' }, owner)).json).toEqual({ id, name: 'evil map', role: 'owner' });
     expect((await req('POST', '/api/worlds', { id: id.replace('a', 'b'), name: '\u202A\u0007\u2068 ' }, owner)).status).toBe(400);
+  });
+
+  it('keeps a committed change when onAccessChange throws', async () => {
+    const db = await nodePlatform.openDb(':memory:');
+    await migrateServer(db);
+    const app = createApp({ db, publicUrl: 'https://ws.example', onAccessChange: () => { throw new Error('hook broke'); } });
+    const call = async (method: string, path: string, body?: unknown, token?: string) =>
+      app.request(path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const owner = await (await call('POST', '/api/auth/register', { username: 'owner', password: PASSWORD })).json();
+    await call('POST', '/api/worlds', { id: WORLD, name: 'W' }, owner.accessToken);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await call('DELETE', `/api/worlds/${WORLD}`, undefined, owner.accessToken)).status).toBe(204);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+    expect(await db.all('SELECT * FROM worlds')).toEqual([]);
   });
 
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
