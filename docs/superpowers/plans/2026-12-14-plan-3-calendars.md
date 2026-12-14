@@ -1140,7 +1140,9 @@ git commit -m "feat(core): date fields hold real dates"
 
 ## Done when
 
-- `pnpm typecheck && pnpm test` is clean: `@worldstack/core` 129 passed, `@worldstack/storage` 68 passed.
+> Post-review fixes (see `git log` on `feat/plan-3-calendars`) changed this plan's code: date parsing moved to `parse-date.ts`; "c."/"ca."/"circa " need their dot or space; years before the first era format as "-5 AS" and era-relative years must fall inside their era; "+N months" from intercalary days is fixed; 1-day segments use that year's length; only text converts into dates; cached tables rebuild when a calendar is mutated; `validateCalendar` rejects malformed entries, unclean or numeric names, reserved words and era abbreviations equal to month names; public functions reject non-integer days. A seeded property test checks format→parse over 200 random calendars. Final count: core 224.
+
+- `pnpm typecheck && pnpm test` is clean: `@worldstack/core` 129 passed (224 after review fixes), `@worldstack/storage` 68 passed.
 - CI is green on the PR.
 
 ## Deliberately not in this plan
