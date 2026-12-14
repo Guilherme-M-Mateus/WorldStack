@@ -39,7 +39,7 @@ Calendars are fully custom; nothing assumes Earth.
 - **Natural input** in the world's calendar: `3 Ashmonth 412`, `Ashmonth 412`, `412`, `early 412`, `c. 400`, and relative input against the campaign date: `+3 days`, `-1 week`, `yesterday`. Partial input keeps its precision.
 - The `date` field kind stores a real date (replaces plain text); existing text dates are parsed where possible, the rest kept and flagged "needs attention".
 - **Campaign date:** the current in-world date of the campaign, set by the GM. Run mode has **Advance time** (`+2 days`, `+1 week`, to the next dawn); ending a session also advances it (see below).
-- **Undated but ordered:** a fact may have no date but a position relative to events ("after the Flood, before the Siege"); it sorts correctly on the timeline and can be given a date later.
+- **Undated but ordered** (built with the Timeline view, phase 3): a fact may have no date but a position relative to events ("after the Flood, before the Siege"); it sorts correctly on the timeline and can be given a date later.
 
 ### Dated facts
 
@@ -48,8 +48,8 @@ A **bound** is either a date or an event anchor `{ event: entityId, edge: 'start
 | Fact | How it is dated |
 |---|---|
 | Field value | Any field can hold either a plain value (timeless) or a timeline: a list of `{ range, value }`. No per-field setup is needed. |
-| Existence | Entity meta has an optional `exists` range (born/founded → died/dissolved). |
-| Links and relationships | Link and relationship entries carry an optional range. |
+| Existence | Entity meta has an optional `exists` range (born/founded → died/dissolved), mirrored in the index entry. An Event's `exists` range is when it happens (ongoing = no end); event anchors resolve through it. |
+| Links and relationships | Through their field's timeline: e.g. `Faction` = `[Varn]` until 338, then `[Varn, Free Coast]`. One mechanism for all change over time. |
 | Body text | Top-level blocks carry an optional range; outside it they are hidden at that date. |
 | Map features | Pins, regions, paths, labels and fog carry an optional range; a map can switch base image per range (§C). |
 | Secrets and reveals | Unaffected: knowledge (§A) and time are separate axes. |
