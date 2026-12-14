@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { nodePlatform } from '@worldstack/storage/node';
-import { ACCESS_TTL_MS, createApp, migrateServer } from '../src/index.js';
+import { ACCESS_TTL_MS, createApp, hashPassword, migrateServer } from '../src/index.js';
 
 const WORLD = '01a27457-f324-753e-acab-59317b345dd6';
 const PASSWORD = 'correct horse battery';
@@ -283,6 +283,18 @@ describe('review fixes', () => {
     expect(await req('POST', '/api/worlds', { id: WORLD, name: 'X' }, owner)).toEqual({
       status: 409, json: { error: 'This world is already on this server', code: 'world_id_taken' },
     });
+  });
+
+  it('never hashes a password when sign-up is closed', async () => {
+    const db = await nodePlatform.openDb(':memory:');
+    await migrateServer(db);
+    let hashes = 0;
+    const app = createApp({ db, publicUrl: 'https://ws.example', hashPassword: (p) => (hashes++, hashPassword(p)) });
+    const reg = (username: string) =>
+      app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: PASSWORD }) });
+    expect((await reg('admin')).status).toBe(201);
+    expect((await reg('stranger')).status).toBe(403);
+    expect(hashes).toBe(1);
   });
 
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {

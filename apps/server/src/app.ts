@@ -26,6 +26,8 @@ export interface ServerOptions {
   now?: () => number;
   /** Called after a member's role changes or they lose access, so live connections can be closed (plan 5b). */
   onAccessChange?: (worldId: string, userId: string | null) => void;
+  /** Defaults to argon2id (auth.ts); tests can count calls. */
+  hashPassword?: (password: string) => Promise<string>;
 }
 
 const USERNAME = /^[a-z0-9_.-]{3,32}$/i;
@@ -72,6 +74,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const limiter = new AttemptLimiter(10, 15 * 60_000, now);
 
   const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
+  const hash = opts.hashPassword ?? hashPassword;
 
   async function issue(userId: string) {
     const accessToken = newToken();
@@ -138,12 +141,18 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       return fail(c, 400, `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters`);
     }
     const invite = typeof b?.invite === 'string' ? b.invite : undefined;
-    const passwordHash = await hashPassword(password); // outside the queue: hashing is slow on purpose
-    const result = await tx(async () => {
+    const allowed = async () => {
       const count = (await one<{ n: number }>('SELECT count(*) AS n FROM users'))!.n;
       const inv = invite === undefined ? undefined : await validInvite(invite);
-      const allowed = count === 0 || (await openSignup()) || inv !== undefined;
-      if (!allowed) return 'closed' as const;
+      return count === 0 || (await openSignup()) || inv !== undefined ? { count, inv } : undefined;
+    };
+    // checked before the slow hash so a closed server can't be made to burn CPU, and again in the transaction
+    if (!(await run(allowed))) return fail(c, 403, 'Sign-up is closed on this server; ask for an invite link');
+    const passwordHash = await hash(password); // outside the queue: hashing is slow on purpose
+    const result = await tx(async () => {
+      const ok = await allowed();
+      if (!ok) return 'closed' as const;
+      const { count, inv } = ok;
       if (await one('SELECT id FROM users WHERE username = ?', [username])) return 'taken' as const;
       const user: User = { id: randomUUID(), username, isAdmin: count === 0 };
       await db.run('INSERT INTO users (id, username, password_hash, is_admin, created) VALUES (?, ?, ?, ?, ?)', [user.id, username, passwordHash, user.isAdmin ? 1 : 0, now()]);
