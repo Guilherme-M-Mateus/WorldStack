@@ -18,7 +18,7 @@ Phase 1 ("Core table") is split into plans that each end in working, tested soft
 |---|---|
 | **1. Scaffold + `core`** (this plan) | Monorepo, CI, the data model |
 | 2. `storage` | SQLite persistence per world folder, search/backlink index, snapshots |
-| 3. Server + `sync-client` | Hocuspocus server, accounts, invites, roles and secret-doc access control, sync |
+| 3. Server + `sync-client` | Hocuspocus server, accounts, invites, roles and secret-doc access control, sync. Must include a whole-state validator (`validateIndex`, `validateEntityDoc`) run on every incoming update, because clients send raw Yjs updates rather than calling `core` functions; it also catches races `core` can't block locally (type deleted while an offline client used it, stale `allowedTypes`, concurrent template installs) |
 | 4. `ui` + desktop shell | Tauri app, Codex design tokens, navigator, entity page with infobox, type editor, layout modes |
 | 5. Markdown mirror | Two-way folder mirror |
 | 6. `ai` | Tools, proposal queue, provider adapters, MCP server |
@@ -146,16 +146,20 @@ packages:
 }
 ```
 
-- [ ] **Step 4: Install**
+- [ ] **Step 4: Ignore dependencies**
+
+Append `node_modules/` as a new line to `.gitignore`.
+
+- [ ] **Step 5: Install**
 
 Run: `pnpm install`
 
 Expected: ends with `Done in …s using pnpm v12.29.0` and creates `pnpm-lock.yaml`.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add package.json pnpm-workspace.yaml tsconfig.base.json pnpm-lock.yaml packages/core/package.json packages/core/tsconfig.json
+git add .gitignore package.json pnpm-workspace.yaml tsconfig.base.json pnpm-lock.yaml packages/core/package.json packages/core/tsconfig.json
 git commit -m "chore: scaffold pnpm monorepo and core package"
 ```
 
@@ -203,7 +207,7 @@ describe('world', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/world.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -409,7 +413,7 @@ describe('convertValue', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/values.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -693,7 +697,7 @@ describe('entities', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/types.test.ts test/entity.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -1080,7 +1084,7 @@ describe('extractLinks', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/links.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -1174,7 +1178,7 @@ describe('default templates', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/templates.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -1411,7 +1415,9 @@ Expected: the CI run finishes green.
 
 ## Done when
 
-- `pnpm typecheck && pnpm test` is clean with 50 passing tests.
+> Post-review fixes (see git log on feat/plan-1-core) changed some signatures, e.g. `attentionFields(index, doc)` and new `syncEntry(index, doc)`, `TOUCH_INTERVAL_MS`; the code in the tasks above is the pre-review version.
+
+- `pnpm typecheck && pnpm test` is clean with 76 passing tests (50 from the tasks + 26 from post-review fixes).
 - CI is green on `main`.
 - `@worldstack/core` exports: `SCHEMA_VERSION`, `FIELD_KINDS`, `ValidationError`, `newId`, `initWorld`, `getWorldMeta`, `worldAccess`, `validateFieldValue`, `convertValue`, `addType`, `getType`, `listTypes`, `addField`, `renameField`, `removeField`, `changeFieldKind`, `removeType`, `createEntity`, `getEntry`, `listEntries`, `removeEntity`, `renameEntity`, `setField`, `getFieldValues`, `orphanFields`, `attentionFields`, `entityBody`, `entityMeta`, `extractLinks`, `DEFAULT_TEMPLATES`, `installDefaultTemplates`, and the types in `schema.ts`.
 
