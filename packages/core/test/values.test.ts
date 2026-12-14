@@ -8,7 +8,7 @@ const HASH = 'a'.repeat(64);
 describe('validateFieldValue', () => {
   it.each([
     [f('text'), 'hi'],
-    [f('date'), 'Year 312'],
+    [f('date'), { day: 312, precision: 'year', circa: false }],
     [f('number'), 3.5],
     [f('boolean'), false],
     [f('select', { choices: ['A', 'B'] }), 'B'],
@@ -23,6 +23,8 @@ describe('validateFieldValue', () => {
 
   it.each([
     [f('text'), 3],
+    [f('date'), 'Year 312'],
+    [f('date'), { day: 1.5, precision: 'day', circa: false }],
     [f('number'), Number.NaN],
     [f('number'), '3'],
     [f('boolean'), 'true'],

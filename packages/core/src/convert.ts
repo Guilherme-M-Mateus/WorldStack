@@ -1,10 +1,19 @@
+import { isWorldDate } from './dates.js';
+import type { WorldDate } from './dates.js';
 import type { FieldDef } from './schema.js';
 import { validateFieldValue } from './validate.js';
 
 export type Conversion = { ok: true; value: unknown } | { ok: false };
 
-const toText = (v: unknown): string | undefined => {
+/** Reads and writes dates as text in the world's default calendar; without it, dates don't convert to or from text. */
+export interface DateText {
+  parse(text: string): WorldDate | undefined;
+  format(date: WorldDate): string;
+}
+
+const toText = (v: unknown, dates?: DateText): string | undefined => {
   if (typeof v === 'string') return v;
+  if (isWorldDate(v)) return dates?.format(v);
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v.join(', ');
   return undefined;
@@ -14,7 +23,7 @@ const toText = (v: unknown): string | undefined => {
  * Convert a stored value to fit `to`. Never guesses: anything ambiguous returns { ok: false },
  * and the caller keeps the original value and flags it (foundation spec §2).
  */
-export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: FieldDef): Conversion {
+export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: FieldDef, dates?: DateText): Conversion {
   if (value === null || value === undefined) return { ok: true, value: null };
   // link and image hold ids/hashes that mean nothing as other kinds, and vice versa
   if ((fromKind === 'link' || fromKind === 'image' || to.kind === 'link' || to.kind === 'image') && fromKind !== to.kind) {
@@ -23,9 +32,14 @@ export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: Fie
   let out: unknown;
   switch (to.kind) {
     case 'text':
-    case 'date':
-      out = toText(value);
+      out = toText(value, dates);
       break;
+    case 'date': {
+      // older worlds stored dates as text; those parse like any other text
+      const text = isWorldDate(value) ? undefined : toText(value);
+      out = isWorldDate(value) ? value : text !== undefined ? dates?.parse(text) : undefined;
+      break;
+    }
     case 'number': {
       const s = typeof value === 'string' ? value.trim() : '';
       out = typeof value === 'number' ? value : /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : undefined;
@@ -37,7 +51,7 @@ export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: Fie
       break;
     }
     case 'select':
-      out = toText(value);
+      out = toText(value, dates);
       break;
     case 'list':
       out = Array.isArray(value)
