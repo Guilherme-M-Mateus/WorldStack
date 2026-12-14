@@ -34,18 +34,18 @@ The sync server (old plan 5) is split into four plans, each ending in working, t
 - **Requests are limited to 64 KB** (JSON only here; documents go through sync in 5b).
 - **No server entry point yet:** running the server (env config, `serve()`, build) belongs to plan 5d.
 - **First run:** whoever registers first on a fresh server becomes its admin. Plan 5d's deployment must close that window (e.g. an `ADMIN_SETUP_TOKEN` env var required for the first sign-up).
-- **Post-review changes:** an invite is consumed at sign-up (joins its world in the same transaction); a login attempt is counted before the password check (parallel guesses stay limited); a member the owner removed can't rejoin through the same invite; world ids must be UUIDs and a taken id answers `code: "world_id_taken"`; reusing a rotated refresh token ends all the user's sessions; invite links carry the token in the URL fragment; POST/PUT bodies must be JSON (415); at most 20 refresh tokens per user. Also: role checks run in the same transaction as the write, non-members always get 404, and world names lose control and bidi characters.
+- **Post-review changes:** an invite is consumed at sign-up (joins its world in the same transaction); a login attempt is counted before the password check (parallel guesses stay limited); a member the owner removed can't rejoin through the same invite; world ids must be UUIDs and a taken id answers `code: "world_id_taken"`; reusing a rotated refresh token more than 30 s after rotation ends all the user's sessions (within 30 s it's just a 401: two windows refreshing at once); a dead invite at sign-up answers 410 and creates no account, even with open sign-up; invite links carry the token in the URL fragment; POST/PUT bodies must be JSON (415; bodyless requests such as logout need no Content-Type); at most 20 refresh tokens per user. Also: role checks run in the same transaction as the write, non-members always get 404, and world names lose control and bidi characters.
 
 ## HTTP API
 
-All bodies are JSON; POST and PUT without `Content-Type: application/json` get 415. Errors are `{ "error": "…" }` with the status shown. Non-members of a world get 404 on every world route.
+All bodies are JSON; a POST or PUT with a body (non-zero Content-Length or Transfer-Encoding) but without `Content-Type: application/json` gets 415. Errors are `{ "error": "…" }` with the status shown. Non-members of a world get 404 on every world route.
 
 | Method & path | Auth | Does |
 |---|---|---|
 | `GET /api/server` | — | `{ openSignup }` |
-| `POST /api/auth/register` | — | `{ username, password, invite? }` → 201 `{ user, accessToken, refreshToken, accessExpires, joined? }` (`joined: { worldId, role }` when a valid invite was used up); 403 closed, 409 taken |
+| `POST /api/auth/register` | — | `{ username, password, invite? }` → 201 `{ user, accessToken, refreshToken, accessExpires, joined? }` (`joined: { worldId, role }` when a valid invite was used up); 403 closed, 409 taken, 410 the invite given is expired, used up or unknown (even with open sign-up) |
 | `POST /api/auth/login` | — | `{ username, password }` → tokens; 401, 429 |
-| `POST /api/auth/refresh` | — | `{ refreshToken }` → new tokens (old refresh token stops working; reusing it ends every session of the user); 401 |
+| `POST /api/auth/refresh` | — | `{ refreshToken }` → new tokens (old refresh token stops working; reusing it more than 30 s after rotation ends every session of the user); 401 |
 | `POST /api/auth/logout` | user | ends every session of the user → 204 |
 | `GET /api/me` | user | the user |
 | `PUT /api/admin/settings` | admin | `{ openSignup }` |
