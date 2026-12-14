@@ -160,7 +160,10 @@ export class WorldStore {
   #track(id: string, doc: Y.Doc): void {
     const detachStore = this.store.attach(entityDocName(id), doc);
     const onUpdate = (_u: Uint8Array, origin: unknown) => {
-      if (origin !== FROM_STORAGE) this.#scheduleReindex(id, doc);
+      if (origin === FROM_STORAGE) return;
+      // Synchronously, so the index update is persisted even if the world closes before the reindex runs.
+      if (this.access === 'readwrite') syncEntry(this.index, doc);
+      this.#scheduleReindex(id, doc);
     };
     doc.on('update', onUpdate);
     this.#docs.set(id, {
@@ -212,7 +215,6 @@ export class WorldStore {
     this.queue.push(async () => {
       this.#reindexPending.delete(id);
       if (!getEntry(this.index, id)) return; // trashed meanwhile
-      if (this.access === 'readwrite') syncEntry(this.index, doc);
       const { name } = entityMeta(doc);
       await this.db.exec('BEGIN');
       try {

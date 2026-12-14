@@ -132,6 +132,20 @@ describe('search and backlinks', () => {
   });
 });
 
+describe('index sync on close', () => {
+  it('keeps a direct rename in the index when closing right away', async () => {
+    const { dir, world, person } = await newWorld();
+    const aria = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(aria).id;
+    await world.flush();
+    aria.getMap('meta').set('name', 'Aria Varn');
+    await world.close();
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(getEntry(again.index, id)?.name).toBe('Aria Varn');
+    await again.close();
+  });
+});
+
 describe('trash', () => {
   it('trashes, restores and purges an entity', async () => {
     const { world, person } = await newWorld();
