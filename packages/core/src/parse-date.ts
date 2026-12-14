@@ -1,6 +1,7 @@
 import { fromParts, segmentDays, toParts, yearStart } from './calendar.js';
 import type { CalendarDef } from './calendar.js';
 import { mod } from './dates.js';
+import { ValidationError } from './schema.js';
 import type { Precision, WorldDate } from './dates.js';
 
 /**
@@ -48,9 +49,20 @@ function shift(cal: CalendarDef, from: WorldDate, amount: number, unit: string):
 /**
  * Reads a date as people write it in this calendar: "3 Ashmonth 412", "3rd of Ashmonth 412", "Ashmonth 412",
  * "412", "412 AS", "Year 300, 1st of March", "c. 400", "early 412", and relative to `now`:
- * "+3 days", "-1 week", "+2 months", "today", "yesterday", "tomorrow". Returns undefined if it can't.
+ * "+3 days", "-1 week", "+2 months", "today", "yesterday", "tomorrow". Returns undefined if it can't,
+ * including when the date would be beyond the safe integer day range.
  */
 export function parseDate(cal: CalendarDef, input: string, now?: WorldDate): WorldDate | undefined {
+  try {
+    const date = read(cal, input, now);
+    return date && Number.isSafeInteger(date.day) ? date : undefined;
+  } catch (e) {
+    if (e instanceof ValidationError) return undefined; // e.g. a year so far away its days aren't safe integers
+    throw e;
+  }
+}
+
+function read(cal: CalendarDef, input: string, now?: WorldDate): WorldDate | undefined {
   let text = input.trim().replace(/\s+/g, ' ');
   if (!text) return undefined;
 

@@ -160,3 +160,28 @@ describe('cached tables', () => {
     expect(fromParts(cal, toParts(cal, 60))).toBe(60);
   });
 });
+
+describe('unsafe numbers', () => {
+  it.each([
+    ['toParts with a fractional day', () => toParts(earth, 1.5)],
+    ['toParts with a day beyond safe integers', () => toParts(earth, 2 ** 53)],
+    ['fromParts with a fractional year', () => fromParts(earth, { year: 1.5, segment: 0, day: 1 })],
+    ['fromParts with a fractional month', () => fromParts(earth, { year: 1, segment: 0.5, day: 1 })],
+    ['fromParts with an unsafe year', () => fromParts(earth, { year: 2 ** 60, segment: 0, day: 1 })],
+    ['yearStart with NaN', () => yearStart(earth, NaN)],
+    ['yearStart far beyond safe days', () => yearStart(earth, 2 ** 51)],
+    ['yearLength with a fractional year', () => yearLength(earth, 1.5)],
+    ['formatDate with a fractional day', () => formatDate(earth, date(1.5))],
+    ['formatDate in a day count with NaN', () => formatDate(longNight, date(NaN))],
+    ['weekday with Infinity', () => weekday(earth, Infinity)],
+  ])('refuses %s', (_, call) => {
+    expect(call).toThrow(ValidationError);
+  });
+
+  it('finds the year in a long leap cycle', () => {
+    const long: CalendarDef = { ...ashfall, segments: [{ name: 'A', days: 9, leap: [{ every: 9973, days: 1 }] }, { name: 'B', days: 3 }] };
+    for (const year of [-9973, -1, 1, 2, 4986, 9972, 9973, 9974, 20_000]) {
+      for (const d of [yearStart(long, year), yearStart(long, year + 1) - 1]) expect(toParts(long, d).year).toBe(year);
+    }
+  });
+});

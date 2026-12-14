@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CALENDAR_TEMPLATES, formatDate, formatYear, fromParts, parseDate, toParts, yearStart } from '../src/index.js';
 import type { CalendarDef, WorldDate } from '../src/index.js';
-import { ashfall, date, longNight } from './calendar-fixtures.js';
+import { ashfall, date, earth, longNight } from './calendar-fixtures.js';
 
 describe('parseDate', () => {
   const at = (year: number, segment: number, day: number) => fromParts(ashfall, { year, segment, day });
@@ -167,5 +167,25 @@ describe('1-day segments with leap days', () => {
     const d = date(yearDay(4, 1), 'month');
     expect(formatDate(t13, d)).toBe('Year Day 4');
     expect(parseDate(t13, 'Year Day 4')).toEqual(d);
+  });
+});
+
+describe('input that is refused', () => {
+  const now = date(fromParts(ashfall, { year: 412, segment: 1, day: 30 }));
+
+  it.each(['+99999999999999999999 days', '-99999999999999999999 days', '+9999999999999999 weeks', '+999999999999999 years', '+99999999999999999 months'])(
+    'refuses %j, which leaves the safe day range',
+    (input) => {
+      expect(parseDate(ashfall, input, now)).toBeUndefined();
+    },
+  );
+
+  it('refuses absolute input beyond the safe day range', () => {
+    expect(parseDate(ashfall, '99999999999999999999')).toBeUndefined();
+    expect(parseDate(longNight, 'Day 99999999999999999999')).toBeUndefined();
+  });
+
+  it.each(['March 3, 412', 'c. c. 400'])('refuses %j (not a supported form)', (input) => {
+    expect(parseDate(earth, input)).toBeUndefined();
   });
 });

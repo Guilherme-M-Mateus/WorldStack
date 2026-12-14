@@ -69,7 +69,14 @@ export const segmentDays = (s: Segment, year: number): number =>
 const cycleYears = (cal: CalendarDef): number =>
   cal.segments.flatMap((s) => s.leap ?? []).reduce((acc, r) => lcm(acc, r.every), 1);
 
+/** Public entry points refuse fractional, infinite and unsafe numbers rather than return nonsense. */
+function safe(n: number, what: string): number {
+  if (!Number.isSafeInteger(n)) throw new ValidationError(`${what} must be a whole number within range, not ${n}`);
+  return n;
+}
+
 export function yearLength(cal: CalendarDef, year: number): number {
+  safe(year, 'Year');
   return cal.segments.reduce((sum, s) => sum + segmentDays(s, year), 0);
 }
 
@@ -172,21 +179,29 @@ function tablesFor(cal: CalendarDef): Tables {
 
 /** Absolute day number of the first day of `year`. */
 export function yearStart(cal: CalendarDef, year: number): number {
+  safe(year, 'Year');
   const { cycle, prefix } = tablesFor(cal);
   const q = Math.floor((year - 1) / cycle);
   const r = year - 1 - q * cycle;
-  return cal.epoch + q * prefix[cycle]! + prefix[r]!;
+  return safe(cal.epoch + q * prefix[cycle]! + prefix[r]!, 'The first day of that year');
 }
 
 export function toParts(cal: CalendarDef, day: number): DateParts {
   if (cal.segments.length === 0) throw new ValidationError('Day-count calendars have no years or months');
+  safe(day, 'Day');
   const { cycle, prefix } = tablesFor(cal);
   const cycleDays = prefix[cycle]!;
   const rel = day - cal.epoch;
   const q = Math.floor(rel / cycleDays);
   let rem = rel - q * cycleDays;
+  // binary search: the last year r of the cycle with prefix[r] <= rem
   let r = 0;
-  while (prefix[r + 1]! <= rem) r++;
+  let hi = cycle - 1;
+  while (r < hi) {
+    const mid = (r + hi + 1) >> 1;
+    if (prefix[mid]! <= rem) r = mid;
+    else hi = mid - 1;
+  }
   const year = 1 + q * cycle + r;
   rem -= prefix[r]!;
   for (let i = 0; i < cal.segments.length; i++) {
@@ -198,6 +213,8 @@ export function toParts(cal: CalendarDef, day: number): DateParts {
 }
 
 export function fromParts(cal: CalendarDef, parts: DateParts): number {
+  safe(parts.year, 'Year');
+  safe(parts.segment, 'Month');
   const seg = cal.segments[parts.segment];
   if (!seg) throw new ValidationError(`No month ${parts.segment}`);
   const len = segmentDays(seg, parts.year);
@@ -206,7 +223,7 @@ export function fromParts(cal: CalendarDef, parts: DateParts): number {
   }
   let day = yearStart(cal, parts.year);
   for (let i = 0; i < parts.segment; i++) day += segmentDays(cal.segments[i]!, parts.year);
-  return day + parts.day - 1;
+  return safe(day + parts.day - 1, 'Day');
 }
 
 const ordinal = (n: number) => {
@@ -226,6 +243,7 @@ export function formatYear(cal: CalendarDef, year: number): string {
 }
 
 export function formatDate(cal: CalendarDef, date: WorldDate): string {
+  safe(date.day, 'Day');
   const prefix = date.circa ? 'c. ' : '';
   if (cal.segments.length === 0) return `${prefix}${cal.dayLabel ?? 'Day'} ${date.day - cal.epoch + 1}`;
   const p = toParts(cal, date.day);
@@ -238,6 +256,7 @@ export function formatDate(cal: CalendarDef, date: WorldDate): string {
 }
 
 export function weekday(cal: CalendarDef, day: number): string | undefined {
+  safe(day, 'Day');
   return cal.weekdays.length ? cal.weekdays[mod(day - cal.epoch, cal.weekdays.length)] : undefined;
 }
 
