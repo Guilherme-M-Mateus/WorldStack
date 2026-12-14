@@ -51,6 +51,16 @@ describe('WorldStore lifecycle', () => {
     await again.close();
   });
 
+  it('refuses to open a world that is already open', async () => {
+    const { dir, world } = await newWorld();
+    await world.close();
+    const first = await WorldStore.open(dir, nodePlatform, quiet);
+    await expect(WorldStore.open(dir, nodePlatform, quiet)).rejects.toThrow('This world is open in another window');
+    await first.close();
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    await again.close();
+  });
+
   it('refuses to create over an existing world or open a folder without one', async () => {
     const { dir, world } = await newWorld();
     await world.close();
