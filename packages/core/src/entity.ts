@@ -67,8 +67,13 @@ export function removeEntity(index: Y.Doc, id: string): void {
   entriesOf(index).delete(id);
 }
 
+/** Minimum age of an entry's `updated` before a value edit rewrites it; each write broadcasts an index update. */
+export const TOUCH_INTERVAL_MS = 60_000;
+
 function touch(index: Y.Doc, id: string): void {
-  entriesOf(index).get(id)?.set('updated', Date.now());
+  const e = entriesOf(index).get(id);
+  const now = Date.now();
+  if (e && now - ((e.get('updated') as number | undefined) ?? 0) > TOUCH_INTERVAL_MS) e.set('updated', now);
 }
 
 /** Name lives in both the index entry and the entity doc; always change it here. */

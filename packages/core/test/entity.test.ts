@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import {
-  ValidationError, addType, createEntity, entityMeta, getEntry, getFieldValues, listEntries, renameEntity,
+  TOUCH_INTERVAL_MS, ValidationError, addType, createEntity, entityMeta, getEntry, getFieldValues, listEntries, renameEntity,
   setField,
 } from '../src/index.js';
 import type { TypeDef } from '../src/index.js';
@@ -20,6 +20,10 @@ beforeEach(() => {
       { label: 'Age', kind: 'number' },
     ],
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 const fid = (label: string) => person.fields.find((f) => f.label === label)!.id;
@@ -59,6 +63,22 @@ describe('entities', () => {
     expect(getFieldValues(doc)[fid('Allies')]).toEqual([corin.id]);
     getEntry(index, entry.id)!.owners.push('mallory');
     expect(getEntry(index, entry.id)!.owners).toEqual([]);
+  });
+
+  it('throttles index updated-time writes from setField', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { entry, doc } = createEntity(index, person.id, 'Aria');
+    let updates = 0;
+    index.on('update', () => updates++);
+    vi.setSystemTime(1_000_000 + TOUCH_INTERVAL_MS);
+    setField(index, doc, fid('Age'), 30);
+    expect(updates).toBe(0);
+    expect(getEntry(index, entry.id)!.updated).toBe(1_000_000);
+    vi.setSystemTime(1_000_001 + TOUCH_INTERVAL_MS);
+    setField(index, doc, fid('Age'), 31);
+    expect(updates).toBe(1);
+    expect(getEntry(index, entry.id)!.updated).toBe(1_000_001 + TOUCH_INTERVAL_MS);
   });
 
   it('enforces allowed link target types', () => {
