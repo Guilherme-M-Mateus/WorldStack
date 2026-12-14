@@ -1415,6 +1415,8 @@ Expected: the CI run finishes green.
 
 ## Done when
 
+> Post-review fixes (see git log on feat/plan-1-core) changed some signatures, e.g. `attentionFields(index, doc)` and new `syncEntry(index, doc)`, `TOUCH_INTERVAL_MS`; the code in the tasks above is the pre-review version.
+
 - `pnpm typecheck && pnpm test` is clean with 50 passing tests.
 - CI is green on `main`.
 - `@worldstack/core` exports: `SCHEMA_VERSION`, `FIELD_KINDS`, `ValidationError`, `newId`, `initWorld`, `getWorldMeta`, `worldAccess`, `validateFieldValue`, `convertValue`, `addType`, `getType`, `listTypes`, `addField`, `renameField`, `removeField`, `changeFieldKind`, `removeType`, `createEntity`, `getEntry`, `listEntries`, `removeEntity`, `renameEntity`, `setField`, `getFieldValues`, `orphanFields`, `attentionFields`, `entityBody`, `entityMeta`, `extractLinks`, `DEFAULT_TEMPLATES`, `installDefaultTemplates`, and the types in `schema.ts`.
