@@ -249,6 +249,13 @@ describe('review fixes', () => {
     expect([201, 404]).toContain(inv.status);
   });
 
+  it('reserves a login attempt before the slow password check (parallel guesses stay limited)', async () => {
+    const { register, req } = await server();
+    await register('victim');
+    const res = await Promise.all(Array.from({ length: 40 }, () => req('POST', '/api/auth/login', { username: 'victim', password: 'wrong wrong wrong' })));
+    expect(res.filter((r) => r.status !== 429).length).toBeLessThanOrEqual(10);
+  }, 60_000);
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

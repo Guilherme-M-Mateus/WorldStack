@@ -157,11 +157,9 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     const password = typeof b?.password === 'string' ? b.password.slice(0, MAX_PASSWORD) : '';
     const key = username.toLowerCase();
     if (limiter.blocked(key)) return fail(c, 429, 'Too many failed attempts; try again later');
+    limiter.failed(key); // counted before the slow check, so parallel guesses can't all slip past the limit
     const row = await run(() => one<{ id: string; username: string; is_admin: number; password_hash: string }>('SELECT * FROM users WHERE username = ?', [username]));
-    if (!(await checkPassword(row?.password_hash, password)) || !row) {
-      limiter.failed(key);
-      return fail(c, 401, 'Wrong username or password');
-    }
+    if (!(await checkPassword(row?.password_hash, password)) || !row) return fail(c, 401, 'Wrong username or password');
     limiter.reset(key);
     const tokens = await tx(() => issue(row.id));
     return c.json({ user: userOf(row), ...tokens });
