@@ -84,11 +84,11 @@ function read(cal: CalendarDef, input: string, now?: WorldDate): WorldDate | und
     return m ? { day: cal.epoch + Number(m[1]) - 1, precision: 'day', circa } : undefined;
   }
 
+  // "early 412"; anything else starting with early/mid/late may be a month name ("Early Frost 412")
   const part = /^(early|mid|late) (.+)$/i.exec(text);
-  if (part) {
-    const year = parseDate(cal, part[2]!);
-    if (!year || year.precision !== 'year') return undefined;
-    const y = toParts(cal, year.day).year;
+  const partYear = part && parseDate(cal, part[2]!);
+  if (part && partYear?.precision === 'year') {
+    const y = toParts(cal, partYear.day).year;
     const months = cal.segments.map((s, i) => ({ s, i })).filter((m) => !m.s.intercalary);
     const pick = { early: 0, mid: Math.floor((months.length - 1) / 2), late: months.length - 1 }[part[1]!.toLowerCase() as 'early'];
     return { day: fromParts(cal, { year: y, segment: months[pick]!.i, day: 1 }), precision: 'month', circa: true };

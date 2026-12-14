@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CALENDAR_TEMPLATES, formatDate, formatYear, fromParts, parseDate, toParts, yearStart } from '../src/index.js';
+import {
+  CALENDAR_TEMPLATES, formatDate, formatYear, fromParts, parseDate, segmentDays, toParts, validateCalendar, yearStart,
+} from '../src/index.js';
 import type { CalendarDef, WorldDate } from '../src/index.js';
 import { ashfall, date, earth, longNight } from './calendar-fixtures.js';
 
@@ -187,5 +189,108 @@ describe('input that is refused', () => {
 
   it.each(['March 3, 412', 'c. c. 400'])('refuses %j (not a supported form)', (input) => {
     expect(parseDate(earth, input)).toBeUndefined();
+  });
+});
+
+describe('month names starting with early, mid or late', () => {
+  it('reads them as months, not as part of a year', () => {
+    const cal: CalendarDef = { ...ashfall, segments: [{ name: 'Early Frost', days: 30 }, { name: 'Late Ash', days: 30 }] };
+    const d = date(fromParts(cal, { year: 412, segment: 0, day: 1 }), 'month');
+    expect(formatDate(cal, d)).toBe('Early Frost 412 AS');
+    expect(parseDate(cal, 'Early Frost 412 AS')).toEqual(d);
+    expect(parseDate(cal, 'late 412')).toEqual(date(fromParts(cal, { year: 412, segment: 1, day: 1 }), 'month', true));
+  });
+});
+
+describe('format → parse round-trips on random calendars', () => {
+  let seed = 20_261_214;
+  const rand = () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31;
+  const int = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
+  const pick = <T>(xs: readonly T[]): T => xs[int(0, xs.length - 1)]!;
+  const WORDS = ['Ash', 'Bloom', 'Cold', 'Candle', 'Crow', 'Circle', 'Frost', 'Harvest', 'Moon', 'Early', 'Late', 'Mid', 'Star', 'Tide', 'Year', 'Day', 'Ca', 'Today'];
+  const ABBRS = ['AS', 'BS', 'CE', 'CR', 'EA', 'YR', 'MA', 'Cy', 'Dz', 'Nx'];
+  const seen = { pastEra: 0, countDown: 0, leapOneDay: 0, intercalaryFirst: 0, intercalaryMid: 0, intercalaryLast: 0, dayCount: 0 };
+
+  function randomCalendar(): CalendarDef {
+    for (;;) {
+      if (rand() < 0.05) {
+        return validateCalendar({ ...longNight, epoch: int(-1000, 1000), dayLabel: pick(['Cycle', 'Count of Days', 'Day', 'Candle']) });
+      }
+      const names = new Set<string>();
+      while (names.size < int(1, 7)) names.add(Array.from({ length: int(1, 3) }, () => pick(WORDS)).join(' '));
+      const segments = [...names].map((name) => ({
+        name,
+        days: rand() < 0.3 ? 1 : int(2, 40),
+        ...(rand() < 0.3 ? { intercalary: true } : {}),
+        ...(rand() < 0.4 ? { leap: Array.from({ length: int(1, 2) }, () => ({ every: int(1, 9), offset: int(-20, 20), days: int(-2, 3) })) } : {}),
+      }));
+      const eras: CalendarDef['eras'] = [];
+      if (rand() < 0.7) {
+        const abbrs = [...ABBRS].sort(() => rand() - 0.5).slice(0, int(1, 3));
+        let start = int(-500, 300);
+        abbrs.forEach((abbr, i) => {
+          eras.push({ name: `Era ${abbr}`, abbr, startYear: start, ...(i < abbrs.length - 1 && rand() < 0.5 ? { countDown: true } : {}) });
+          start += int(1, 300);
+        });
+      }
+      const cal: CalendarDef = { id: 'r', name: 'Random', segments, weekdays: [], eras, moons: [], epoch: int(-100_000, 100_000) };
+      try {
+        return validateCalendar(cal);
+      } catch {
+        // reserved or clashing names, a leap rule that empties a month: try again
+      }
+    }
+  }
+
+  it('reads back every formatted date at every precision', () => {
+    const failures: string[] = [];
+    for (let k = 0; k < 200; k++) {
+      const cal = randomCalendar();
+      const segs = cal.segments;
+      if (!segs.length) seen.dayCount++;
+      if (segs.some((s) => s.days === 1 && s.leap)) seen.leapOneDay++;
+      if (segs[0]?.intercalary) seen.intercalaryFirst++;
+      if (segs.slice(1, -1).some((s) => s.intercalary)) seen.intercalaryMid++;
+      if (segs.length > 1 && segs.at(-1)!.intercalary) seen.intercalaryLast++;
+      if (cal.eras.some((e) => e.countDown)) seen.countDown++;
+
+      const runs: number[] = [];
+      const around = (start: number) => {
+        for (let d = start; d < start + 100; d++) runs.push(d);
+      };
+      if (!segs.length) {
+        around(cal.epoch + int(-500, 500));
+      } else {
+        around(cal.epoch + int(-20_000, 20_000));
+        around(yearStart(cal, int(-50, 50)) - 50);
+        const first = cal.eras[0];
+        if (first) around(yearStart(cal, first.startYear - int(1, 40)) - 50);
+        else around(yearStart(cal, int(-500, -1)));
+      }
+      for (const day of runs) {
+        if (!segs.length) {
+          const d = date(day, 'day', rand() < 0.3);
+          const back = parseDate(cal, formatDate(cal, d));
+          if (JSON.stringify(back) !== JSON.stringify(d)) failures.push(`${k} ${formatDate(cal, d)} → ${JSON.stringify(back)}`);
+          continue;
+        }
+        const p = toParts(cal, day);
+        if (cal.eras[0] && p.year < cal.eras[0].startYear) seen.pastEra++;
+        for (const precision of ['day', 'month', 'year'] as const) {
+          const first = precision === 'day' ? day : precision === 'month' ? fromParts(cal, { ...p, day: 1 }) : yearStart(cal, p.year);
+          const d = date(first, precision, rand() < 0.3);
+          const text = formatDate(cal, d);
+          // a segment with a single day that year has no day number, so a month there reads back as that day
+          const oneDay = precision === 'month' && segmentDays(segs[p.segment]!, p.year) === 1;
+          const expected = oneDay ? { ...d, precision: 'day' } : d;
+          const back = parseDate(cal, text);
+          if (JSON.stringify(back) !== JSON.stringify(expected)) {
+            failures.push(`${k} ${JSON.stringify(cal.segments.map((s) => s.name))} ${JSON.stringify(cal.eras)} ${JSON.stringify(d)} "${text}" → ${JSON.stringify(back)}`);
+          }
+        }
+      }
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+    for (const [feature, count] of Object.entries(seen)) expect(count, feature).toBeGreaterThan(0);
   });
 });
