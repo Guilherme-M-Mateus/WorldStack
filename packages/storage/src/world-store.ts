@@ -58,7 +58,7 @@ export class WorldStore {
     private readonly store: DocStore,
     private readonly detachIndex: () => void,
   ) {
-    this.#indexer = new Indexer(db, queue, index);
+    this.#indexer = new Indexer(db, queue, index, (id, fn) => this.#withDoc(id, fn));
     this.#assets = new Assets(join(internal(dir), 'assets'), platform.fs, db, queue);
   }
 
@@ -210,6 +210,19 @@ export class WorldStore {
     return doc;
   }
 
+  /** Runs `fn` with the loaded doc of `id`, or a temporary one read from storage. Runs inside the queue, so never waits for it. */
+  async #withDoc(id: string, fn: (doc: Y.Doc) => Promise<void>): Promise<void> {
+    const open = this.#docs.get(id);
+    if (open) return fn(open.doc);
+    const doc = new Y.Doc();
+    try {
+      if ((await this.store.load(entityDocName(id), doc)) === 0) throw new StorageError(`No stored data for ${id}`);
+      await fn(doc);
+    } finally {
+      doc.destroy();
+    }
+  }
+
   #track(id: string, doc: Y.Doc): void {
     if (this.access === 'readonly') {
       this.#docs.set(id, { doc, detach: () => {} });
@@ -220,7 +233,7 @@ export class WorldStore {
       if (origin === FROM_STORAGE) return;
       // Synchronously, so the index update is persisted even if the world closes before the reindex runs.
       syncEntry(this.index, doc);
-      this.#indexer.schedule(id, doc);
+      this.#indexer.schedule(id);
     };
     doc.on('update', onUpdate);
     this.#docs.set(id, {
@@ -238,7 +251,7 @@ export class WorldStore {
     const { entry, doc } = createEntity(this.index, typeId, name);
     this.store.saveFull(entityDocName(entry.id), doc);
     this.#track(entry.id, doc);
-    this.#indexer.schedule(entry.id, doc);
+    this.#indexer.schedule(entry.id);
     return doc;
   }
 
@@ -331,7 +344,7 @@ export class WorldStore {
         throw e;
       }
     });
-    this.#indexer.schedule(id, doc);
+    this.#indexer.schedule(id);
     return doc;
   }
 

@@ -683,4 +683,19 @@ describe('failed reindexes', () => {
     expect(world.health).toEqual({ ok: true });
     await world.close();
   });
+
+  it('retries with the reloaded doc after the entity was released', async () => {
+    const { world, failing, aria, id } = await indexedWorld();
+    failing.exec = ['BEGIN'];
+    renameEntity(world.index, aria, 'Brynn');
+    await expect(world.flush()).rejects.toThrow('injected');
+    failing.exec = [];
+    world.releaseEntity(id);
+    const again = await world.entity(id);
+    const flushed = world.flush(); // queues the retry first; the edit joins that pending reindex
+    write(again, 'Lighthouse keeper.');
+    await flushed;
+    expect((await world.search('lighthouse')).map((h) => h.name)).toEqual(['Brynn']);
+    await world.close();
+  });
 });
