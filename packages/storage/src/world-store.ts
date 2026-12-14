@@ -1,21 +1,19 @@
 import * as Y from 'yjs';
 import {
-  createEntity, entityMeta, extractLinks, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity,
-  restoreEntry, syncEntry, worldAccess,
+  createEntity, entityMeta, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity, restoreEntry,
+  syncEntry, worldAccess,
 } from '@worldstack/core';
+import { Assets, copyAssets } from './assets.js';
 import { DocStore, FROM_STORAGE } from './docstore.js';
+import { Indexer } from './indexer.js';
+import type { SearchHit } from './indexer.js';
 import { migrate } from './migrate.js';
 import { EntityLoadError, StorageError, join } from './ports.js';
 import type { Db, Platform } from './ports.js';
 import { Queue } from './queue.js';
 import { snapshotName, snapshotTime, snapshotsToKeep } from './snapshots.js';
-import { ftsQuery, searchableText } from './text.js';
 
-export interface SearchHit {
-  id: string;
-  name: string;
-  snippet: string;
-}
+export type { SearchHit } from './indexer.js';
 
 export interface TrashItem {
   id: string;
@@ -43,13 +41,12 @@ const internal = (dir: string) => join(dir, '.worldstack');
  */
 export class WorldStore {
   readonly #docs = new Map<string, { doc: Y.Doc; detach: () => void }>();
-  readonly #reindexPending = new Set<string>();
   /** Entity loads in progress, so concurrent callers share one doc. */
   readonly #loading = new Map<string, Promise<Y.Doc>>();
   /** The most recent background write error. */
   #lastError: unknown;
-  /** Entities whose search/link rows failed to update; reindexed again on flush. */
-  readonly #reindexFailed = new Map<string, Y.Doc>();
+  readonly #indexer: Indexer;
+  readonly #assets: Assets;
   #closed = false;
 
   private constructor(
@@ -60,7 +57,10 @@ export class WorldStore {
     private readonly queue: Queue,
     private readonly store: DocStore,
     private readonly detachIndex: () => void,
-  ) {}
+  ) {
+    this.#indexer = new Indexer(db, queue, index);
+    this.#assets = new Assets(join(internal(dir), 'assets'), platform.fs, db, queue);
+  }
 
   /** Creates a new, empty world in `dir` (which must not already contain one). */
   static async create(dir: string, opts: { name: string; description?: string }, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
@@ -101,10 +101,7 @@ export class WorldStore {
     try {
       await fs.mkdir(join(internal(newDir), 'assets'));
       await fs.copyFile(join(internal(sourceDir), 'snapshots', snapshot), join(internal(newDir), 'world.sqlite'));
-      const assetsDir = join(internal(sourceDir), 'assets');
-      if (await fs.exists(assetsDir)) {
-        for (const f of await fs.readdir(assetsDir)) if (!f.endsWith('.tmp')) await fs.copyFile(join(assetsDir, f), join(internal(newDir), 'assets', f));
-      }
+      await copyAssets(fs, join(internal(sourceDir), 'assets'), join(internal(newDir), 'assets'));
       const world = await WorldStore.open(newDir, platform, { ...options, snapshotOnOpen: false });
       try {
         if (world.access === 'readonly') throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
@@ -153,13 +150,13 @@ export class WorldStore {
 
   /** Failed while some doc update or reindex is not yet written; `flush()` retries them. */
   get health(): Health {
-    return this.store.unwritten === 0 && this.#reindexFailed.size === 0 ? { ok: true } : { ok: false, error: this.#lastError };
+    return this.store.unwritten === 0 && this.#indexer.failed === 0 ? { ok: true } : { ok: false, error: this.#lastError };
   }
 
   /** Queues full-state writes for failed docs and reindexes for entities whose reindex failed. */
   #retry(): void {
     this.store.heal();
-    for (const [id, doc] of this.#reindexFailed) this.#scheduleReindex(id, doc);
+    this.#indexer.retry();
   }
 
   get access(): 'readwrite' | 'readonly' {
@@ -223,7 +220,7 @@ export class WorldStore {
       if (origin === FROM_STORAGE) return;
       // Synchronously, so the index update is persisted even if the world closes before the reindex runs.
       syncEntry(this.index, doc);
-      this.#scheduleReindex(id, doc);
+      this.#indexer.schedule(id, doc);
     };
     doc.on('update', onUpdate);
     this.#docs.set(id, {
@@ -241,7 +238,7 @@ export class WorldStore {
     const { entry, doc } = createEntity(this.index, typeId, name);
     this.store.saveFull(entityDocName(entry.id), doc);
     this.#track(entry.id, doc);
-    this.#scheduleReindex(entry.id, doc);
+    this.#indexer.schedule(entry.id, doc);
     return doc;
   }
 
@@ -270,48 +267,16 @@ export class WorldStore {
     return { docs, failed };
   }
 
-  #scheduleReindex(id: string, doc: Y.Doc): void {
-    if (this.#reindexPending.has(id)) return;
-    this.#reindexPending.add(id);
-    this.queue.push(async () => {
-      this.#reindexPending.delete(id);
-      if (getEntry(this.index, id)) {
-        const { name } = entityMeta(doc);
-        await this.db.exec('BEGIN');
-        try {
-          await this.db.run('DELETE FROM links WHERE src = ?', [id]);
-          for (const dst of extractLinks(this.index, doc)) await this.db.run('INSERT INTO links (src, dst) VALUES (?, ?)', [id, dst]);
-          await this.db.run('DELETE FROM search WHERE id = ?', [id]);
-          await this.db.run('INSERT INTO search (id, name, body) VALUES (?, ?, ?)', [id, name, searchableText(this.index, doc)]);
-          await this.db.exec('COMMIT');
-        } catch (e) {
-          await this.db.exec('ROLLBACK');
-          this.#reindexFailed.set(id, doc);
-          throw e;
-        }
-      } // else trashed meanwhile: nothing to index
-      this.#reindexFailed.delete(id);
-    });
-  }
-
   /** Full-text search over names, text fields and bodies. Every word must match as a prefix. */
   async search(input: string, limit = 20): Promise<SearchHit[]> {
     this.#assertOpen();
-    const q = ftsQuery(input);
-    if (!q) return [];
-    await this.queue.idle();
-    return this.db.all<SearchHit>(
-      `SELECT id, name, snippet(search, 2, '[', ']', '…', 8) AS snippet FROM search WHERE search MATCH ? ORDER BY rank LIMIT ?`,
-      [q, limit],
-    );
+    return this.#indexer.search(input, limit);
   }
 
   /** Ids of entities that link to or mention `id`. */
   async backlinks(id: string): Promise<string[]> {
     this.#assertOpen();
-    await this.queue.idle();
-    const rows = await this.db.all<{ src: string }>('SELECT src FROM links WHERE dst = ? ORDER BY src', [id]);
-    return rows.map((r) => r.src);
+    return this.#indexer.backlinks(id);
   }
 
   /** Removes the entity from the index into the trash. Its doc is kept so it can be restored. */
@@ -366,7 +331,7 @@ export class WorldStore {
         throw e;
       }
     });
-    this.#scheduleReindex(id, doc);
+    this.#indexer.schedule(id, doc);
     return doc;
   }
 
@@ -383,34 +348,13 @@ export class WorldStore {
   /** Stores bytes once under their sha256 and returns the hash (the value image fields hold). */
   async putAsset(bytes: Uint8Array, extension: string): Promise<string> {
     this.#assertWritable();
-    const ext = extension.toLowerCase();
-    if (!/^[a-z0-9]{1,8}$/.test(ext)) throw new StorageError(`Bad asset extension: ${extension}`);
-    const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
-    const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-    const { fs } = this.platform;
-    const path = join(internal(this.dir), 'assets', `${hash}.${ext}`);
-    // A file of the wrong size is left over from an interrupted write: rewrite it. Write-then-rename keeps it whole.
-    const complete = async () => (await fs.exists(path)) && (await fs.size(path)) === bytes.length;
-    if (!(await complete())) {
-      const tmp = `${path}.${crypto.randomUUID()}.tmp`; // unique, so concurrent puts of the same bytes don't collide
-      await fs.writeFile(tmp, bytes);
-      try {
-        await fs.rename(tmp, path);
-      } catch (e) {
-        await fs.remove(tmp);
-        if (!(await complete())) throw e; // e.g. Windows refusing to replace a file another put just wrote
-      }
-    }
-    await this.queue.run(() => this.db.run('INSERT OR IGNORE INTO assets (hash, ext, size) VALUES (?, ?, ?)', [hash, ext, bytes.length]));
-    return hash;
+    return this.#assets.put(bytes, extension);
   }
 
   /** Absolute path of a stored asset, or undefined if this world doesn't have it. */
   async assetPath(hash: string): Promise<string | undefined> {
     this.#assertOpen();
-    await this.queue.idle();
-    const [row] = await this.db.all<{ ext: string }>('SELECT ext FROM assets WHERE hash = ?', [hash]);
-    return row ? join(internal(this.dir), 'assets', `${hash}.${row.ext}`) : undefined;
+    return this.#assets.path(hash);
   }
 
   /** Writes a consistent copy of world.sqlite into `.worldstack/snapshots/` and returns its file name. */
