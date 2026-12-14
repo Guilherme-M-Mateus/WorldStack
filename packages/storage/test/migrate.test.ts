@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DB_VERSION, migrate } from '../src/index.js';
+import { DB_VERSION, StorageError, migrate } from '../src/index.js';
+import type { Db } from '../src/index.js';
 import { nodePlatform } from '../src/node.js';
 import { tempDir } from './helpers.js';
 
@@ -43,6 +44,21 @@ describe('migrate', () => {
     await expect(migrate(db)).rejects.toThrow('newer WorldStack');
     const [mode] = await db.all<{ journal_mode: string }>('PRAGMA journal_mode');
     expect(mode?.journal_mode).not.toBe('wal'); // left as the newer version wrote it
+    await db.close();
+  });
+
+  it('reports a lock taken by another window while switching to WAL', async () => {
+    const db = await nodePlatform.openDb(join(await tempDir(), 'w.sqlite'));
+    const locked: Db = {
+      ...db,
+      exec: async (sql) => {
+        if (sql.includes('journal_mode')) throw new Error('database is locked');
+        return db.exec(sql);
+      },
+    };
+    const err = await migrate(locked).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StorageError);
+    expect((err as Error).message).toBe('This world is open in another window');
     await db.close();
   });
 });
