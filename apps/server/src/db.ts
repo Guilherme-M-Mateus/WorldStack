@@ -17,6 +17,7 @@ CREATE TABLE sessions (
   -- 'used': a rotated refresh token, kept until it expires so a replay can be caught
   kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh', 'used')),
   expires INTEGER NOT NULL,
+  started INTEGER NOT NULL, -- when the sign-in this token descends from happened (refresh chains end 90 days later)
   rotated INTEGER -- when a 'used' token was rotated
 );
 CREATE INDEX sessions_user ON sessions (user_id);

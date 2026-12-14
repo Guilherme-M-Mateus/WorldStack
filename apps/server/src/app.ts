@@ -37,6 +37,7 @@ const MAX_PASSWORD = 1024;
 /** Live sign-ins (refresh), rotated tokens kept for reuse detection (used), and access tokens, per user. */
 const KEEP_PER_USER = [['refresh', 20], ['used', 50], ['access', 20]] as const;
 const REUSE_GRACE_MS = 30_000;
+const SESSION_MAX_MS = 90 * 86_400_000;
 
 type Env = { Variables: { user: User } };
 const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
@@ -87,13 +88,15 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     }
   };
 
-  async function issue(userId: string) {
+  /** `started`: when the sign-in this session continues happened (a refresh carries it forward). */
+  async function issue(userId: string, started = now()) {
     const accessToken = newToken();
     const refreshToken = newToken();
     const t = now();
     await db.run('DELETE FROM sessions WHERE expires <= ?', [t]);
-    await db.run('INSERT INTO sessions (token_hash, user_id, kind, expires) VALUES (?, ?, ?, ?)', [tokenHash(accessToken), userId, 'access', t + ACCESS_TTL_MS]);
-    await db.run('INSERT INTO sessions (token_hash, user_id, kind, expires) VALUES (?, ?, ?, ?)', [tokenHash(refreshToken), userId, 'refresh', t + REFRESH_TTL_MS]);
+    const add = 'INSERT INTO sessions (token_hash, user_id, kind, expires, started) VALUES (?, ?, ?, ?, ?)';
+    await db.run(add, [tokenHash(accessToken), userId, 'access', t + ACCESS_TTL_MS, started]);
+    await db.run(add, [tokenHash(refreshToken), userId, 'refresh', t + REFRESH_TTL_MS, started]);
     // keep each user's rows bounded: drop the oldest of each kind (rowid breaks ties within one millisecond)
     for (const [kind, keep] of KEEP_PER_USER) {
       await db.run(
@@ -214,16 +217,17 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     if (typeof b?.refreshToken !== 'string') return fail(c, 400, 'refreshToken is required');
     const h = tokenHash(b.refreshToken);
     const result = await tx(async () => {
-      const s = await one<{ user_id: string; kind: string; rotated: number | null }>("SELECT user_id, kind, rotated FROM sessions WHERE token_hash = ? AND kind IN ('refresh', 'used') AND expires > ?", [h, now()]);
+      const s = await one<{ user_id: string; kind: string; rotated: number | null; started: number }>("SELECT user_id, kind, rotated, started FROM sessions WHERE token_hash = ? AND kind IN ('refresh', 'used') AND expires > ?", [h, now()]);
       if (!s) return undefined;
       if (s.kind === 'used') {
         // within the grace window it's most likely a second window of the same user refreshing at once
         if (now() - s.rotated! >= REUSE_GRACE_MS) await db.run('DELETE FROM sessions WHERE user_id = ?', [s.user_id]);
         return undefined;
       }
+      if (now() - s.started >= SESSION_MAX_MS) return undefined; // sign in again at least every 90 days
       await db.run("UPDATE sessions SET kind = 'used', rotated = ? WHERE token_hash = ?", [now(), h]);
       const u = await one<{ id: string; username: string; is_admin: number }>('SELECT id, username, is_admin FROM users WHERE id = ?', [s.user_id]);
-      return u && { user: userOf(u), ...(await issue(u.id)) };
+      return u && { user: userOf(u), ...(await issue(u.id, s.started)) };
     });
     return result ? c.json(result) : fail(c, 401, 'Session expired; sign in again');
   });

@@ -335,6 +335,20 @@ describe('review fixes', () => {
     expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401); // so the newest is revoked too
   });
 
+  it('ends a refresh chain 90 days after the sign-in that started it', async () => {
+    const { register, req, tick } = await server();
+    let { refreshToken } = (await register('longlived')).json;
+    for (let i = 0; i < 3; i++) {
+      tick(29 * 86_400_000);
+      const r = await req('POST', '/api/auth/refresh', { refreshToken });
+      expect(r.status).toBe(200);
+      refreshToken = r.json.refreshToken;
+    }
+    tick(4 * 86_400_000); // 91 days in
+    expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401);
+    expect((await req('POST', '/api/auth/login', { username: 'longlived', password: PASSWORD })).status).toBe(200);
+  });
+
   it('keeps at most 20 refresh tokens per user, dropping the oldest', async () => {
     const { register, req } = await server();
     const oldest = (await register('busy')).json.refreshToken;
