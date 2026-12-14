@@ -1,0 +1,63 @@
+import type { Db } from '@worldstack/storage';
+
+/** Bump with a new step below whenever the server's SQLite layout changes. */
+export const SERVER_DB_VERSION = 1;
+
+const V1 = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL
+);
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+  expires INTEGER NOT NULL
+);
+CREATE INDEX sessions_user ON sessions (user_id);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE worlds (id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE members (
+  world_id TEXT NOT NULL REFERENCES worlds (id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'gm', 'player', 'viewer')),
+  PRIMARY KEY (world_id, user_id)
+);
+CREATE INDEX members_user ON members (user_id);
+CREATE TABLE invites (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  world_id TEXT NOT NULL REFERENCES worlds (id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('gm', 'player', 'viewer')),
+  expires INTEGER NOT NULL,
+  uses_left INTEGER,
+  created_by TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE
+);
+`;
+
+/** STEPS[v] upgrades layout v to v + 1. */
+const STEPS = [V1];
+
+/** Prepares the server database connection and brings its layout up to SERVER_DB_VERSION. */
+export async function migrateServer(db: Db): Promise<void> {
+  await db.exec('PRAGMA foreign_keys = ON'); // per connection
+  await db.exec('PRAGMA journal_mode = WAL');
+  await db.exec('PRAGMA synchronous = FULL');
+  const [row] = await db.all<{ user_version: number }>('PRAGMA user_version');
+  const version = row?.user_version ?? 0;
+  if (version > SERVER_DB_VERSION) throw new Error('The server database was written by a newer WorldStack server');
+  for (let v = version; v < SERVER_DB_VERSION; v++) {
+    await db.exec('BEGIN');
+    try {
+      await db.exec(STEPS[v]!);
+      await db.exec(`PRAGMA user_version = ${v + 1}`);
+      await db.exec('COMMIT');
+    } catch (e) {
+      await db.exec('ROLLBACK').catch(() => {});
+      throw e;
+    }
+  }
+}
