@@ -64,6 +64,25 @@ export function listEntries(index: Y.Doc, typeId?: string): IndexEntry[] {
     .filter((e) => typeId === undefined || e.typeId === typeId);
 }
 
+/**
+ * Re-adds the index entry of an entity whose entry was removed (restoring from trash).
+ * Owners are not kept across trash and restore; the GM reassigns them.
+ */
+export function restoreEntry(index: Y.Doc, doc: Y.Doc): IndexEntry {
+  const { id, typeId, name } = entityMeta(doc);
+  if (entriesOf(index).has(id)) throw new ValidationError(`Entity already in index: ${id}`);
+  if (!getType(index, typeId)) throw new ValidationError(`Unknown type: ${typeId}`);
+  const e = new Y.Map<unknown>();
+  index.transact(() => {
+    entriesOf(index).set(id, e);
+    e.set('typeId', typeId);
+    e.set('name', name);
+    e.set('updated', Date.now());
+    e.set('owners', []);
+  });
+  return readEntry(id, e);
+}
+
 /** Removes the index entry. Deleting or trashing the entity doc itself is the storage layer's job. */
 export function removeEntity(index: Y.Doc, id: string): void {
   entriesOf(index).delete(id);
