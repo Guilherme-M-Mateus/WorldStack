@@ -2,8 +2,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  CALENDAR_TEMPLATES, SCHEMA_VERSION, addCalendar, addType, entityBody, entityMeta, fieldValuesAt, getEntry, resolver, recordChange, setBlockRange, setCampaignDate,
-  setExistence, setField,
+  CALENDAR_TEMPLATES, SCHEMA_VERSION, addCalendar, addType, entityBody, entityMeta, fieldValuesAt, getEntry,
+  recordChange, resolver, setBlockRange, setCampaignDate, setExistence, setField, updateCalendar,
 } from '@worldstack/core';
 import type { WorldDate } from '@worldstack/core';
 import { WorldStore } from '../src/index.js';
@@ -231,5 +231,60 @@ describe('changes caused by an event', () => {
     expect(await again.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
     await again.close();
     expect(await reindexPending(dir)).toBe(false);
+  });
+});
+
+describe('reindexing when time settings change', () => {
+  async function countingWorld() {
+    const counter = { searchWrites: 0 };
+    const platform: Platform = {
+      fs: nodePlatform.fs,
+      async openDb(path) {
+        const db = await nodePlatform.openDb(path);
+        return {
+          exec: (sql) => db.exec(sql),
+          all: (sql, params) => db.all(sql, params),
+          close: () => db.close(),
+          run: (sql, params) => {
+            if (sql.startsWith('INSERT INTO search')) counter.searchWrites++;
+            return db.run(sql, params);
+          },
+        };
+      },
+    };
+    const world = await WorldStore.create(await tempDir(), { name: 'Ashfall' }, platform);
+    const t = addType(world.index, { name: 'Ruin', icon: '', color: '', fields: [] });
+    for (const n of ['Old Keep', 'Salt Tower', 'Ash Gate']) await world.createEntity(t.id, n);
+    /** Search rows written since the last call. */
+    const writes = async () => {
+      await world.flush();
+      const n = counter.searchWrites;
+      counter.searchWrites = 0;
+      return n;
+    };
+    return { world, writes };
+  }
+
+  it('happens only when the campaign date actually changes', async () => {
+    const { world, writes } = await countingWorld();
+    setCampaignDate(world.index, d(5));
+    expect(await writes()).toBe(3);
+    setCampaignDate(world.index, d(5));
+    expect(await writes()).toBe(0);
+    setCampaignDate(world.index, d(6));
+    expect(await writes()).toBe(3);
+    await world.close();
+  });
+
+  it('happens for edits of the default calendar only', async () => {
+    const { world, writes } = await countingWorld();
+    const main = addCalendar(world.index, CALENDAR_TEMPLATES[2]!);
+    const other = addCalendar(world.index, CALENDAR_TEMPLATES[0]!);
+    await writes();
+    updateCalendar(world.index, { ...other, name: 'Elven reckoning' });
+    expect(await writes()).toBe(0);
+    updateCalendar(world.index, { ...main, name: 'Imperial reckoning' });
+    expect(await writes()).toBe(3);
+    await world.close();
   });
 });

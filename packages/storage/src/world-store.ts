@@ -12,6 +12,7 @@ import { EntityLoadError, StorageError, join } from './ports.js';
 import type { Db, Platform } from './ports.js';
 import { Queue } from './queue.js';
 import { snapshotName, snapshotTime, snapshotsToKeep } from './snapshots.js';
+import { watchTime } from './time-watch.js';
 
 export type { CausedChange, SearchHit } from './indexer.js';
 
@@ -48,7 +49,7 @@ export class WorldStore {
   readonly #indexer: Indexer;
   readonly #assets: Assets;
   #closed = false;
-  /** Stops watching the index for changes that move facts in time. */
+  /** Stops watching the index for changes that move facts in time (see time-watch.ts). */
   #unwatch: () => void = () => {};
 
   private constructor(
@@ -145,7 +146,7 @@ export class WorldStore {
       world = new WorldStore(dir, index, platform, db, queue, store, detach);
       if (!readonly) {
         world.#indexer.resumeFullReindex();
-        world.#watchTime();
+        world.#unwatch = watchTime(index, world.#indexer, () => world.#indexer.scheduleAll());
       }
       return world;
     } catch (e) {
@@ -296,37 +297,6 @@ export class WorldStore {
   async causedBy(id: string): Promise<CausedChange[]> {
     this.#assertOpen();
     return this.#indexer.causedBy(id);
-  }
-
-  /**
-   * Search shows the world at the campaign date, so moving that date, the calendar, or an event's dates changes
-   * what entities say there; keep the index in step.
-   */
-  #watchTime(): void {
-    const meta = this.index.getMap('meta');
-    const onMeta = (e: Y.YMapEvent<unknown>) => {
-      if (e.keysChanged.has('campaignDate') || e.keysChanged.has('defaultCalendar')) this.#indexer.scheduleAll();
-    };
-    const calendars = this.index.getMap('calendars');
-    const onCalendars = () => this.#indexer.scheduleAll();
-    const entities = this.index.getMap('entities');
-    const onEntities = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
-      for (const e of events) {
-        if (!(e instanceof Y.YMapEvent)) continue;
-        // an entity added or removed (created, trashed, restored): anchors to it start or stop resolving
-        if (e.target === entities) for (const id of e.keysChanged) this.#indexer.scheduleAnchoredTo(id);
-        const id = e.path[0];
-        if (typeof id === 'string' && e.keysChanged.has('exists')) this.#indexer.scheduleAnchoredTo(id);
-      }
-    };
-    meta.observe(onMeta);
-    calendars.observe(onCalendars);
-    entities.observeDeep(onEntities);
-    this.#unwatch = () => {
-      meta.unobserve(onMeta);
-      calendars.unobserve(onCalendars);
-      entities.unobserveDeep(onEntities);
-    };
   }
 
   /** Ids of entities that link to or mention `id`. */
