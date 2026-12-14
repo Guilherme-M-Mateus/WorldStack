@@ -6,14 +6,15 @@ import {
 import { Assets, copyAssets } from './assets.js';
 import { DocStore, FROM_STORAGE } from './docstore.js';
 import { Indexer } from './indexer.js';
-import type { SearchHit } from './indexer.js';
+import type { CausedChange, SearchHit } from './indexer.js';
 import { migrate } from './migrate.js';
 import { EntityLoadError, StorageError, join } from './ports.js';
 import type { Db, Platform } from './ports.js';
 import { Queue } from './queue.js';
 import { snapshotName, snapshotTime, snapshotsToKeep } from './snapshots.js';
+import { watchTime } from './time-watch.js';
 
-export type { SearchHit } from './indexer.js';
+export type { CausedChange, SearchHit } from './indexer.js';
 
 export interface TrashItem {
   id: string;
@@ -48,6 +49,8 @@ export class WorldStore {
   readonly #indexer: Indexer;
   readonly #assets: Assets;
   #closed = false;
+  /** Stops watching the index for changes that move facts in time (see time-watch.ts). */
+  #unwatch: () => void = () => {};
 
   private constructor(
     readonly dir: string,
@@ -141,6 +144,10 @@ export class WorldStore {
       const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
       const detach = readonly ? () => {} : store.attach(INDEX, index);
       world = new WorldStore(dir, index, platform, db, queue, store, detach);
+      if (!readonly) {
+        world.#indexer.resumeFullReindex();
+        world.#unwatch = watchTime(index, world.#indexer, () => world.#indexer.scheduleAll());
+      }
       return world;
     } catch (e) {
       await db.close().catch(() => {});
@@ -210,13 +217,22 @@ export class WorldStore {
     return doc;
   }
 
-  /** Runs `fn` with the loaded doc of `id`, or a temporary one read from storage. Runs inside the queue, so never waits for it. */
+  /**
+   * Runs `fn` with the loaded doc of `id`, or a temporary one read from storage (EntityLoadError if that is corrupt).
+   * Runs inside the queue, so never waits for it.
+   */
   async #withDoc(id: string, fn: (doc: Y.Doc) => Promise<void>): Promise<void> {
     const open = this.#docs.get(id);
     if (open) return fn(open.doc);
     const doc = new Y.Doc();
     try {
       if ((await this.store.load(entityDocName(id), doc)) === 0) throw new StorageError(`No stored data for ${id}`);
+      entityMeta(doc);
+    } catch (e) {
+      doc.destroy();
+      throw new EntityLoadError(id, e);
+    }
+    try {
       await fn(doc);
     } finally {
       doc.destroy();
@@ -286,6 +302,12 @@ export class WorldStore {
     return this.#indexer.search(input, limit);
   }
 
+  /** Facts anchored to the event `id` ("Changes caused" on its page), GM-only fields included: filter for players. */
+  async causedBy(id: string): Promise<CausedChange[]> {
+    this.#assertOpen();
+    return this.#indexer.causedBy(id);
+  }
+
   /** Ids of entities that link to or mention `id`. */
   async backlinks(id: string): Promise<string[]> {
     this.#assertOpen();
@@ -302,6 +324,7 @@ export class WorldStore {
       await this.#transaction(async () => {
         await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
         await this.db.run('DELETE FROM links WHERE src = ?', [id]);
+        await this.db.run('DELETE FROM anchors WHERE src = ?', [id]);
         await this.db.run('DELETE FROM search WHERE id = ?', [id]);
       });
       removeEntity(this.index, id);
@@ -417,6 +440,7 @@ export class WorldStore {
     try {
       for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
       this.detachIndex();
+      this.#unwatch();
       this.#retry();
       await this.queue.flush();
     } finally {

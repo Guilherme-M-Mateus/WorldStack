@@ -1,6 +1,7 @@
 import { isWorldDate } from './dates.js';
 import type { WorldDate } from './dates.js';
 import type { FieldDef } from './schema.js';
+import { isTimeline } from './time.js';
 import { validateFieldValue } from './validate.js';
 
 export type Conversion = { ok: true; value: unknown } | { ok: false };
@@ -24,6 +25,15 @@ const toText = (v: unknown, dates?: DateText): string | undefined => {
  * and the caller keeps the original value and flags it (foundation spec §2).
  */
 export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: FieldDef, dates?: DateText): Conversion {
+  if (isTimeline(value)) {
+    const timeline = [];
+    for (const e of value.timeline) {
+      const r = convertValue(e.value, fromKind, to, dates);
+      if (!r.ok || r.value === null) return { ok: false };
+      timeline.push({ ...e, value: r.value });
+    }
+    return { ok: true, value: { timeline } };
+  }
   if (value === null || value === undefined) return { ok: true, value: null };
   // link and image hold ids/hashes that mean nothing as other kinds, and vice versa
   if ((fromKind === 'link' || fromKind === 'image' || to.kind === 'link' || to.kind === 'image') && fromKind !== to.kind) {

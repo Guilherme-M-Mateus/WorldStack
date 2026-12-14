@@ -1,4 +1,5 @@
 import { v7 } from 'uuid';
+import type { Range } from './time.js';
 
 /** Bump when the on-disk/Yjs layout changes; newer worlds open read-only in older apps. */
 export const SCHEMA_VERSION = 1;
@@ -42,6 +43,8 @@ export interface IndexEntry {
   name: string;
   updated: number;
   owners: string[];
+  /** When the entity exists in-world (born → died, founded → dissolved, an event's span). Absent: timeless. */
+  exists?: Range;
 }
 
 export type NewFieldDef = Omit<FieldDef, 'id' | 'options' | 'gmOnly'> & Partial<Pick<FieldDef, 'options' | 'gmOnly'>>;

@@ -1534,5 +1534,7 @@ git commit -m "feat(storage): search as of the campaign date, anchors table and 
 
 ## Done when
 
-- `pnpm typecheck && pnpm test` is clean: `@worldstack/core` 248 passed, `@worldstack/storage` 76 passed.
+> Post-review fixes (see `git log` on `feat/plan-4-dated-facts`) changed this plan's code: trash removes anchors rows; `restoreEntry` keeps `exists`; a persistent `reindex_pending` marker (SQLite `meta` table, created in layout v2) makes the one-time full reindex durable, and unloadable entities don't block clearing it; chained anchors are followed with one recursive query and event trash/restore reindexes dependants; the visible entry at a day is the latest-starting one (`visibleEntryIndex`), shared by `valueAt`, `recordChange`, `correctAt`, `endValueAt`; full reindexes only when the campaign date or default calendar really changed (watching moved to `time-watch.ts`); `setField` clones then validates (uncopyable values are a ValidationError); empty timelines become null; same-value changes are no-ops; caps of 1000 timeline entries and 64 anchor hops; `existenceIssues` and `sameValue` are new exports. Final counts: core 265, storage 89.
+
+- `pnpm typecheck && pnpm test` is clean: `@worldstack/core` 248 passed, `@worldstack/storage` 76 passed (265 / 89 after review fixes).
 - CI is green on the PR.

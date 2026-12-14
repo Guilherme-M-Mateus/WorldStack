@@ -1,6 +1,8 @@
 import * as Y from 'yjs';
 import { ValidationError, newId } from './schema.js';
 import type { IndexEntry } from './schema.js';
+import { inRange, isRange, isTimeline, rangeIssues, resolver, timelineIssues, valueAt } from './time.js';
+import type { Bound, Range, Resolve } from './time.js';
 import { getType } from './types.js';
 import { validateFieldValue } from './validate.js';
 
@@ -15,6 +17,7 @@ function readEntry(id: string, e: YMap): IndexEntry {
     name: e.get('name') as string,
     updated: e.get('updated') as number,
     owners: [...((e.get('owners') ?? []) as string[])],
+    ...(isRange(e.get('exists')) ? { exists: structuredClone(e.get('exists') as Range) } : {}),
   };
 }
 
@@ -22,6 +25,7 @@ export interface EntityMeta {
   id: string;
   typeId: string;
   name: string;
+  exists?: Range;
 }
 
 export function entityMeta(doc: Y.Doc): EntityMeta {
@@ -65,11 +69,11 @@ export function listEntries(index: Y.Doc, typeId?: string): IndexEntry[] {
 }
 
 /**
- * Re-adds the index entry of an entity whose entry was removed (restoring from trash).
- * Owners are not kept across trash and restore; the GM reassigns them.
+ * Re-adds the index entry of an entity whose entry was removed (restoring from trash), with its existence
+ * range, so event anchors to it resolve again. Owners are not kept across trash and restore; the GM reassigns them.
  */
 export function restoreEntry(index: Y.Doc, doc: Y.Doc): IndexEntry {
-  const { id, typeId, name } = entityMeta(doc);
+  const { id, typeId, name, exists } = entityMeta(doc);
   if (entriesOf(index).has(id)) throw new ValidationError(`Entity already in index: ${id}`);
   if (!getType(index, typeId)) throw new ValidationError(`Unknown type: ${typeId}`);
   const e = new Y.Map<unknown>();
@@ -79,6 +83,7 @@ export function restoreEntry(index: Y.Doc, doc: Y.Doc): IndexEntry {
     e.set('name', name);
     e.set('updated', Date.now());
     e.set('owners', []);
+    if (isRange(exists)) e.set('exists', structuredClone(exists));
   });
   return readEntry(id, e);
 }
@@ -113,27 +118,73 @@ export function renameEntity(index: Y.Doc, doc: Y.Doc, name: string): void {
 /**
  * The entity doc is the source of truth for name and typeId; concurrent renames can leave the index entry
  * disagreeing with it. Storage/sync must call this whenever an entity doc changes. Returns whether it wrote.
+ * The existence range is mirrored only when valid; otherwise the entry has none (the entity counts as timeless).
  */
 export function syncEntry(index: Y.Doc, doc: Y.Doc): boolean {
-  const { id, typeId, name } = entityMeta(doc);
+  const meta = entityMeta(doc);
+  const { id, typeId, name } = meta;
+  // only a valid range is mirrored: anchors resolve through the index, so it must not hold what a peer made up
+  const exists = isRange(meta.exists) ? meta.exists : undefined;
   const e = entriesOf(index).get(id);
-  if (!e || (e.get('name') === name && e.get('typeId') === typeId)) return false;
+  const sameExists = JSON.stringify(e?.get('exists') ?? null) === JSON.stringify(exists ?? null);
+  if (!e || (e.get('name') === name && e.get('typeId') === typeId && sameExists)) return false;
   index.transact(() => {
     if (e.get('name') !== name) e.set('name', name);
     if (e.get('typeId') !== typeId) e.set('typeId', typeId);
+    if (!sameExists) {
+      if (exists) e.set('exists', structuredClone(exists));
+      else e.delete('exists');
+    }
   });
   return true;
 }
 
-export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, value: unknown): void {
+/**
+ * Sets when the entity exists in-world (null: timeless). Like the name, it lives in the entity doc and is mirrored
+ * in the index entry, so lists and event anchors resolve without loading every entity.
+ */
+export function setExistence(index: Y.Doc, doc: Y.Doc, range: Range | null): void {
+  if (range !== null && !isRange(range)) throw new ValidationError('Not a valid date range');
+  const { id } = entityMeta(doc);
+  if (!entriesOf(index).get(id)) throw new ValidationError(`Entity not in index: ${id}`);
+  const meta = doc.getMap<unknown>('meta');
+  if (range) meta.set('exists', structuredClone(range));
+  else meta.delete('exists');
+  syncEntry(index, doc);
+  touch(index, id);
+}
+
+/** Ends an ongoing existence (an event concluding, a character dying) at `at`. */
+export function endExistence(index: Y.Doc, doc: Y.Doc, at: Bound): void {
+  setExistence(index, doc, { ...entityMeta(doc).exists, to: at });
+}
+
+/** Whether an index entry exists at `day`; timeless entries always do. */
+export function existsAt(entry: IndexEntry, day: number, resolve: Resolve): boolean {
+  return inRange(entry.exists, day, resolve);
+}
+
+/**
+ * Sets a field's value (null clears it; so does an empty timeline). The value is copied first and the copy is what
+ * gets validated and stored, so getters or prototypes can't show validation one thing and storage another.
+ */
+export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, input: unknown): void {
   const { id, typeId } = entityMeta(doc);
   const field = getType(index, typeId)?.fields.find((f) => f.id === fieldId);
   if (!field) throw new ValidationError(`Unknown field: ${fieldId}`);
+  let value: unknown;
+  try {
+    value = structuredClone(input);
+  } catch {
+    throw new ValidationError(`${field.label} must be plain data`); // functions, symbols, proxies, Y types
+  }
+  if (isTimeline(value) && value.timeline.length === 0) value = null;
   const err = validateFieldValue(field, value);
   if (err) throw new ValidationError(`${field.label} ${err}`);
-  if (field.kind === 'link' && Array.isArray(value)) {
+  const targets = isTimeline(value) ? value.timeline.flatMap((e) => e.value as string[]) : value;
+  if (field.kind === 'link' && Array.isArray(targets)) {
     const allowed = field.options.allowedTypes ?? [];
-    for (const target of value as string[]) {
+    for (const target of targets as string[]) {
       const t = getEntry(index, target);
       if (!t) throw new ValidationError(`${field.label}: unknown entity ${target}`);
       if (allowed.length && !allowed.includes(t.typeId)) {
@@ -144,7 +195,7 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, value: unkno
   doc.transact(() => {
     const values = doc.getMap<unknown>('fields');
     if (value === null) values.delete(fieldId);
-    else values.set(fieldId, Array.isArray(value) ? [...(value as unknown[])] : value);
+    else values.set(fieldId, value);
     doc.getMap('attention').delete(fieldId);
   });
   touch(index, id);
@@ -154,6 +205,12 @@ export function getFieldValues(doc: Y.Doc): Record<string, unknown> {
   return structuredClone(doc.getMap('fields').toJSON()); // toJSON hands out the stored arrays themselves
 }
 
+/** Every field's value as it was at `day`: timelines resolve to the entry covering that day (null if none). */
+export function fieldValuesAt(index: Y.Doc, doc: Y.Doc, day: number): Record<string, unknown> {
+  const resolve = resolver(index);
+  return Object.fromEntries(Object.entries(getFieldValues(doc)).map(([k, v]) => [k, valueAt(v, day, resolve)]));
+}
+
 /** Values whose field definition was removed from the type. */
 export function orphanFields(index: Y.Doc, doc: Y.Doc): Record<string, unknown> {
   const known = new Set(getType(index, entityMeta(doc).typeId)?.fields.map((f) => f.id) ?? []);
@@ -161,15 +218,41 @@ export function orphanFields(index: Y.Doc, doc: Y.Doc): Record<string, unknown> 
 }
 
 /**
+ * Problems with when an entity and its dated body blocks exist: unresolvable anchors and ranges that end before
+ * they start. Kept and flagged, never rejected.
+ */
+export function existenceIssues(index: Y.Doc, doc: Y.Doc): string[] {
+  const resolve = resolver(index);
+  const { exists } = entityMeta(doc);
+  const out = isRange(exists) ? rangeIssues(exists, resolve) : [];
+  for (const b of entityBody(doc).toArray()) {
+    // the block's `when` attribute (see blocks.ts, which imports this module)
+    const when: unknown = b instanceof Y.XmlElement ? b.getAttribute('when') : undefined;
+    if (isRange(when)) out.push(...rangeIssues(when, resolve).map((i) => `a block: ${i}`));
+  }
+  return out;
+}
+
+/**
  * fieldId → reason, for values that need the user's attention: stored flags (e.g. failed kind conversion)
  * plus any value that no longer fits its field, since concurrent edits can invalidate values without a flag.
+ * Problems with the entity's own dates (existenceIssues) are under the key `exists`.
  */
 export function attentionFields(index: Y.Doc, doc: Y.Doc): Record<string, string> {
   const values = getFieldValues(doc);
+  const resolve = resolver(index);
   const out: Record<string, string> = {};
   for (const f of getType(index, entityMeta(doc).typeId)?.fields ?? []) {
-    if (f.id in values && validateFieldValue(f, values[f.id]) !== null) out[f.id] = `Value does not match field kind ${f.kind}`;
+    const v = values[f.id];
+    if (!(f.id in values)) continue;
+    if (validateFieldValue(f, v) !== null) out[f.id] = `Value does not match field kind ${f.kind}`;
+    else if (isTimeline(v)) {
+      const issues = timelineIssues(v, resolve);
+      if (issues.length) out[f.id] = `Timeline: ${issues.join('; ')}`;
+    }
   }
+  const dates = existenceIssues(index, doc);
+  if (dates.length) out.exists = `Dates: ${dates.join('; ')}`;
   return { ...out, ...(doc.getMap('attention').toJSON() as Record<string, string>) };
 }
 
