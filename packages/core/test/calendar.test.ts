@@ -34,8 +34,46 @@ describe('validateCalendar', () => {
     ['eras out of order', { eras: [{ name: 'B', abbr: 'B', startYear: 5 }, { name: 'A', abbr: 'A', startYear: 1 }] }],
     ['a moon without a cycle', { moons: [{ name: 'M', cycle: 0, offset: 0 }] }],
     ['a fractional epoch', { epoch: 0.5 }],
-  ])('rejects %s', (_, change) => {
+    ['a null month', { segments: [null] }],
+    ['a null era', { eras: [null] }],
+    ['a null moon', { moons: [null] }],
+    ['leap rules that are not a list', { segments: [{ name: 'A', days: 3, leap: {} }] }],
+    ['leap rules given as text', { segments: [{ name: 'A', days: 3, leap: 'ab' }] }],
+    ['a null leap rule', { segments: [{ name: 'A', days: 3, leap: [null] }] }],
+    ['a month named with a number type', { segments: [{ name: 5, days: 3 }] }],
+    ['a weekday that is not text', { weekdays: [5] }],
+    ['an era abbreviation that is not text', { eras: [{ name: 'E', abbr: 5, startYear: 1 }] }],
+    ['an era name that is not text', { eras: [{ name: 5, abbr: 'E', startYear: 1 }] }],
+    ['a moon name that is not text', { moons: [{ name: 5, cycle: 3, offset: 0 }] }],
+    ['a day label that is not text', { segments: [], dayLabel: 5 }],
+    ['an empty day label', { segments: [], dayLabel: '' }],
+    ['a day label with stray spaces', { segments: [], dayLabel: 'Day ' }],
+    ['a moon with an infinite cycle', { moons: [{ name: 'M', cycle: Infinity, offset: 0 }] }],
+    ['a month name with a leading space', { segments: [{ name: ' A', days: 3 }] }],
+    ['a month name with a trailing space', { segments: [{ name: 'A ', days: 3 }] }],
+    ['a month name with a double space', { segments: [{ name: 'A  B', days: 3 }] }],
+    ['a month name with a tab', { segments: [{ name: 'A\tB', days: 3 }] }],
+    ['a weekday with a double space', { weekdays: ['Moon  day'] }],
+    ['an era name with a leading space', { eras: [{ name: ' E', abbr: 'E', startYear: 1 }] }],
+    ['a numeric month name', { segments: [{ name: '12', days: 3 }] }],
+    ['a negative numeric month name', { segments: [{ name: '-3', days: 3 }] }],
+    ['an era abbreviation equal to a month name', { eras: [{ name: 'E', abbr: 'frostmonth', startYear: 1 }] }],
+    ...['year', 'Early', 'mid', 'LATE', 'c', 'ca', 'Circa', 'today', 'yesterday', 'tomorrow', 'day'].flatMap((w) => [
+      [`a month named "${w}"`, { segments: [{ name: w, days: 3 }] }],
+      [`an era abbreviated "${w}"`, { eras: [{ name: 'E', abbr: w, startYear: 1 }] }],
+    ] as [string, object][]),
+  ] as [string, object][])('rejects %s', (_, change) => {
     expect(() => validateCalendar({ ...ashfall, ...change } as CalendarDef)).toThrow(ValidationError);
+  });
+
+  it('accepts multi-word names and names containing reserved words', () => {
+    const cal = {
+      ...ashfall,
+      segments: [{ name: 'Early Frost', days: 3 }, { name: 'Day of Ash', days: 3 }, { name: 'Cold', days: 3 }],
+      eras: [{ name: 'The Long Year', abbr: 'TLY', startYear: 1 }],
+    };
+    expect(() => validateCalendar(cal)).not.toThrow();
+    expect(() => validateCalendar({ ...longNight, dayLabel: 'Cycle of Night' })).not.toThrow();
   });
 
   it('caps leap cycles', () => {

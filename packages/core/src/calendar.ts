@@ -73,25 +73,51 @@ export function yearLength(cal: CalendarDef, year: number): number {
   return cal.segments.reduce((sum, s) => sum + segmentDays(s, year), 0);
 }
 
+/** Words the date parser reads itself, so no month or era abbreviation may be called that. */
+const RESERVED = ['year', 'early', 'mid', 'late', 'c', 'ca', 'circa', 'today', 'yesterday', 'tomorrow', 'day'];
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
 /** Throws ValidationError describing the first problem, or returns the calendar unchanged. */
 export function validateCalendar(cal: CalendarDef): CalendarDef {
   const fail = (msg: string): never => {
-    throw new ValidationError(`Calendar ${JSON.stringify(cal?.name)}: ${msg}`);
+    throw new ValidationError(`Calendar ${JSON.stringify(isObject(cal) ? cal.name : undefined)}: ${msg}`);
   };
   const isName = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
-  if (typeof cal !== 'object' || cal === null) fail('must be an object');
+  /** Names are read back from text whose whitespace is collapsed, so they must be written that way. */
+  const isCleanName = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v === v.trim().replace(/\s+/g, ' ');
+  if (!isObject(cal)) fail('must be an object');
   if (!isName(cal.id) || !isName(cal.name)) fail('id and name are required');
   if (!Number.isSafeInteger(cal.epoch)) fail('epoch must be an integer day');
   if (!Array.isArray(cal.segments) || !Array.isArray(cal.weekdays) || !Array.isArray(cal.eras) || !Array.isArray(cal.moons)) {
     fail('segments, weekdays, eras and moons must be lists');
   }
-  const unique = (names: string[], what: string) => {
-    if (!names.every(isName)) fail(`${what} need names`);
-    if (new Set(names.map((n) => n.toLowerCase())).size !== names.length) fail(`${what} names must be unique`);
+  if (![...cal.segments, ...cal.eras, ...cal.moons].every(isObject)) fail('months, eras and moons must be objects');
+  for (const s of cal.segments) {
+    if (s.leap !== undefined && (!Array.isArray(s.leap) || !s.leap.every(isObject))) fail('leap rules must be a list of rules');
+  }
+  if (cal.dayLabel !== undefined && !isCleanName(cal.dayLabel)) fail('the day label must be a name without stray spaces');
+  const named = (names: unknown[], what: string): string[] => {
+    if (!names.every(isCleanName)) fail(`${what} need names without stray spaces`);
+    return names as string[];
+  };
+  const unique = (names: unknown[], what: string) => {
+    if (new Set(named(names, what).map((n) => n.toLowerCase())).size !== names.length) fail(`${what} names must be unique`);
   };
   unique(cal.segments.map((s) => s.name), 'months');
   unique(cal.weekdays, 'weekdays');
   unique(cal.eras.map((e) => e.abbr), 'eras');
+  named(cal.eras.map((e) => e.name), 'eras');
+  named(cal.moons.map((m) => m.name), 'moons');
+  const months = new Set(cal.segments.map((s) => s.name.toLowerCase()));
+  for (const s of cal.segments) {
+    if (/^-?\d+$/.test(s.name)) fail(`${s.name}: a month name can't be a number`);
+    if (RESERVED.includes(s.name.toLowerCase())) fail(`"${s.name}" is a reserved word and can't name a month`);
+  }
+  for (const e of cal.eras) {
+    if (RESERVED.includes(e.abbr.toLowerCase())) fail(`"${e.abbr}" is a reserved word and can't abbreviate an era`);
+    if (months.has(e.abbr.toLowerCase())) fail(`era abbreviation "${e.abbr}" is also a month name`);
+  }
   for (const s of cal.segments) {
     if (!Number.isSafeInteger(s.days) || s.days < 1) fail(`${s.name} must have at least 1 day`);
     for (const r of s.leap ?? []) {
@@ -109,13 +135,13 @@ export function validateCalendar(cal: CalendarDef): CalendarDef {
   }
   for (let i = 0; i < cal.eras.length; i++) {
     const e = cal.eras[i]!;
-    if (!isName(e.name) || !Number.isSafeInteger(e.startYear)) fail('eras need a name and an integer start year');
+    if (!Number.isSafeInteger(e.startYear)) fail('eras need an integer start year');
     if (i > 0 && e.startYear <= cal.eras[i - 1]!.startYear) fail('eras must be in order of start year');
     if (e.countDown && i === cal.eras.length - 1) fail(`${e.name} counts down, so it needs a later era to count towards`);
   }
   for (const m of cal.moons) {
-    if (!isName(m.name) || !(typeof m.cycle === 'number' && m.cycle > 0) || !Number.isFinite(m.offset)) {
-      fail('moons need a name, a positive cycle and an offset');
+    if (!(typeof m.cycle === 'number' && Number.isFinite(m.cycle) && m.cycle > 0) || !Number.isFinite(m.offset)) {
+      fail(`${m.name} needs a positive, finite cycle and an offset`);
     }
   }
   return cal;
