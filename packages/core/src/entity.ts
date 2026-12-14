@@ -69,11 +69,11 @@ export function listEntries(index: Y.Doc, typeId?: string): IndexEntry[] {
 }
 
 /**
- * Re-adds the index entry of an entity whose entry was removed (restoring from trash).
- * Owners are not kept across trash and restore; the GM reassigns them.
+ * Re-adds the index entry of an entity whose entry was removed (restoring from trash), with its existence
+ * range, so event anchors to it resolve again. Owners are not kept across trash and restore; the GM reassigns them.
  */
 export function restoreEntry(index: Y.Doc, doc: Y.Doc): IndexEntry {
-  const { id, typeId, name } = entityMeta(doc);
+  const { id, typeId, name, exists } = entityMeta(doc);
   if (entriesOf(index).has(id)) throw new ValidationError(`Entity already in index: ${id}`);
   if (!getType(index, typeId)) throw new ValidationError(`Unknown type: ${typeId}`);
   const e = new Y.Map<unknown>();
@@ -83,6 +83,7 @@ export function restoreEntry(index: Y.Doc, doc: Y.Doc): IndexEntry {
     e.set('name', name);
     e.set('updated', Date.now());
     e.set('owners', []);
+    if (isRange(exists)) e.set('exists', structuredClone(exists));
   });
   return readEntry(id, e);
 }

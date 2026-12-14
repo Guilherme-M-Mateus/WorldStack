@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  CALENDAR_TEMPLATES, addCalendar, addType, entityBody, entityMeta, recordChange, setBlockRange, setCampaignDate,
+  CALENDAR_TEMPLATES, addCalendar, addType, entityBody, entityMeta, fieldValuesAt, getEntry, resolver, recordChange, setBlockRange, setCampaignDate,
   setExistence, setField,
 } from '@worldstack/core';
 import type { WorldDate } from '@worldstack/core';
@@ -101,6 +101,17 @@ describe('changes caused by an event', () => {
     expect(await world.causedBy(siegeId)).toEqual([]);
     await world.restoreEntity(highmoorId);
     expect(await world.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    await world.close();
+  });
+
+  it('keeps an event\'s dates across trash and restore, so facts anchored to it resolve again', async () => {
+    const { world, siegeId, highmoor, status } = await warWorld();
+    await world.trashEntity(siegeId);
+    expect(resolver(world.index)({ event: siegeId, edge: 'start' })).toBeUndefined();
+    await world.restoreEntity(siegeId);
+    expect(getEntry(world.index, siegeId)?.exists).toEqual({ from: d(412) });
+    expect(fieldValuesAt(world.index, highmoor, 411)[status]).toBe('Peaceful market town');
+    expect(fieldValuesAt(world.index, highmoor, 413)[status]).toBe('Besieged fortress');
     await world.close();
   });
 

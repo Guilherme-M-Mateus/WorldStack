@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  ValidationError, attentionFields, blockRange, convertValue, endExistence, entityBody, entityMeta, existsAt, extractAnchors, getEntry, listEntries, resolver, setBlockRange, setExistence, setField, syncEntry, visibleBlocks, fieldValuesAt,
+  ValidationError, attentionFields, blockRange, convertValue, endExistence, entityBody, entityMeta, existsAt, extractAnchors, getEntry, listEntries, removeEntity, resolver, restoreEntry, setBlockRange, setExistence, setField, syncEntry, visibleBlocks, fieldValuesAt,
 } from '../src/index.js';
 import type { FieldDef } from '../src/index.js';
 import { d, world } from './time-fixtures.js';
@@ -27,6 +27,14 @@ describe('existence', () => {
     expect(at(400)).not.toContain('Siege of Highmoor');
     expect(at(413)).toContain('Siege of Highmoor');
     expect(at(400)).toContain(entityMeta(highmoor.doc).name);
+  });
+
+  it('survives trash and restore of the entity', () => {
+    const { index, siege } = world();
+    setExistence(index, siege.doc, { from: d(412), to: d(415) });
+    removeEntity(index, siege.entry.id);
+    expect(restoreEntry(index, siege.doc).exists).toEqual({ from: d(412), to: d(415) });
+    expect(resolver(index)({ event: siege.entry.id, edge: 'end' })).toBe(415);
   });
 
   it('syncEntry repairs the mirrored range after a direct doc change (e.g. a remote update)', () => {
