@@ -47,6 +47,7 @@ export class WorldStore {
   /** Entity loads in progress, so concurrent callers share one doc. */
   readonly #loading = new Map<string, Promise<Y.Doc>>();
   #health: Health = { ok: true };
+  #closed = false;
 
   private constructor(
     readonly dir: string,
@@ -62,7 +63,12 @@ export class WorldStore {
   static async create(dir: string, opts: { name: string; description?: string }, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
     if (await platform.fs.exists(join(internal(dir), 'world.sqlite'))) throw new StorageError(`A world already exists in ${dir}`);
     const world = await WorldStore.#openDb(dir, platform, options);
-    initWorld(world.index, opts);
+    try {
+      initWorld(world.index, opts);
+    } catch (e) {
+      await world.close().catch(() => {});
+      throw e;
+    }
     return world;
   }
 
@@ -70,10 +76,15 @@ export class WorldStore {
   static async open(dir: string, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
     if (!(await platform.fs.exists(join(internal(dir), 'world.sqlite')))) throw new StorageError(`No world in ${dir}`);
     const world = await WorldStore.#openDb(dir, platform, options);
-    getWorldMeta(world.index); // throws if the index is missing or empty
-    if (options.snapshotOnOpen ?? true) {
-      await world.snapshot();
-      await world.pruneSnapshots();
+    try {
+      getWorldMeta(world.index); // throws if the index is missing or empty
+      if (options.snapshotOnOpen ?? true) {
+        await world.snapshot();
+        await world.pruneSnapshots();
+      }
+    } catch (e) {
+      await world.close().catch(() => {});
+      throw e;
     }
     return world;
   }
@@ -101,22 +112,32 @@ export class WorldStore {
     await platform.fs.mkdir(join(internal(dir), 'assets'));
     await platform.fs.mkdir(join(internal(dir), 'snapshots'));
     const db = await platform.openDb(join(internal(dir), 'world.sqlite'));
-    await migrate(db);
-    let world: WorldStore | undefined;
-    const queue = new Queue((e) => {
-      if (world) world.#health = { ok: false, error: e };
-      options.onError?.(e);
-    });
-    const store = new DocStore(db, queue, () => {
-      if (world) world.#health = { ok: true };
-    });
-    const index = new Y.Doc();
-    await store.load(INDEX, index);
-    // A world from a newer schema is read-only: its docs are never written back.
-    const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
-    const detach = readonly ? () => {} : store.attach(INDEX, index);
-    world = new WorldStore(dir, index, platform, db, queue, store, detach);
-    return world;
+    try {
+      await migrate(db);
+      let world: WorldStore | undefined;
+      const queue = new Queue((e) => {
+        if (world) world.#health = { ok: false, error: e };
+        options.onError?.(e);
+      });
+      const store = new DocStore(db, queue, () => {
+        if (world) world.#health = { ok: true };
+      });
+      const index = new Y.Doc();
+      try {
+        await store.load(INDEX, index);
+      } catch (e) {
+        index.destroy();
+        throw new StorageError('World index could not be loaded', { cause: e });
+      }
+      // A world from a newer schema is read-only: its docs are never written back.
+      const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
+      const detach = readonly ? () => {} : store.attach(INDEX, index);
+      world = new WorldStore(dir, index, platform, db, queue, store, detach);
+      return world;
+    } catch (e) {
+      await db.close().catch(() => {});
+      throw e;
+    }
   }
 
   /** Failed after any background write error; back to ok once the failed docs were written in full. */
@@ -128,12 +149,18 @@ export class WorldStore {
     return worldAccess(this.index);
   }
 
+  #assertOpen(): void {
+    if (this.#closed) throw new StorageError('This world is closed');
+  }
+
   #assertWritable(): void {
+    this.#assertOpen();
     if (this.access === 'readonly') throw new StorageError('This world was saved by a newer WorldStack; update to edit it');
   }
 
   /** Loads (or returns the already-loaded) entity doc. Throws EntityLoadError if its data is corrupt. */
   async entity(id: string): Promise<Y.Doc> {
+    this.#assertOpen();
     const open = this.#docs.get(id);
     if (open) return open.doc;
     let loading = this.#loading.get(id);
@@ -206,6 +233,7 @@ export class WorldStore {
 
   /** Loads every entity doc of a type (e.g. for core's changeFieldKind). Corrupt docs are skipped and reported. */
   async entityDocsOfType(typeId: string): Promise<{ docs: Y.Doc[]; failed: EntityLoadError[] }> {
+    this.#assertOpen();
     const docs: Y.Doc[] = [];
     const failed: EntityLoadError[] = [];
     for (const e of listEntries(this.index, typeId)) {
@@ -242,6 +270,7 @@ export class WorldStore {
 
   /** Full-text search over names, text fields and bodies. Every word must match as a prefix. */
   async search(input: string, limit = 20): Promise<SearchHit[]> {
+    this.#assertOpen();
     const q = ftsQuery(input);
     if (!q) return [];
     await this.queue.idle();
@@ -253,6 +282,7 @@ export class WorldStore {
 
   /** Ids of entities that link to or mention `id`. */
   async backlinks(id: string): Promise<string[]> {
+    this.#assertOpen();
     await this.queue.idle();
     const rows = await this.db.all<{ src: string }>('SELECT src FROM links WHERE dst = ? ORDER BY src', [id]);
     return rows.map((r) => r.src);
@@ -274,6 +304,7 @@ export class WorldStore {
   }
 
   async listTrash(): Promise<TrashItem[]> {
+    this.#assertOpen();
     await this.queue.idle();
     return this.db.all<TrashItem>('SELECT id, type_id AS typeId, name, deleted_at AS deletedAt FROM trash ORDER BY deleted_at DESC');
   }
@@ -300,6 +331,7 @@ export class WorldStore {
 
   /** Stores bytes once under their sha256 and returns the hash (the value image fields hold). */
   async putAsset(bytes: Uint8Array, extension: string): Promise<string> {
+    this.#assertOpen();
     const ext = extension.toLowerCase();
     if (!/^[a-z0-9]{1,8}$/.test(ext)) throw new StorageError(`Bad asset extension: ${extension}`);
     const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
@@ -318,6 +350,7 @@ export class WorldStore {
 
   /** Absolute path of a stored asset, or undefined if this world doesn't have it. */
   async assetPath(hash: string): Promise<string | undefined> {
+    this.#assertOpen();
     await this.queue.idle();
     const [row] = await this.db.all<{ ext: string }>('SELECT ext FROM assets WHERE hash = ?', [hash]);
     return row ? join(internal(this.dir), 'assets', `${hash}.${row.ext}`) : undefined;
@@ -325,6 +358,7 @@ export class WorldStore {
 
   /** Writes a consistent copy of world.sqlite into `.worldstack/snapshots/` and returns its file name. */
   async snapshot(at: Date = new Date()): Promise<string> {
+    this.#assertOpen();
     await this.flush();
     const name = snapshotName(at);
     const path = join(internal(this.dir), 'snapshots', name);
@@ -333,12 +367,14 @@ export class WorldStore {
   }
 
   async listSnapshots(): Promise<string[]> {
+    this.#assertOpen();
     const files = await this.platform.fs.readdir(join(internal(this.dir), 'snapshots'));
     return files.filter((f) => f.endsWith('.sqlite')).sort();
   }
 
   /** Deletes snapshots outside the retention policy (7 daily + 4 weekly). */
   async pruneSnapshots(): Promise<string[]> {
+    this.#assertOpen();
     const names = await this.listSnapshots();
     const keep = snapshotsToKeep(names);
     const removed = names.filter((n) => !keep.has(n));
@@ -347,16 +383,24 @@ export class WorldStore {
   }
 
   /** Retries failed doc writes, waits for all pending writes; rejects with the first failed write since the last flush. */
-  flush(): Promise<void> {
+  async flush(): Promise<void> {
+    this.#assertOpen();
     this.store.heal();
-    return this.queue.flush();
+    await this.queue.flush();
   }
 
+  /** Writes everything pending and closes the database. Safe to call twice; the world is unusable afterwards. */
   async close(): Promise<void> {
-    for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
-    this.detachIndex();
-    await this.flush();
-    await this.db.close();
-    this.index.destroy();
+    if (this.#closed) return;
+    this.#closed = true;
+    try {
+      for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
+      this.detachIndex();
+      this.store.heal();
+      await this.queue.flush();
+    } finally {
+      await this.db.close();
+      this.index.destroy();
+    }
   }
 }

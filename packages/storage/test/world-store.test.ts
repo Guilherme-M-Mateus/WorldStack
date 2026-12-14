@@ -6,6 +6,7 @@ import {
   SCHEMA_VERSION, addType, entityBody, entityMeta, getEntry, getWorldMeta, listEntries, setField,
 } from '@worldstack/core';
 import { EntityLoadError, StorageError, WorldStore } from '../src/index.js';
+import type { Platform } from '../src/index.js';
 import { nodePlatform } from '../src/node.js';
 import { failingPlatform, tempDir } from './helpers.js';
 
@@ -295,6 +296,65 @@ describe('reads after a failed write', () => {
     await expect(world.flush()).rejects.toThrow('injected');
     failing.on = false;
     await world.close();
+  });
+});
+
+describe('handles and lifecycle', () => {
+  function countingPlatform() {
+    const handles = { open: 0 };
+    const platform: Platform = {
+      fs: nodePlatform.fs,
+      async openDb(path) {
+        const db = await nodePlatform.openDb(path);
+        handles.open++;
+        return { ...db, close: async () => { handles.open--; await db.close(); } };
+      },
+    };
+    return { platform, handles };
+  }
+
+  it('releases the database when the index cannot be loaded', async () => {
+    const { dir, world } = await newWorld();
+    await world.close();
+    const db = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
+    await db.run('UPDATE updates SET data = ? WHERE doc = ?', [new Uint8Array([255, 0, 1]), 'index']);
+    await db.close();
+
+    const { platform, handles } = countingPlatform();
+    const failure = await WorldStore.open(dir, platform, quiet).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(StorageError);
+    expect((failure as Error).message).toBe('World index could not be loaded');
+    expect(handles.open).toBe(0);
+    const reopened = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
+    await reopened.close();
+  });
+
+  it('releases the database when a world is not initialised', async () => {
+    const dir = await tempDir();
+    const { platform, handles } = countingPlatform();
+    await expect(WorldStore.create(dir, { name: '' }, platform)).rejects.toThrow();
+    expect(handles.open).toBe(0);
+  });
+
+  it('can be closed twice and refuses use after close', async () => {
+    const { world, person } = await newWorld();
+    await world.close();
+    await world.close();
+    await expect(world.createEntity(person.id, 'Late')).rejects.toThrow(StorageError);
+    await expect(world.search('x')).rejects.toThrow(StorageError);
+    await expect(world.flush()).rejects.toThrow(StorageError);
+  });
+
+  it('closes the database even when the final flush fails', async () => {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
+    failing.on = true;
+    world.index.getMap('meta').set('description', 'unsaved');
+    await expect(world.close()).rejects.toThrow('injected');
+    await world.close();
+    const db = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
+    await db.close();
   });
 });
 
