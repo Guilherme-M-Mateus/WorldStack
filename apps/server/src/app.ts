@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
 import type { Context } from 'hono';
 import { Queue } from '@worldstack/storage';
 import type { Db } from '@worldstack/storage';
@@ -34,6 +35,11 @@ const MAX_PASSWORD = 1024;
 
 type Env = { Variables: { user: User } };
 const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
+
+/** Ends the request with `{ error }`; safe inside tx() (the transaction rolls back). */
+const stop = (status: 400 | 403 | 404 | 409, error: string): never => {
+  throw new HTTPException(status, { res: Response.json({ error }, { status }) });
+};
 
 async function body(c: Context): Promise<Record<string, unknown> | null> {
   const b: unknown = await c.req.json().catch(() => null);
@@ -87,13 +93,25 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   }
 
   const roleIn = async (worldId: string, userId: string) =>
-    (await run(() => one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [worldId, userId])))?.role;
+    (await one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [worldId, userId]))?.role;
+
+  /**
+   * Use inside tx()/run() so the check and the write it guards can't be split by another request.
+   * Non-members get 404 (a world's existence stays hidden); with `ownerOnly`, other members get 403 with that message.
+   */
+  async function requireRole(worldId: string, userId: string, ownerOnly?: string): Promise<Role> {
+    const role = await roleIn(worldId, userId);
+    if (!role) return stop(404, 'No such world');
+    if (ownerOnly && role !== 'owner') return stop(403, ownerOnly);
+    return role;
+  }
 
   const app = new Hono<Env>();
   // Requests here are small JSON; anything bigger is a mistake or an attack.
   app.use('/api/*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Request too large' }, 413) }));
 
   app.onError((err, c) => {
+    if (err instanceof HTTPException) return err.getResponse();
     console.error(err);
     return c.json({ error: 'Internal server error' }, 500);
   });
@@ -214,33 +232,37 @@ export function createApp(opts: ServerOptions): Hono<Env> {
 
   authed.delete('/worlds/:id', async (c) => {
     const id = c.req.param('id');
-    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can delete a world');
-    await run(() => db.run('DELETE FROM worlds WHERE id = ?', [id]));
+    await tx(async () => {
+      await requireRole(id, c.get('user').id, 'Only the owner can delete a world');
+      await db.run('DELETE FROM worlds WHERE id = ?', [id]);
+    });
     opts.onAccessChange?.(id, null);
     return c.body(null, 204);
   });
 
   authed.get('/worlds/:id/members', async (c) => {
     const id = c.req.param('id');
-    if (!(await roleIn(id, c.get('user').id))) return fail(c, 404, 'No such world');
     return c.json(
-      await run(() =>
-        db.all('SELECT u.id AS userId, u.username, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.world_id = ? ORDER BY u.username', [id]),
-      ),
+      await run(async () => {
+        await requireRole(id, c.get('user').id);
+        return db.all('SELECT u.id AS userId, u.username, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.world_id = ? ORDER BY u.username', [id]);
+      }),
     );
   });
 
   /** The owner sets another member's role (owner itself can't be granted or removed here). */
   authed.put('/worlds/:id/members/:userId', async (c) => {
     const { id, userId } = c.req.param();
-    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can change roles');
     const b = await body(c);
     const role = b?.role as Role;
-    if (!INVITABLE.includes(role)) return fail(c, 400, 'role must be gm, player or viewer');
-    const current = await roleIn(id, userId);
-    if (!current) return fail(c, 404, 'Not a member of this world');
-    if (current === 'owner') return fail(c, 409, 'The owner\'s role can\'t be changed');
-    await run(() => db.run('UPDATE members SET role = ? WHERE world_id = ? AND user_id = ?', [role, id, userId]));
+    await tx(async () => {
+      await requireRole(id, c.get('user').id, 'Only the owner can change roles');
+      if (!INVITABLE.includes(role)) stop(400, 'role must be gm, player or viewer');
+      const current = await roleIn(id, userId);
+      if (!current) stop(404, 'Not a member of this world');
+      if (current === 'owner') stop(409, 'The owner\'s role can\'t be changed');
+      await db.run('UPDATE members SET role = ? WHERE world_id = ? AND user_id = ?', [role, id, userId]);
+    });
     opts.onAccessChange?.(id, userId);
     return c.json({ userId, role });
   });
@@ -249,51 +271,53 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   authed.delete('/worlds/:id/members/:userId', async (c) => {
     const { id, userId } = c.req.param();
     const me = c.get('user').id;
-    const mine = await roleIn(id, me);
-    if (!mine) return fail(c, 404, 'No such world');
-    if (userId !== me && mine !== 'owner') return fail(c, 403, 'Only the owner can remove members');
-    const theirs = await roleIn(id, userId);
-    if (!theirs) return fail(c, 404, 'Not a member of this world');
-    if (theirs === 'owner') return fail(c, 409, 'The owner can\'t leave; delete the world instead');
-    await run(() => db.run('DELETE FROM members WHERE world_id = ? AND user_id = ?', [id, userId]));
+    await tx(async () => {
+      await requireRole(id, me, userId === me ? undefined : 'Only the owner can remove members');
+      const theirs = await roleIn(id, userId);
+      if (!theirs) stop(404, 'Not a member of this world');
+      if (theirs === 'owner') stop(409, 'The owner can\'t leave; delete the world instead');
+      await db.run('DELETE FROM members WHERE world_id = ? AND user_id = ?', [id, userId]);
+    });
     opts.onAccessChange?.(id, userId);
     return c.body(null, 204);
   });
 
   authed.post('/worlds/:id/invites', async (c) => {
     const id = c.req.param('id');
-    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can invite');
     const b = await body(c);
     const role = b?.role as Role;
     const hours = b?.expiresInHours ?? 168;
     const uses = b?.uses === undefined ? 1 : b.uses;
-    if (!INVITABLE.includes(role)) return fail(c, 400, 'role must be gm, player or viewer');
-    if (!Number.isInteger(hours) || (hours as number) < 1 || (hours as number) > 720) return fail(c, 400, 'expiresInHours must be 1–720');
-    if (uses !== null && (!Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 1000)) return fail(c, 400, 'uses must be 1–1000, or null for unlimited');
     const token = newToken();
     const invite = { id: randomUUID(), role, expires: now() + (hours as number) * 3_600_000, usesLeft: uses as number | null };
-    await run(() =>
-      db.run('INSERT INTO invites (id, token_hash, world_id, role, expires, uses_left, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+    await tx(async () => {
+      await requireRole(id, c.get('user').id, 'Only the owner can invite');
+      if (!INVITABLE.includes(role)) stop(400, 'role must be gm, player or viewer');
+      if (!Number.isInteger(hours) || (hours as number) < 1 || (hours as number) > 720) stop(400, 'expiresInHours must be 1–720');
+      if (uses !== null && (!Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 1000)) stop(400, 'uses must be 1–1000, or null for unlimited');
+      await db.run('INSERT INTO invites (id, token_hash, world_id, role, expires, uses_left, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)', [
         invite.id, tokenHash(token), id, role, invite.expires, invite.usesLeft, c.get('user').id,
-      ]),
-    );
+      ]);
+    });
     return c.json({ ...invite, token, url: `${opts.publicUrl.replace(/\/$/, '')}/invite/${token}` }, 201);
   });
 
   authed.get('/worlds/:id/invites', async (c) => {
     const id = c.req.param('id');
-    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can see invites');
     return c.json(
-      await run(() =>
-        db.all('SELECT id, role, expires, uses_left AS usesLeft FROM invites WHERE world_id = ? AND expires > ? ORDER BY expires', [id, now()]),
-      ),
+      await run(async () => {
+        await requireRole(id, c.get('user').id, 'Only the owner can see invites');
+        return db.all('SELECT id, role, expires, uses_left AS usesLeft FROM invites WHERE world_id = ? AND expires > ? ORDER BY expires', [id, now()]);
+      }),
     );
   });
 
   authed.delete('/worlds/:id/invites/:inviteId', async (c) => {
     const { id, inviteId } = c.req.param();
-    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can revoke invites');
-    await run(() => db.run('DELETE FROM invites WHERE id = ? AND world_id = ?', [inviteId, id]));
+    await tx(async () => {
+      await requireRole(id, c.get('user').id, 'Only the owner can revoke invites');
+      await db.run('DELETE FROM invites WHERE id = ? AND world_id = ?', [inviteId, id]);
+    });
     return c.body(null, 204);
   });
 

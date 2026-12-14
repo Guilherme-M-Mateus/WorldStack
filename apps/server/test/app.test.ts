@@ -230,3 +230,37 @@ describe('concurrency', () => {
     expect(clash.map((r) => r.status).sort()).toEqual([201, 409]);
   });
 });
+
+describe('review fixes', () => {
+  async function owned() {
+    const s = await server();
+    const owner = (await s.register('owner')).json as { accessToken: string; user: { id: string } };
+    expect((await s.req('POST', '/api/worlds', { id: WORLD, name: 'W' }, owner.accessToken)).status).toBe(201);
+    const invite = async (body: Record<string, unknown>) => (await s.req('POST', `/api/worlds/${WORLD}/invites`, body, owner.accessToken)).json;
+    return { ...s, owner: owner.accessToken, ownerId: owner.user.id, invite };
+  }
+
+  it('checks the role and writes in one transaction (invite vs world deletion never 500s)', async () => {
+    const { req, owner } = await owned();
+    const [inv, del] = await Promise.all([
+      req('POST', `/api/worlds/${WORLD}/invites`, { role: 'player' }, owner),
+      req('DELETE', `/api/worlds/${WORLD}`, undefined, owner),
+    ]);
+    expect(del.status).toBe(204);
+    expect([201, 404]).toContain(inv.status);
+  });
+
+  it('hides worlds from non-members with 404 everywhere', async () => {
+    const { req, register, owner } = await owned();
+    await req('PUT', '/api/admin/settings', { openSignup: true }, owner);
+    const other = (await register('outsider')).json.accessToken;
+    for (const [m, p, b] of [
+      ['DELETE', `/api/worlds/${WORLD}`],
+      ['POST', `/api/worlds/${WORLD}/invites`, { role: 'player' }],
+      ['GET', `/api/worlds/${WORLD}/invites`],
+      ['PUT', `/api/worlds/${WORLD}/members/x`, { role: 'gm' }],
+    ] as [string, string, unknown?][]) {
+      expect((await req(m, p, b, other)).json).toEqual({ error: 'No such world' });
+    }
+  });
+});
