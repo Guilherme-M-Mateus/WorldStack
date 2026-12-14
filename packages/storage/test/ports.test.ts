@@ -9,4 +9,9 @@ describe('join', () => {
   it('keeps the leading double slash of a UNC path', () => {
     expect(join('//server/share', 'World', '.worldstack')).toBe('//server/share/World/.worldstack');
   });
+  it('keeps a leading double slash only when the first part has one', () => {
+    expect(join('/', 'x')).toBe('/x');
+    expect(join('/', '/x', 'y')).toBe('/x/y');
+    expect(join('', 'x')).toBe('/x');
+  });
 });

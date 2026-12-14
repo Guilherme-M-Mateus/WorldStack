@@ -30,10 +30,13 @@ export interface Platform {
   openDb(path: string): Promise<Db>;
 }
 
-/** Forward slashes work on every platform both Node and Tauri run on. A leading `//` (Windows UNC share) is kept. */
+/**
+ * Forward slashes work on every platform both Node and Tauri run on. A leading `//` (Windows UNC share) is kept
+ * only when the first part starts with it, so `join('/', 'x')` is `/x`.
+ */
 export const join = (...parts: string[]): string => {
-  const path = parts.join('/');
-  return (path.startsWith('//') ? '/' : '') + path.replace(/\/{2,}/g, '/');
+  const unc = parts[0]?.startsWith('//') ?? false;
+  return (unc ? '/' : '') + parts.join('/').replace(/\/{2,}/g, '/');
 };
 
 export class StorageError extends Error {
