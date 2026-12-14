@@ -1,6 +1,6 @@
 import { isWorldDate } from './dates.js';
 import type { FieldDef } from './schema.js';
-import { isTimeline } from './time.js';
+import { MAX_TIMELINE_ENTRIES, isTimeline } from './time.js';
 
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 
@@ -11,6 +11,7 @@ const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every
 export function validateFieldValue(field: FieldDef, value: unknown): string | null {
   if (value === null) return null;
   if (isTimeline(value)) {
+    if (value.timeline.length > MAX_TIMELINE_ENTRIES) return `can hold at most ${MAX_TIMELINE_ENTRIES} dated values`;
     for (const e of value.timeline) {
       const err = e.value === null ? 'timeline values cannot be empty' : validatePlain(field, e.value);
       if (err) return err;

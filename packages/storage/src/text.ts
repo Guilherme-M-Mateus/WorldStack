@@ -4,18 +4,18 @@ import {
   resolver, valueAt, visibleBlocks,
 } from '@worldstack/core';
 
-/** Plain text of an XML fragment, blocks separated by newlines (for full-text search). */
-export function plainText(node: Y.XmlFragment | Y.XmlElement): string {
-  const parts: string[] = [];
-  for (const child of node.toArray()) {
-    if (child instanceof Y.XmlText) {
-      const delta = child.toDelta() as { insert?: unknown }[];
-      parts.push(delta.map((op) => (typeof op.insert === 'string' ? op.insert : '')).join(''));
-    } else if (child instanceof Y.XmlElement) {
-      parts.push(plainText(child));
-    }
+/** Plain text of an XML node, blocks separated by newlines (for full-text search). Hooks have none. */
+export function plainText(node: Y.XmlFragment | Y.XmlElement | Y.XmlText | Y.XmlHook): string {
+  if (node instanceof Y.XmlText) {
+    const delta = node.toDelta() as { insert?: unknown }[];
+    return delta.map((op) => (typeof op.insert === 'string' ? op.insert : '')).join('');
   }
-  return parts.join('\n');
+  if (!(node instanceof Y.XmlFragment)) return '';
+  return node
+    .toArray()
+    .filter((child) => child instanceof Y.XmlText || child instanceof Y.XmlElement)
+    .map(plainText)
+    .join('\n');
 }
 
 /**

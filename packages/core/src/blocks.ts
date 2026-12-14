@@ -24,9 +24,12 @@ export function setBlockRange(block: Y.XmlElement, range: Range | null): void {
   else block.setAttribute(WHEN, structuredClone(range) as unknown as string);
 }
 
-/** The top-level blocks of an entity's body that are visible at `day`. */
-export function visibleBlocks(doc: Y.Doc, day: number, resolve: Resolve): Y.XmlElement[] {
+/**
+ * The top-level nodes of an entity's body that are visible at `day`. Only elements can be dated, so anything else
+ * at the top level (bare text) is timeless and always visible.
+ */
+export function visibleBlocks(doc: Y.Doc, day: number, resolve: Resolve): (Y.XmlElement | Y.XmlText | Y.XmlHook)[] {
   return entityBody(doc)
     .toArray()
-    .filter((b): b is Y.XmlElement => b instanceof Y.XmlElement && inRange(blockRange(b), day, resolve));
+    .filter((b) => !(b instanceof Y.XmlElement) || inRange(blockRange(b), day, resolve));
 }

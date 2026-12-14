@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  ValidationError, attentionFields, blockRange, convertValue, endExistence, entityBody, entityMeta, existsAt, extractAnchors, getEntry, listEntries, removeEntity, resolver, restoreEntry, setBlockRange, setExistence, setField, syncEntry, visibleBlocks, fieldValuesAt,
+  MAX_ANCHOR_HOPS, MAX_TIMELINE_ENTRIES, ValidationError, attentionFields, blockRange, convertValue, createEntity,
+  endExistence, entityBody, entityMeta, existenceIssues, existsAt, extractAnchors, fieldValuesAt, getEntry, getFieldValues,
+  listEntries, recordChange, removeEntity, resolver, restoreEntry, setBlockRange, setExistence, setField, syncEntry,
+  visibleBlocks,
 } from '../src/index.js';
 import type { FieldDef } from '../src/index.js';
 import { d, world } from './time-fixtures.js';
@@ -112,5 +115,80 @@ describe('dated body blocks', () => {
     const copy = new Y.Doc();
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(highmoor.doc));
     expect(blockRange(entityBody(copy).get(0) as Y.XmlElement)).toEqual({ from: d(1) });
+  });
+});
+
+describe('hardening', () => {
+  it('keeps top-level text nodes of the body visible at every date (a)', () => {
+    const { index, highmoor } = world();
+    const loose = new Y.XmlText('Loose words');
+    const dated = new Y.XmlElement('paragraph');
+    entityBody(highmoor.doc).insert(0, [loose, dated]);
+    setBlockRange(dated, { from: d(10) });
+    expect(visibleBlocks(highmoor.doc, 5, resolver(index))).toEqual([loose]);
+    expect(visibleBlocks(highmoor.doc, 15, resolver(index))).toEqual([loose, dated]);
+  });
+
+  it('mirrors only valid existence ranges into the index (b)', () => {
+    const { index, siege } = world();
+    const raw = () => index.getMap<Y.Map<unknown>>('entities').get(siege.entry.id)!.get('exists');
+    setExistence(index, siege.doc, { from: d(7) });
+    siege.doc.getMap('meta').set('exists', { from: 'garbage', evil: 1 }); // e.g. from a remote peer
+    syncEntry(index, siege.doc);
+    expect(raw()).toBeUndefined();
+    expect(syncEntry(index, siege.doc)).toBe(false);
+  });
+
+  it('stores exactly the value it validated (c)', () => {
+    const { index, highmoor, status } = world();
+    let reads = 0;
+    // a value that changes between reads: whatever is stored must be what was checked
+    const entry = { get value() { return reads++ < 3 ? 'Fine' : 42; } };
+    setField(index, highmoor.doc, status, { timeline: [entry] });
+    expect(getFieldValues(highmoor.doc)[status]).toEqual({ timeline: [{ value: 'Fine' }] });
+  });
+
+  it('clears a field set to an empty timeline (d)', () => {
+    const { index, highmoor, status } = world();
+    setField(index, highmoor.doc, status, 'Ruined');
+    setField(index, highmoor.doc, status, { timeline: [] });
+    expect(getFieldValues(highmoor.doc)).not.toHaveProperty(status);
+  });
+
+  it('records no change to the value already shown at that day (e)', () => {
+    const { index, highmoor, status, ruler, varn } = world();
+    setField(index, highmoor.doc, status, 'Calm');
+    recordChange(index, highmoor.doc, status, 'Calm', d(3));
+    expect(getFieldValues(highmoor.doc)[status]).toBe('Calm');
+    setField(index, highmoor.doc, ruler, { timeline: [{ to: d(10), value: [varn] }] });
+    recordChange(index, highmoor.doc, ruler, [varn], d(5));
+    expect(getFieldValues(highmoor.doc)[ruler]).toEqual({ timeline: [{ to: d(10), value: [varn] }] });
+  });
+
+  it('caps timelines and anchor chains (f)', () => {
+    const { index, highmoor, population, event } = world();
+    const entries = (n: number) => ({ timeline: Array.from({ length: n }, (_, i) => ({ from: d(i), to: d(i + 1), value: i })) });
+    setField(index, highmoor.doc, population, entries(MAX_TIMELINE_ENTRIES));
+    expect(() => setField(index, highmoor.doc, population, entries(MAX_TIMELINE_ENTRIES + 1))).toThrow(ValidationError);
+    // a chain of events each starting when the next one does, the last on day 7
+    const chain = (n: number) => {
+      const docs = Array.from({ length: n }, (_, i) => createEntity(index, event.id, `E${i}`));
+      docs.forEach((e, i) => setExistence(index, e.doc, { from: i + 1 < n ? { event: docs[i + 1]!.entry.id, edge: 'start' } : d(7) }));
+      return { event: docs[0]!.entry.id, edge: 'start' as const };
+    };
+    expect(resolver(index)(chain(MAX_ANCHOR_HOPS))).toBe(7);
+    expect(resolver(index)(chain(MAX_ANCHOR_HOPS + 1))).toBeUndefined();
+  });
+
+  it('flags problems with an entity\'s dates and its dated blocks (g)', () => {
+    const { index, highmoor, siege } = world();
+    expect(existenceIssues(index, highmoor.doc)).toEqual([]);
+    expect(attentionFields(index, highmoor.doc)).not.toHaveProperty('exists');
+    setExistence(index, highmoor.doc, { from: d(10), to: d(5) });
+    const block = new Y.XmlElement('paragraph');
+    entityBody(highmoor.doc).insert(0, [block]);
+    setBlockRange(block, { from: { event: siege.entry.id, edge: 'start' } }); // the siege has no date
+    expect(existenceIssues(index, highmoor.doc)).toEqual(['ends before it starts', 'a block: start refers to an event without a date']);
+    expect(attentionFields(index, highmoor.doc).exists).toBe('Dates: ends before it starts; a block: start refers to an event without a date');
   });
 });

@@ -130,6 +130,14 @@ describe('search as of the campaign date', () => {
     await world.close();
   });
 
+  it('keeps undated top-level text of the body searchable at the campaign date', async () => {
+    const { world, highmoor } = await warWorld();
+    entityBody(highmoor).insert(0, [new Y.XmlText('Loose words')]);
+    setCampaignDate(world.index, d(1));
+    expect(await names(world, 'loose')).toEqual(['Highmoor']);
+    await world.close();
+  });
+
   it('finds dates written in the default calendar', async () => {
     const { world } = await warWorld();
     addCalendar(world.index, CALENDAR_TEMPLATES[2]!); // 360-day years, epoch 0: day 412 is in year 2

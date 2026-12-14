@@ -23,6 +23,11 @@ export interface Timeline<T = unknown> {
 /** Turns a bound into an absolute day; undefined when an event anchor can't be resolved. */
 export type Resolve = (bound: Bound) => number | undefined;
 
+/** Most dated values one field may hold; longer timelines fail validation. */
+export const MAX_TIMELINE_ENTRIES = 1000;
+/** Longest chain of event anchors followed when resolving a bound; longer chains resolve to undefined. */
+export const MAX_ANCHOR_HOPS = 64;
+
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export function isBound(v: unknown): v is Bound {
@@ -63,20 +68,26 @@ type YMap = Y.Map<unknown>;
 
 /**
  * Resolves bounds against the world index: dates are their day, event anchors use the event's `exists` range
- * as recorded in its index entry. Anchor chains are followed; cycles resolve to undefined.
+ * as recorded in its index entry. Anchor chains are followed up to MAX_ANCHOR_HOPS events; cycles and longer
+ * chains resolve to undefined.
  */
 export function resolver(index: Y.Doc): Resolve {
   const entries = index.getMap<YMap>('entities');
-  const resolve = (bound: Bound, seen: Set<string>): number | undefined => {
-    if (isWorldDate(bound)) return bound.day;
-    const key = `${bound.event}:${bound.edge}`;
-    if (seen.has(key)) return undefined;
-    const exists = entries.get(bound.event)?.get('exists');
-    if (!isRange(exists)) return undefined;
-    const side = bound.edge === 'start' ? exists.from : exists.to;
-    return side === undefined ? undefined : resolve(side, new Set(seen).add(key));
+  return (bound) => {
+    const seen = new Set<string>(); // a chain never branches, so one set serves the whole walk
+    let b = bound;
+    for (let hops = 0; ; hops++) {
+      if (isWorldDate(b)) return b.day;
+      const key = `${b.event}:${b.edge}`;
+      if (hops === MAX_ANCHOR_HOPS || seen.has(key)) return undefined;
+      seen.add(key);
+      const exists = entries.get(b.event)?.get('exists');
+      if (!isRange(exists)) return undefined;
+      const side = b.edge === 'start' ? exists.from : exists.to;
+      if (side === undefined) return undefined;
+      b = side;
+    }
   };
-  return (bound) => resolve(bound, new Set());
 }
 
 /** Whether `day` falls inside `range`. A side whose anchor can't be resolved counts as open. */
