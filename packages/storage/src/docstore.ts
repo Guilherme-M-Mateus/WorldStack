@@ -41,6 +41,11 @@ export class DocStore {
     return () => doc.off('update', onUpdate);
   }
 
+  /** True while some doc's last write failed and has not been healed yet. */
+  get dirty(): boolean {
+    return this.#dirty.size > 0;
+  }
+
   /** Queues a full-state write for every doc whose last write failed. */
   heal(): void {
     for (const [name, doc] of this.#dirty) this.queue.push(() => this.#write(name, doc, undefined));

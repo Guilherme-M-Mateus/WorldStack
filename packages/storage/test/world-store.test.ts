@@ -289,6 +289,40 @@ describe('failed writes', () => {
   });
 });
 
+describe('failed index writes', () => {
+  it('retries a failed reindex on flush and recovers health', async () => {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    const aria = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(aria).id;
+    await world.flush();
+    failing.on = true;
+    write(aria, 'Zephyrine');
+    await expect(world.flush()).rejects.toThrow('injected');
+    failing.on = false;
+    await world.flush();
+    expect((await world.search('zephyrine')).map((h) => h.id)).toEqual([id]);
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+  });
+
+  it('keeps health failed after a non-retriable write until a successful flush', async () => {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
+    await world.flush();
+    failing.on = true;
+    await expect(world.putAsset(new Uint8Array([1]), 'png')).rejects.toThrow('injected');
+    expect(world.health.ok).toBe(false);
+    failing.on = false;
+    await world.flush();
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+  });
+});
+
 describe('reads after a failed write', () => {
   it('do not throw or consume the write error', async () => {
     const dir = await tempDir();

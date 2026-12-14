@@ -46,7 +46,12 @@ export class WorldStore {
   readonly #reindexPending = new Set<string>();
   /** Entity loads in progress, so concurrent callers share one doc. */
   readonly #loading = new Map<string, Promise<Y.Doc>>();
-  #health: Health = { ok: true };
+  /** The last background write error, until everything it affected was written again. */
+  #error: { e: unknown } | undefined;
+  /** Entities whose search/link rows failed to update; reindexed again on flush. */
+  readonly #reindexFailed = new Map<string, Y.Doc>();
+  /** A write that is not retried (trash, asset rows) failed since the last successful flush. */
+  #unretriable = false;
   #closed = false;
 
   private constructor(
@@ -124,11 +129,11 @@ export class WorldStore {
       await migrate(db);
       let world: WorldStore | undefined;
       const queue = new Queue((e) => {
-        if (world) world.#health = { ok: false, error: e };
+        if (world) world.#error = { e };
         options.onError?.(e);
       });
       const store = new DocStore(db, queue, () => {
-        if (world) world.#health = { ok: true };
+        if (world) world.#recover();
       });
       const index = new Y.Doc();
       try {
@@ -148,9 +153,31 @@ export class WorldStore {
     }
   }
 
-  /** Failed after any background write error; back to ok once the failed docs were written in full. */
+  /** Failed after any background write error; back to ok once failed docs and reindexes were written again. */
   get health(): Health {
-    return this.#health;
+    return this.#error ? { ok: false, error: this.#error.e } : { ok: true };
+  }
+
+  #recover(): void {
+    if (!this.store.dirty && this.#reindexFailed.size === 0 && !this.#unretriable) this.#error = undefined;
+  }
+
+  /** Queues a write that is not retried; its failure keeps health failed until the next successful flush. */
+  #pushWrite(task: () => Promise<void>): void {
+    this.queue.push(async () => {
+      try {
+        await task();
+      } catch (e) {
+        this.#unretriable = true;
+        throw e;
+      }
+    });
+  }
+
+  /** Queues full-state writes for failed docs and reindexes for entities whose reindex failed. */
+  #retry(): void {
+    this.store.heal();
+    for (const [id, doc] of this.#reindexFailed) this.#scheduleReindex(id, doc);
   }
 
   get access(): 'readwrite' | 'readonly' {
@@ -260,19 +287,22 @@ export class WorldStore {
     this.#reindexPending.add(id);
     this.queue.push(async () => {
       this.#reindexPending.delete(id);
-      if (!getEntry(this.index, id)) return; // trashed meanwhile
-      const { name } = entityMeta(doc);
-      await this.db.exec('BEGIN');
-      try {
-        await this.db.run('DELETE FROM links WHERE src = ?', [id]);
-        for (const dst of extractLinks(this.index, doc)) await this.db.run('INSERT INTO links (src, dst) VALUES (?, ?)', [id, dst]);
-        await this.db.run('DELETE FROM search WHERE id = ?', [id]);
-        await this.db.run('INSERT INTO search (id, name, body) VALUES (?, ?, ?)', [id, name, searchableText(this.index, doc)]);
-        await this.db.exec('COMMIT');
-      } catch (e) {
-        await this.db.exec('ROLLBACK');
-        throw e;
-      }
+      if (getEntry(this.index, id)) {
+        const { name } = entityMeta(doc);
+        await this.db.exec('BEGIN');
+        try {
+          await this.db.run('DELETE FROM links WHERE src = ?', [id]);
+          for (const dst of extractLinks(this.index, doc)) await this.db.run('INSERT INTO links (src, dst) VALUES (?, ?)', [id, dst]);
+          await this.db.run('DELETE FROM search WHERE id = ?', [id]);
+          await this.db.run('INSERT INTO search (id, name, body) VALUES (?, ?, ?)', [id, name, searchableText(this.index, doc)]);
+          await this.db.exec('COMMIT');
+        } catch (e) {
+          await this.db.exec('ROLLBACK');
+          this.#reindexFailed.set(id, doc);
+          throw e;
+        }
+      } // else trashed meanwhile: nothing to index
+      if (this.#reindexFailed.delete(id)) this.#recover();
     });
   }
 
@@ -303,7 +333,7 @@ export class WorldStore {
     if (!entry) throw new StorageError(`No entity ${id}`);
     removeEntity(this.index, id);
     this.releaseEntity(id);
-    this.queue.push(async () => {
+    this.#pushWrite(async () => {
       await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
       await this.db.run('DELETE FROM links WHERE src = ?', [id]);
       await this.db.run('DELETE FROM search WHERE id = ?', [id]);
@@ -321,7 +351,7 @@ export class WorldStore {
     this.#assertWritable();
     const doc = await this.entity(id);
     restoreEntry(this.index, doc);
-    this.queue.push(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
+    this.#pushWrite(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
     this.#scheduleReindex(id, doc);
     await this.flush();
     return doc;
@@ -333,7 +363,7 @@ export class WorldStore {
     if (getEntry(this.index, id)) throw new StorageError('Only trashed entities can be purged');
     this.releaseEntity(id);
     this.store.purge(entityDocName(id));
-    this.queue.push(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
+    this.#pushWrite(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
     await this.flush();
   }
 
@@ -351,7 +381,7 @@ export class WorldStore {
       await fs.writeFile(`${path}.tmp`, bytes);
       await fs.rename(`${path}.tmp`, path);
     }
-    this.queue.push(() => this.db.run('INSERT OR IGNORE INTO assets (hash, ext, size) VALUES (?, ?, ?)', [hash, ext, bytes.length]));
+    this.#pushWrite(() => this.db.run('INSERT OR IGNORE INTO assets (hash, ext, size) VALUES (?, ?, ?)', [hash, ext, bytes.length]));
     await this.flush();
     return hash;
   }
@@ -393,11 +423,16 @@ export class WorldStore {
     return removed;
   }
 
-  /** Retries failed doc writes, waits for all pending writes; rejects with the first failed write since the last flush. */
+  /**
+   * Retries failed doc writes and reindexes, waits for all pending writes; rejects with the first failed write
+   * since the last flush. A flush that succeeds clears a failed health whose cause was not retriable.
+   */
   async flush(): Promise<void> {
     this.#assertOpen();
-    this.store.heal();
+    this.#retry();
     await this.queue.flush();
+    this.#unretriable = false;
+    this.#recover();
   }
 
   /** Writes everything pending and closes the database. Safe to call twice; the world is unusable afterwards. */
@@ -407,7 +442,7 @@ export class WorldStore {
     try {
       for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
       this.detachIndex();
-      this.store.heal();
+      this.#retry();
       await this.queue.flush();
     } finally {
       await this.queue.run(() => this.db.close()); // a final barrier: after every queued task
