@@ -301,6 +301,59 @@ describe('failed writes', () => {
   });
 });
 
+describe('unwritten updates', () => {
+  async function failingWorld() {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    await world.flush();
+    return { dir, world, failing, person };
+  }
+
+  it('heals a failed createEntity write (C1)', async () => {
+    const { dir, world, failing, person } = await failingWorld();
+    failing.on = true;
+    const doc = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(doc).id;
+    await expect(world.flush()).rejects.toThrow('injected');
+    expect(world.health.ok).toBe(false);
+    failing.on = false;
+    write(doc, 'Later edit.');
+    await world.flush();
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    const loaded = await again.entity(id);
+    expect(entityMeta(loaded).name).toBe('Aria');
+    expect(entityBody(loaded).toString()).toContain('Later edit.');
+    await again.close();
+  });
+
+  it('keeps a failed edit when the doc is released and reloaded (C2)', async () => {
+    const { dir, world, failing, person } = await failingWorld();
+    const doc = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(doc).id;
+    await world.flush();
+    failing.on = true;
+    write(doc, 'Failed edit.');
+    await expect(world.flush()).rejects.toThrow('injected');
+    failing.on = false;
+    world.releaseEntity(id);
+    const reloaded = await world.entity(id);
+    expect(entityBody(reloaded).toString()).toContain('Failed edit.');
+    write(reloaded, 'After reload.');
+    await world.flush();
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    const body = entityBody(await again.entity(id)).toString();
+    expect(body).toContain('Failed edit.');
+    expect(body).toContain('After reload.');
+    await again.close();
+  });
+});
+
 describe('failed index writes', () => {
   it('retries a failed reindex on flush and recovers health', async () => {
     const dir = await tempDir();
@@ -320,19 +373,6 @@ describe('failed index writes', () => {
     await world.close();
   });
 
-  it('keeps health failed after a non-retriable write until a successful flush', async () => {
-    const dir = await tempDir();
-    const { platform, failing } = failingPlatform();
-    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
-    await world.flush();
-    failing.on = true;
-    await expect(world.putAsset(new Uint8Array([1]), 'png')).rejects.toThrow('injected');
-    expect(world.health.ok).toBe(false);
-    failing.on = false;
-    await world.flush();
-    expect(world.health).toEqual({ ok: true });
-    await world.close();
-  });
 });
 
 describe('reads after a failed write', () => {

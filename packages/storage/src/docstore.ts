@@ -10,70 +10,65 @@ export const COMPACT_AFTER = 500;
 
 /**
  * Persists Y.Doc updates as rows in the `updates` table, one row per update.
- * If a write fails, later updates depend on the missing one, so the doc is marked dirty and its next write
- * (or `heal()`) stores the full state as one row instead.
+ * If a write fails, later updates depend on the missing one, so its bytes are kept and merged into the doc's
+ * next write (or `heal()`), until one write succeeds.
  */
 export class DocStore {
-  readonly #dirty = new Map<string, Y.Doc>();
+  /** Bytes of failed writes per doc name, not yet in the database. */
+  readonly #unwritten = new Map<string, Uint8Array>();
 
-  constructor(
-    private readonly db: Db,
-    private readonly queue: Queue,
-    /** Called after a heal write succeeds and no doc is dirty any more. */
-    private readonly onHealed: () => void = () => {},
-  ) {}
+  constructor(private readonly db: Db, private readonly queue: Queue) {}
 
-  /** Applies every stored update for `name` to `doc`. Throws if the stored data cannot be decoded. */
+  /** Applies every stored (and not yet written) update for `name` to `doc`. Throws if the data cannot be decoded. */
   async load(name: string, doc: Y.Doc): Promise<number> {
     const rows = await this.db.all<{ data: Uint8Array }>('SELECT data FROM updates WHERE doc = ? ORDER BY id', [name]);
-    if (rows.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(rows.map((r) => r.data)), FROM_STORAGE);
+    const pending = this.#unwritten.get(name);
+    const updates = [...rows.map((r) => r.data), ...(pending ? [pending] : [])];
+    if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates), FROM_STORAGE);
     if (rows.length > COMPACT_AFTER) this.compact(name, doc);
-    return rows.length;
+    return updates.length;
   }
 
   /** Persists every future update of `doc`. Returns a function that stops persisting. */
   attach(name: string, doc: Y.Doc): () => void {
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === FROM_STORAGE) return;
-      this.queue.push(() => this.#write(name, doc, update));
+      this.queue.push(() => this.#write(name, update));
     };
     doc.on('update', onUpdate);
     return () => doc.off('update', onUpdate);
   }
 
-  /** True while some doc's last write failed and has not been healed yet. */
-  get dirty(): boolean {
-    return this.#dirty.size > 0;
+  /** Number of docs with updates that failed to be written. */
+  get unwritten(): number {
+    return this.#unwritten.size;
   }
 
-  /** Queues a full-state write for every doc whose last write failed. */
+  /** Queues another attempt for every doc with unwritten updates. */
   heal(): void {
-    for (const [name, doc] of this.#dirty) this.queue.push(() => this.#write(name, doc, undefined));
+    for (const name of this.#unwritten.keys()) this.queue.push(() => this.#write(name));
   }
 
-  async #write(name: string, doc: Y.Doc, update: Uint8Array | undefined): Promise<void> {
-    const dirty = this.#dirty.has(name);
-    if (!dirty && !update) return; // already healed by an earlier task
-    const data = dirty ? Y.encodeStateAsUpdate(doc) : update!;
+  async #write(name: string, update?: Uint8Array): Promise<void> {
+    const pending = this.#unwritten.get(name);
+    const data = pending && update ? Y.mergeUpdates([pending, update]) : (pending ?? update);
+    if (!data) return; // already written by an earlier task
     try {
       await this.db.run('INSERT INTO updates (doc, data) VALUES (?, ?)', [name, data]);
     } catch (e) {
-      this.#dirty.set(name, doc);
+      this.#unwritten.set(name, data);
       throw e;
     }
-    if (dirty) {
-      this.#dirty.delete(name);
-      if (this.#dirty.size === 0) this.onHealed();
-    }
+    this.#unwritten.delete(name);
   }
 
   /** Writes the doc's full state as one row (used for docs created in memory). */
   saveFull(name: string, doc: Y.Doc): void {
     const state = Y.encodeStateAsUpdate(doc);
-    this.queue.push(() => this.db.run('INSERT INTO updates (doc, data) VALUES (?, ?)', [name, state]));
+    this.queue.push(() => this.#write(name, state));
   }
 
-  /** Replaces all rows of `name` with one row holding the full state. Queued after pending writes. */
+  /** Replaces all rows of `name` with one row holding the full state. Queued after pending writes; a failure rolls back. */
   compact(name: string, doc: Y.Doc): void {
     this.queue.push(async () => {
       const state = Y.encodeStateAsUpdate(doc);
@@ -89,8 +84,11 @@ export class DocStore {
     });
   }
 
-  /** Deletes every stored row of `name`. */
-  purge(name: string): void {
-    this.queue.push(() => this.db.run('DELETE FROM updates WHERE doc = ?', [name]));
+  /** Deletes every stored and unwritten update of `name`. Its error goes to the caller. */
+  purge(name: string): Promise<void> {
+    return this.queue.run(async () => {
+      this.#unwritten.delete(name);
+      await this.db.run('DELETE FROM updates WHERE doc = ?', [name]);
+    });
   }
 }

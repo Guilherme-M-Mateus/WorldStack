@@ -59,6 +59,22 @@ describe('DocStore', () => {
     expect(c.getMap('m').get('k')).toBe(COMPACT_AFTER);
   });
 
+  it('does not bring purged data back when healing (C2b)', async () => {
+    const { db, queue } = await setup();
+    let failing = true;
+    const flaky: Db = { ...db, run: async (sql, params) => { if (failing) throw new Error('injected'); return db.run(sql, params); } };
+    const store = new DocStore(flaky, queue);
+    const a = new Y.Doc();
+    store.attach('d', a);
+    a.getMap('m').set('x', 1);
+    await expect(queue.flush()).rejects.toThrow('injected');
+    failing = false;
+    await store.purge('d');
+    store.heal();
+    await queue.flush();
+    expect(await rowCount(db, 'd')).toBe(0);
+  });
+
   it('throws on undecodable data', async () => {
     const { db, store } = await setup();
     await db.run('INSERT INTO updates (doc, data) VALUES (?, ?)', ['d', new Uint8Array([255, 1, 2, 3])]);
