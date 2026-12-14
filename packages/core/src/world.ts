@@ -37,3 +37,15 @@ export function worldAccess(index: Y.Doc): 'readwrite' | 'readonly' {
   const v: unknown = getWorldMeta(index).schemaVersion;
   return typeof v === 'number' && v <= SCHEMA_VERSION ? 'readwrite' : 'readonly';
 }
+
+/** Gives a copied world (e.g. a restored snapshot) a new id and name so it never collides with the original. */
+export function forkWorld(index: Y.Doc, name: string): WorldMeta {
+  if (typeof name !== 'string' || !name.trim()) throw new ValidationError('World name is required');
+  getWorldMeta(index);
+  const meta = index.getMap<unknown>('meta');
+  index.transact(() => {
+    meta.set('id', newId());
+    meta.set('name', name.trim());
+  });
+  return getWorldMeta(index);
+}

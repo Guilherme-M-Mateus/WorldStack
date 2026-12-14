@@ -1629,7 +1629,9 @@ git commit -m "feat(storage): world store with search, backlinks, trash, assets 
 
 ## Done when
 
-- `pnpm typecheck && pnpm test` is clean: `@worldstack/core` 80 passed, `@worldstack/storage` 29 passed.
+> Post-review fixes (see `git log` on `feat/plan-2-storage`) reworked parts of this plan's code: failed writes keep their bytes and are retried (`DocStore` heal, `WorldStore.health`), concurrent loads share one doc, `syncEntry` runs synchronously, read-only worlds never persist, assets are written atomically, the DB holds an exclusive lock with `synchronous = FULL`, explicit writes use `Queue.run`, and indexing/assets moved to `indexer.ts`/`assets.ts`. `Fs` gained `rename` and `size`. The code in the tasks above is the pre-review version; final count is storage 68 tests.
+
+- `pnpm typecheck && pnpm test` is clean: `@worldstack/core` 80 passed, `@worldstack/storage` 29 passed (68 after review fixes).
 - CI is green on the PR.
 
 ## Deliberately not in this plan
