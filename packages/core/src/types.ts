@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
-import { formatDate, parseDate } from './calendar.js';
+import { formatDate } from './calendar.js';
+import { parseDate } from './parse-date.js';
 import { defaultCalendar } from './calendars.js';
 import { convertValue } from './convert.js';
 import type { DateText } from './convert.js';

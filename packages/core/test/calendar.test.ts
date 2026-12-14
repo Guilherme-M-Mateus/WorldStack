@@ -1,36 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CALENDAR_TEMPLATES, MAX_LEAP_CYCLE, ValidationError, formatDate, fromParts, moonPhase, parseDate, toParts,
-  validateCalendar, weekday, yearLength, yearStart,
+  CALENDAR_TEMPLATES, MAX_LEAP_CYCLE, ValidationError, formatDate, fromParts, moonPhase, toParts, validateCalendar, weekday,
+  yearLength, yearStart,
 } from '../src/index.js';
-import type { CalendarDef, WorldDate } from '../src/index.js';
-
-const earth: CalendarDef = { ...CALENDAR_TEMPLATES[0]!, id: 'earth' };
-
-/** A made-up calendar with an intercalary week, a 1-day festival, a leap month and two eras. */
-const ashfall: CalendarDef = {
-  id: 'ash',
-  name: 'Ashfall Reckoning',
-  segments: [
-    { name: 'Frostmonth', days: 30 },
-    { name: 'Ashmonth', days: 31 },
-    { name: 'Nameless Days', days: 5, intercalary: true },
-    { name: 'Bloomtide', days: 30, leap: [{ every: 4, days: 1 }] },
-    { name: 'Midsummer', days: 1, intercalary: true },
-    { name: 'Harvest', days: 30 },
-  ],
-  weekdays: ['Moonday', 'Ashday', 'Tideday', 'Restday', 'Starday'],
-  eras: [
-    { name: 'Before the Sundering', abbr: 'BS', startYear: -100_000, countDown: true },
-    { name: 'After the Sundering', abbr: 'AS', startYear: 1 },
-  ],
-  moons: [{ name: 'Pale', cycle: 30, offset: 10 }],
-  epoch: 0,
-};
-
-const longNight: CalendarDef = {
-  id: 'night', name: 'Long Night', segments: [], weekdays: [], eras: [], moons: [], epoch: 100, dayLabel: 'Day',
-};
+import type { CalendarDef } from '../src/index.js';
+import { ashfall, date, earth, longNight } from './calendar-fixtures.js';
 
 /** Absolute day for a proleptic Gregorian date via JS Date (day 0 = 1 January of year 1). */
 function jsDay(year: number, month: number, day: number): number {
@@ -42,8 +16,6 @@ function jsDay(year: number, month: number, day: number): number {
   base.setUTCHours(0, 0, 0, 0);
   return Math.round((d.getTime() - base.getTime()) / 86_400_000);
 }
-
-const date = (day: number, precision: WorldDate['precision'] = 'day', circa = false): WorldDate => ({ day, precision, circa });
 
 describe('validateCalendar', () => {
   it('accepts the templates and the test calendars', () => {
@@ -131,60 +103,5 @@ describe('custom calendars', () => {
     expect(moonPhase(ashfall.moons[0]!, 10)).toBe('New');
     expect(moonPhase(ashfall.moons[0]!, 25)).toBe('Full');
     expect(moonPhase(ashfall.moons[0]!, -5)).toBe('Full');
-  });
-});
-
-describe('parseDate', () => {
-  const at = (year: number, segment: number, day: number) => fromParts(ashfall, { year, segment, day });
-  const now = date(at(412, 1, 30));
-
-  it.each([
-    ['3 Ashmonth 412', date(at(412, 1, 3))],
-    ['3rd of Ashmonth 412 AS', date(at(412, 1, 3))],
-    ['3rd of ashmonth, 412', date(at(412, 1, 3))],
-    ['Ashmonth 412', date(at(412, 1, 1), 'month')],
-    ['412', date(yearStart(ashfall, 412), 'year')],
-    ['12 BS', date(yearStart(ashfall, -11), 'year')],
-    ['Year 300, 1st of Frostmonth', date(at(300, 0, 1))],
-    ['2 nameless days 412', date(at(412, 2, 2))],
-    ['Midsummer 412', date(at(412, 4, 1))],
-    ['c. 400', date(yearStart(ashfall, 400), 'year', true)],
-    ['early 412', date(at(412, 0, 1), 'month', true)],
-    ['late 412', date(at(412, 5, 1), 'month', true)],
-  ])('reads %j', (input, expected) => {
-    expect(parseDate(ashfall, input)).toEqual(expected);
-  });
-
-  it.each(['32 Ashmonth 412', 'Blahmonth 412', '3 412', 'yesterday-ish', '', '31 Bloomtide 5'])('refuses %j', (input) => {
-    expect(parseDate(ashfall, input)).toBeUndefined();
-  });
-
-  it('reads input relative to now, and refuses it without a now', () => {
-    expect(parseDate(ashfall, '+3 days', now)).toEqual(date(now.day + 3));
-    expect(parseDate(ashfall, '-1 week', now)).toEqual(date(now.day - 5)); // 5-day weeks
-    expect(parseDate(ashfall, 'yesterday', now)).toEqual(date(now.day - 1));
-    expect(parseDate(ashfall, 'today', now)).toEqual(now);
-    // 30 Ashmonth + 1 month skips the Nameless Days and lands in Bloomtide
-    expect(parseDate(ashfall, '+1 month', now)).toEqual(date(at(412, 3, 30)));
-    // + 3 months wraps the year; Frostmonth has 30 days
-    expect(parseDate(ashfall, '+3 months', now)).toEqual(date(at(413, 0, 30)));
-    expect(parseDate(ashfall, '+1 year', now)).toEqual(date(at(413, 1, 30)));
-    expect(parseDate(ashfall, '+3 days')).toBeUndefined();
-  });
-
-  it('round-trips formatted dates', () => {
-    for (let day = yearStart(ashfall, -3); day < yearStart(ashfall, 3); day += 7) {
-      for (const precision of ['day', 'month', 'year'] as const) {
-        const text = formatDate(ashfall, date(day, precision));
-        const back = parseDate(ashfall, text)!;
-        expect(formatDate(ashfall, back)).toBe(text);
-      }
-    }
-  });
-
-  it('reads day-count calendars', () => {
-    expect(parseDate(longNight, 'Day 4312')).toEqual(date(100 + 4311));
-    expect(parseDate(longNight, '4312')).toEqual(date(100 + 4311));
-    expect(parseDate(longNight, 'Ashmonth 4')).toBeUndefined();
   });
 });

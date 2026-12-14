@@ -1,0 +1,100 @@
+import { fromParts, segmentDays, toParts, yearStart } from './calendar.js';
+import type { CalendarDef } from './calendar.js';
+import { mod } from './dates.js';
+import type { Precision, WorldDate } from './dates.js';
+
+/** Turns a year as written ("412", "412 AS", "12 BS") into the calendar's year number. */
+function parseYear(cal: CalendarDef, n: number, abbr: string | undefined): number | undefined {
+  if (!abbr) {
+    const last = cal.eras.at(-1);
+    return last ? last.startYear + n - 1 : n;
+  }
+  const i = cal.eras.findIndex((e) => e.abbr.toLowerCase() === abbr.toLowerCase());
+  const era = cal.eras[i];
+  if (!era) return undefined;
+  return era.countDown ? cal.eras[i + 1]!.startYear - n : era.startYear + n - 1;
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function shift(cal: CalendarDef, from: WorldDate, amount: number, unit: string): WorldDate | undefined {
+  const u = unit.replace(/s$/, '');
+  if (u === 'day') return { day: from.day + amount, precision: 'day', circa: false };
+  if (u === 'week') return { day: from.day + amount * (cal.weekdays.length || 7), precision: 'day', circa: false };
+  if (cal.segments.length === 0) return undefined;
+  const p = toParts(cal, from.day);
+  if (u === 'year') {
+    const year = p.year + amount;
+    const day = Math.min(p.day, segmentDays(cal.segments[p.segment]!, year));
+    return { day: fromParts(cal, { ...p, year, day }), precision: from.precision, circa: false };
+  }
+  // months: step over months only, skipping intercalary segments
+  const months = cal.segments.map((s, i) => ({ s, i })).filter((m) => !m.s.intercalary);
+  let idx = months.findIndex((m) => m.i >= p.segment);
+  let year = p.year;
+  idx += amount;
+  year += Math.floor(idx / months.length);
+  idx = mod(idx, months.length);
+  const seg = months[idx]!.i;
+  const day = Math.min(p.day, segmentDays(cal.segments[seg]!, year));
+  return { day: fromParts(cal, { year, segment: seg, day }), precision: from.precision === 'year' ? 'month' : from.precision, circa: false };
+}
+
+/**
+ * Reads a date as people write it in this calendar: "3 Ashmonth 412", "3rd of Ashmonth 412", "Ashmonth 412",
+ * "412", "412 AS", "Year 300, 1st of March", "c. 400", "early 412", and relative to `now`:
+ * "+3 days", "-1 week", "+2 months", "today", "yesterday", "tomorrow". Returns undefined if it can't.
+ */
+export function parseDate(cal: CalendarDef, input: string, now?: WorldDate): WorldDate | undefined {
+  let text = input.trim().replace(/\s+/g, ' ');
+  if (!text) return undefined;
+
+  const rel = /^([+-]) ?(\d+) ?(days?|weeks?|months?|years?)$/i.exec(text);
+  if (rel) return now && shift(cal, now, (rel[1] === '-' ? -1 : 1) * Number(rel[2]), rel[3]!.toLowerCase());
+  const word = { today: 0, yesterday: -1, tomorrow: 1 }[text.toLowerCase()];
+  if (word !== undefined) return now && { day: now.day + word, precision: 'day', circa: false };
+
+  let circa = false;
+  const c = /^(?:c\.?|ca\.?|circa) ?(.+)$/i.exec(text);
+  if (c) {
+    circa = true;
+    text = c[1]!;
+  }
+
+  if (cal.segments.length === 0) {
+    const m = new RegExp(`^(?:${escape(cal.dayLabel ?? 'Day')} )?(-?\\d+)$`, 'i').exec(text);
+    return m ? { day: cal.epoch + Number(m[1]) - 1, precision: 'day', circa } : undefined;
+  }
+
+  const part = /^(early|mid|late) (.+)$/i.exec(text);
+  if (part) {
+    const year = parseDate(cal, part[2]!);
+    if (!year || year.precision !== 'year') return undefined;
+    const y = toParts(cal, year.day).year;
+    const months = cal.segments.map((s, i) => ({ s, i })).filter((m) => !m.s.intercalary);
+    const pick = { early: 0, mid: Math.floor((months.length - 1) / 2), late: months.length - 1 }[part[1]!.toLowerCase() as 'early'];
+    return { day: fromParts(cal, { year: y, segment: months[pick]!.i, day: 1 }), precision: 'month', circa: true };
+  }
+
+  const names = [...cal.segments.map((s) => s.name)].sort((a, b) => b.length - a.length).map(escape).join('|');
+  const abbrs = cal.eras.map((e) => escape(e.abbr)).join('|');
+  const yearRe = `(?:year )?(-?\\d+)${abbrs ? `(?: (${abbrs}))?` : '()'}`;
+  const dayRe = `(\\d+)(?:st|nd|rd|th)?(?: of)?`;
+  const dayFirst = new RegExp(`^(?:${dayRe} )?(?:(${names}),? )?${yearRe}$`, 'i').exec(text);
+  const yearFirst = new RegExp(`^${yearRe},? (?:${dayRe} )?(${names})$`, 'i').exec(text);
+  const m = dayFirst ?? yearFirst;
+  if (!m) return undefined;
+  const [dayNum, segName, yearNum, abbr] = dayFirst ? [m[1], m[2], m[3]!, m[4]] : [m[3], m[4], m[1]!, m[2]];
+
+  const year = parseYear(cal, Number(yearNum), abbr || undefined);
+  if (year === undefined) return undefined;
+  if (!segName) {
+    if (dayNum) return undefined;
+    return { day: yearStart(cal, year), precision: 'year', circa };
+  }
+  const segment = cal.segments.findIndex((s) => s.name.toLowerCase() === segName!.toLowerCase());
+  const day = dayNum ? Number(dayNum) : 1;
+  if (day < 1 || day > segmentDays(cal.segments[segment]!, year)) return undefined;
+  const precision: Precision = dayNum || cal.segments[segment]!.days === 1 ? 'day' : 'month';
+  return { day: fromParts(cal, { year, segment, day }), precision, circa };
+}
