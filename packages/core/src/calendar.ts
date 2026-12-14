@@ -121,8 +121,10 @@ export function validateCalendar(cal: CalendarDef): CalendarDef {
   return cal;
 }
 
-/** Per-calendar lookup tables, built once per definition object. */
+/** Per-calendar lookup tables, built once per definition object and rebuilt if its segments change. */
 interface Tables {
+  /** The segments the tables were built from, as JSON. */
+  signature: string;
   cycle: number;
   /** prefix[i] = days in the first i years of a cycle (starting at year 1). */
   prefix: number[];
@@ -130,12 +132,13 @@ interface Tables {
 const tables = new WeakMap<CalendarDef, Tables>();
 
 function tablesFor(cal: CalendarDef): Tables {
+  const signature = JSON.stringify(cal.segments);
   let t = tables.get(cal);
-  if (!t) {
+  if (!t || t.signature !== signature) {
     const cycle = cycleYears(cal);
     const prefix = [0];
     for (let y = 1; y <= cycle; y++) prefix.push(prefix[y - 1]! + yearLength(cal, y));
-    t = { cycle, prefix };
+    t = { signature, cycle, prefix };
     tables.set(cal, t);
   }
   return t;
@@ -165,7 +168,7 @@ export function toParts(cal: CalendarDef, day: number): DateParts {
     if (rem < len) return { year, segment: i, day: rem + 1 };
     rem -= len;
   }
-  throw new Error('unreachable: day beyond year length');
+  throw new ValidationError(`Day ${day} is beyond the length of year ${year}`); // only for an invalid calendar
 }
 
 export function fromParts(cal: CalendarDef, parts: DateParts): number {

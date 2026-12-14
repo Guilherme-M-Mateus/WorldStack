@@ -105,3 +105,20 @@ describe('custom calendars', () => {
     expect(moonPhase(ashfall.moons[0]!, -5)).toBe('Full');
   });
 });
+
+describe('cached tables', () => {
+  it('follow changes to a calendar object after first use', () => {
+    const cal: CalendarDef = { id: 'm', name: 'M', segments: [{ name: 'A', days: 10 }], weekdays: [], eras: [], moons: [], epoch: 0 };
+    expect(yearStart(cal, 3)).toBe(20);
+    cal.segments[0]!.days = 20;
+    expect(yearStart(cal, 3)).toBe(40);
+    expect(toParts(cal, 25)).toEqual({ year: 2, segment: 0, day: 6 });
+    cal.segments.push({ name: 'B', days: 5 });
+    expect(toParts(cal, 30)).toEqual({ year: 2, segment: 0, day: 6 });
+    cal.segments[0]!.days = 5;
+    expect(toParts(cal, 8)).toEqual({ year: 1, segment: 1, day: 4 });
+    cal.segments[0]!.leap = [{ every: 2, days: 1 }];
+    expect(yearStart(cal, 3)).toBe(21);
+    expect(fromParts(cal, toParts(cal, 60))).toBe(60);
+  });
+});
