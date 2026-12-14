@@ -69,6 +69,17 @@ describe('WorldStore lifecycle', () => {
     await world.close();
   });
 
+  it('gives concurrent callers the same doc', async () => {
+    const { world, person } = await newWorld();
+    const id = entityMeta(await world.createEntity(person.id, 'Aria')).id;
+    world.releaseEntity(id);
+    const [a, b] = await Promise.all([world.entity(id), world.entity(id)]);
+    expect(a).toBe(b);
+    a.getMap('meta').set('name', 'Aria Varn');
+    expect(entityMeta(b).name).toBe('Aria Varn');
+    await world.close();
+  });
+
   it('opens a world from a newer schema read-only', async () => {
     const { dir, world, person } = await newWorld();
     world.index.getMap('meta').set('schemaVersion', SCHEMA_VERSION + 1);

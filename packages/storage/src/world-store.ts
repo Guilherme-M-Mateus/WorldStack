@@ -42,6 +42,8 @@ const internal = (dir: string) => join(dir, '.worldstack');
 export class WorldStore {
   readonly #docs = new Map<string, { doc: Y.Doc; detach: () => void }>();
   readonly #reindexPending = new Set<string>();
+  /** Entity loads in progress, so concurrent callers share one doc. */
+  readonly #loading = new Map<string, Promise<Y.Doc>>();
 
   private constructor(
     readonly dir: string,
@@ -113,6 +115,17 @@ export class WorldStore {
   async entity(id: string): Promise<Y.Doc> {
     const open = this.#docs.get(id);
     if (open) return open.doc;
+    let loading = this.#loading.get(id);
+    if (!loading) {
+      loading = this.#load(id);
+      this.#loading.set(id, loading);
+      const done = () => this.#loading.delete(id);
+      loading.then(done, done);
+    }
+    return loading;
+  }
+
+  async #load(id: string): Promise<Y.Doc> {
     await this.queue.idle(); // a just-created or just-edited doc may still be waiting to be written
     const raced = this.#docs.get(id);
     if (raced) return raced.doc;
