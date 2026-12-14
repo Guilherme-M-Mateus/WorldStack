@@ -148,7 +148,7 @@ describe('worlds, members and invites', () => {
   it('invites a player who signs up with the link while sign-up is closed', async () => {
     const { req, invite, join } = await table();
     const inv = await invite({ role: 'player' });
-    expect(inv.url).toBe(`https://ws.example/invite/${inv.token}`);
+    expect(inv.url).toBe(`https://ws.example/invite#${inv.token}`); // a fragment never reaches the server or its logs
     const mara = await join('mara', inv.token);
     expect(mara.joined).toEqual({ worldId: WORLD, role: 'player' });
     expect((await req('GET', '/api/worlds', undefined, mara.access)).json).toEqual([{ id: WORLD, name: 'Ashfall', role: 'player' }]);

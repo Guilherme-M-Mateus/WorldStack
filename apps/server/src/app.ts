@@ -330,7 +330,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
         invite.id, tokenHash(token), id, role, invite.expires, invite.usesLeft, c.get('user').id,
       ]);
     });
-    return c.json({ ...invite, token, url: `${opts.publicUrl.replace(/\/$/, '')}/invite/${token}` }, 201);
+    return c.json({ ...invite, token, url: `${opts.publicUrl.replace(/\/$/, '')}/invite#${token}` }, 201);
   });
 
   authed.get('/worlds/:id/invites', async (c) => {
