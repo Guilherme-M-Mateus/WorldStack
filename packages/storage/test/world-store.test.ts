@@ -361,6 +361,7 @@ describe('unwritten updates', () => {
     expect(entityMeta(await world.entity(id)).name).toBe('Aria');
 
     await world.trashEntity(id);
+    await world.flush(); // the trash's index update and reindexes are written before writes start failing
     failing.on = true;
     await expect(world.restoreEntity(id)).rejects.toThrow('injected');
     expect(getEntry(world.index, id)).toBeUndefined();

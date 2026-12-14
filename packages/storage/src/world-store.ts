@@ -312,8 +312,11 @@ export class WorldStore {
     const entities = this.index.getMap('entities');
     const onEntities = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
       for (const e of events) {
+        if (!(e instanceof Y.YMapEvent)) continue;
+        // an entity added or removed (created, trashed, restored): anchors to it start or stop resolving
+        if (e.target === entities) for (const id of e.keysChanged) this.#indexer.scheduleAnchoredTo(id);
         const id = e.path[0];
-        if (typeof id === 'string' && e instanceof Y.YMapEvent && e.keysChanged.has('exists')) this.#indexer.scheduleAnchoredTo(id);
+        if (typeof id === 'string' && e.keysChanged.has('exists')) this.#indexer.scheduleAnchoredTo(id);
       }
     };
     meta.observe(onMeta);

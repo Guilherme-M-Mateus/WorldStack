@@ -88,6 +88,33 @@ describe('search as of the campaign date', () => {
     await world.close();
   });
 
+  it('follows chains of events: moving the first moves facts anchored to the ones anchored to it', async () => {
+    const { world, siege, siegeId, highmoorId, status } = await warWorld();
+    const battle = await world.createEntity(getEntry(world.index, siegeId)!.typeId, 'Battle at the Gate');
+    setExistence(world.index, battle, { from: { event: siegeId, edge: 'start' } }); // the battle opens the siege
+    const fort = await world.createEntity(getEntry(world.index, highmoorId)!.typeId, 'Gate Fort');
+    setField(world.index, fort, status, 'Quiet');
+    recordChange(world.index, fort, status, 'Burning', { event: entityMeta(battle).id, edge: 'start' });
+    setCampaignDate(world.index, d(413));
+    expect(await names(world, 'burning')).toEqual(['Gate Fort']);
+    setExistence(world.index, siege, { from: d(500) });
+    expect(await names(world, 'burning')).toEqual([]);
+    expect(await names(world, 'quiet')).toEqual(['Gate Fort']);
+    await world.close();
+  });
+
+  it('reindexes facts anchored to an event when it is trashed and restored', async () => {
+    const { world, siegeId } = await warWorld();
+    setCampaignDate(world.index, d(400));
+    expect(await names(world, 'besieged')).toEqual([]);
+    await world.trashEntity(siegeId);
+    // the anchor no longer resolves, so both sides of the change are open and the later entry shows
+    expect(await names(world, 'besieged')).toEqual(['Highmoor']);
+    await world.restoreEntity(siegeId);
+    expect(await names(world, 'besieged')).toEqual([]);
+    await world.close();
+  });
+
   it('indexes only body blocks visible at the campaign date', async () => {
     const { world, highmoor, siegeId } = await warWorld();
     const before = new Y.XmlElement('paragraph');
