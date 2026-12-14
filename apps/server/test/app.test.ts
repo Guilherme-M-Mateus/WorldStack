@@ -300,6 +300,19 @@ describe('review fixes', () => {
     expect(hashes).toBe(1);
   });
 
+  it('never hashes a password for a taken username', async () => {
+    const db = await nodePlatform.openDb(':memory:');
+    await migrateServer(db);
+    let hashes = 0;
+    const app = createApp({ db, publicUrl: 'https://ws.example', hashPassword: (p) => (hashes++, hashPassword(p)) });
+    const reg = (username: string) =>
+      app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: PASSWORD }) });
+    const admin = await (await reg('admin')).json();
+    await app.request('/api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.accessToken}` }, body: '{"openSignup":true}' });
+    expect((await reg('ADMIN')).status).toBe(409);
+    expect(hashes).toBe(1);
+  });
+
   it('treats a reused refresh token as stolen and ends every session of the user', async () => {
     const { register, req, tick } = await server();
     const { refreshToken: stolen } = (await register('victim')).json;

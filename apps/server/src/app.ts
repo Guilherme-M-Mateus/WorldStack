@@ -181,18 +181,17 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       // a dead link is reported even where sign-up is open, so people learn it no longer works
       if (invite !== undefined && !inv) stop(410, 'This invite has expired or been used up');
       if (count !== 0 && !(await openSignup()) && !inv) stop(403, 'Sign-up is closed on this server; ask for an invite link');
+      if (await one('SELECT id FROM users WHERE username = ?', [username])) stop(409, 'That username is taken');
       return { count, inv };
     };
-    await run(allowed); // before the slow hash so a closed server can't be made to burn CPU; again in the transaction
+    await run(allowed); // before the slow hash so a closed server or taken name can't be made to burn CPU; again in the transaction
     const passwordHash = await hash(password); // outside the queue: hashing is slow on purpose
     const result = await tx(async () => {
       const { count, inv } = await allowed();
-      if (await one('SELECT id FROM users WHERE username = ?', [username])) return 'taken' as const;
       const user: User = { id: randomUUID(), username, isAdmin: count === 0 };
       await db.run('INSERT INTO users (id, username, password_hash, is_admin, created) VALUES (?, ?, ?, ?, ?)', [user.id, username, passwordHash, user.isAdmin ? 1 : 0, now()]);
       return { user, ...(await issue(user.id)), ...(inv && { joined: await join(inv, user.id) }) };
     });
-    if (result === 'taken') return fail(c, 409, 'That username is taken');
     return c.json(result, 201);
   });
 
