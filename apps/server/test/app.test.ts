@@ -317,6 +317,22 @@ describe('review fixes', () => {
     expect((await req('POST', '/api/auth/refresh', { refreshToken: newest })).status).toBe(200);
   }, 60_000);
 
+  it('refuses POST and PUT bodies that are not JSON', async () => {
+    const { app } = await (async () => {
+      const db = await nodePlatform.openDb(':memory:');
+      await migrateServer(db);
+      return { app: createApp({ db, publicUrl: 'https://ws.example' }) };
+    })();
+    const send = (method: string, type?: string) =>
+      app.request('/api/auth/register', { method, ...(type ? { headers: { 'content-type': type } } : {}), body: JSON.stringify({ username: 'abcd', password: PASSWORD }) });
+    const res = await send('POST', 'text/plain');
+    expect(res.status).toBe(415);
+    expect(await res.json()).toEqual({ error: 'Send JSON (Content-Type: application/json)' });
+    expect((await send('POST')).status).toBe(415);
+    expect((await send('PUT', 'application/x-www-form-urlencoded')).status).toBe(415);
+    expect((await send('POST', 'application/json; charset=utf-8')).status).toBe(201);
+  });
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

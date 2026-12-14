@@ -128,6 +128,14 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const app = new Hono<Env>();
   // Requests here are small JSON; anything bigger is a mistake or an attack.
   app.use('/api/*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Request too large' }, 413) }));
+  // JSON only: also keeps out cross-site form and text/plain posts
+  app.use('/api/*', async (c, next) => {
+    const writes = c.req.method === 'POST' || c.req.method === 'PUT';
+    if (writes && !/^application\/json\s*(;|$)/i.test(c.req.header('content-type') ?? '')) {
+      return c.json({ error: 'Send JSON (Content-Type: application/json)' }, 415);
+    }
+    await next();
+  });
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();
