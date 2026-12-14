@@ -333,6 +333,13 @@ describe('review fixes', () => {
     expect((await send('POST', 'application/json; charset=utf-8')).status).toBe(201);
   });
 
+  it('strips control and bidi-override characters from world names', async () => {
+    const { req, owner } = await owned();
+    const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    expect((await req('POST', '/api/worlds', { id, name: '\u202Eevil\u0000 \u2066map\u2069' }, owner)).json).toEqual({ id, name: 'evil map', role: 'owner' });
+    expect((await req('POST', '/api/worlds', { id: id.replace('a', 'b'), name: '\u202A\u0007\u2068 ' }, owner)).status).toBe(400);
+  });
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

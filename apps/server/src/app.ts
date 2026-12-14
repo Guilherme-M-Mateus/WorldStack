@@ -259,7 +259,8 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   authed.post('/worlds', async (c) => {
     const b = await body(c);
     const id = b?.id;
-    const name = typeof b?.name === 'string' ? b.name.trim() : '';
+    // control characters and bidi overrides/isolates could disguise the name in other members' lists
+    const name = typeof b?.name === 'string' ? b.name.replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, '').trim() : '';
     if (typeof id !== 'string' || !WORLD_ID.test(id)) return fail(c, 400, 'id must be the world\'s id');
     if (!name || name.length > 100) return fail(c, 400, 'name must be 1–100 characters');
     const created = await tx(async () => {
