@@ -1,0 +1,26 @@
+/** Runs async tasks strictly in order (SQLite writes must not interleave). Errors are kept until the next flush. */
+export class Queue {
+  #tail: Promise<void> = Promise.resolve();
+  #errors: unknown[] = [];
+
+  constructor(private readonly onError: (e: unknown) => void = () => {}) {}
+
+  push(task: () => Promise<void>): void {
+    this.#tail = this.#tail.then(task).catch((e: unknown) => {
+      this.#errors.push(e);
+      this.onError(e);
+    });
+  }
+
+  /** Resolves when every task queued so far has run, without consuming errors (use before reads). */
+  async idle(): Promise<void> {
+    await this.#tail;
+  }
+
+  /** Resolves when every queued task has run; rejects with the first error since the last flush. */
+  async flush(): Promise<void> {
+    await this.#tail;
+    const [first] = this.#errors.splice(0);
+    if (first !== undefined) throw first;
+  }
+}
