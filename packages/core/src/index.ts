@@ -11,4 +11,5 @@ export * from './calendar.js';
 export * from './parse-date.js';
 export * from './calendars.js';
 export * from './time.js';
+export * from './changes.js';
 export * from './blocks.js';
