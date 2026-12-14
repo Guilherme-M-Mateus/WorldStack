@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Concept sketch (3a, Historiated W). Final logo must outline the W as paths instead of relying on the Cinzel font. -->
+  <rect x="6" y="6" width="88" height="88" fill="#9a2f1f"/>
+  <path d="M11 89 L11 66 L28 52 L40 62 L56 44 L72 58 L89 48 L89 89 Z" fill="#6e1f13"/>
+  <rect x="11" y="11" width="78" height="78" fill="none" stroke="#e8c77a" stroke-width="2"/>
+  <text x="50" y="67" text-anchor="middle" font-family="Cinzel,serif" font-weight="700" font-size="52" fill="#f1e6cf">W</text>
+  <path d="M76 18 l2 4 4 1.5 -4 1.5 -2 4 -2 -4 -4 -1.5 4 -1.5z" fill="#e8c77a"/>
+</svg>
