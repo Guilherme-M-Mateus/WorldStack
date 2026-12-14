@@ -8,3 +8,4 @@ export * from './links.js';
 export * from './templates.js';
 export * from './dates.js';
 export * from './calendar.js';
+export * from './calendars.js';
