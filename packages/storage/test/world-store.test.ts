@@ -7,7 +7,7 @@ import {
 } from '@worldstack/core';
 import { EntityLoadError, StorageError, WorldStore } from '../src/index.js';
 import { nodePlatform } from '../src/node.js';
-import { tempDir } from './helpers.js';
+import { failingPlatform, tempDir } from './helpers.js';
 
 const quiet = { snapshotOnOpen: false };
 
@@ -171,6 +171,58 @@ describe('corrupt data', () => {
     const { docs, failed } = await again.entityDocsOfType(person.id);
     expect(docs.map((d) => entityMeta(d).name)).toEqual(['Good']);
     expect(failed.map((f) => f.entityId)).toEqual([bad]);
+    await again.close();
+  });
+});
+
+describe('failed writes', () => {
+  it('heals after a failed write so later edits survive a reopen', async () => {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const errors: unknown[] = [];
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform, { onError: (e) => errors.push(e) });
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    const aria = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(aria).id;
+    await world.flush();
+    expect(world.health).toEqual({ ok: true });
+
+    failing.on = true;
+    write(aria, 'First.');
+    await expect(world.flush()).rejects.toThrow('injected');
+    expect(world.health.ok).toBe(false);
+    expect(errors.length).toBeGreaterThan(0);
+    write(aria, 'Second.');
+    failing.on = false;
+    write(aria, 'Third.');
+    await world.flush();
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    const body = entityBody(await again.entity(id)).toString();
+    expect(body).toContain('First.');
+    expect(body).toContain('Second.');
+    expect(body).toContain('Third.');
+    await again.close();
+  });
+
+  it('heals on flush when no further edit comes', async () => {
+    const dir = await tempDir();
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, platform);
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    const aria = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(aria).id;
+    await world.flush();
+    failing.on = true;
+    write(aria, 'Lost?');
+    await expect(world.flush()).rejects.toThrow('injected');
+    failing.on = false;
+    await world.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(entityBody(await again.entity(id)).toString()).toContain('Lost?');
     await again.close();
   });
 });

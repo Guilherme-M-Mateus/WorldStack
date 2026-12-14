@@ -8,9 +8,20 @@ export const FROM_STORAGE = Symbol('from-storage');
 /** Merge a doc's rows into one once it has more than this many. */
 export const COMPACT_AFTER = 500;
 
-/** Persists Y.Doc updates as rows in the `updates` table, one row per update. */
+/**
+ * Persists Y.Doc updates as rows in the `updates` table, one row per update.
+ * If a write fails, later updates depend on the missing one, so the doc is marked dirty and its next write
+ * (or `heal()`) stores the full state as one row instead.
+ */
 export class DocStore {
-  constructor(private readonly db: Db, private readonly queue: Queue) {}
+  readonly #dirty = new Map<string, Y.Doc>();
+
+  constructor(
+    private readonly db: Db,
+    private readonly queue: Queue,
+    /** Called after a heal write succeeds and no doc is dirty any more. */
+    private readonly onHealed: () => void = () => {},
+  ) {}
 
   /** Applies every stored update for `name` to `doc`. Throws if the stored data cannot be decoded. */
   async load(name: string, doc: Y.Doc): Promise<number> {
@@ -24,10 +35,31 @@ export class DocStore {
   attach(name: string, doc: Y.Doc): () => void {
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === FROM_STORAGE) return;
-      this.queue.push(() => this.db.run('INSERT INTO updates (doc, data) VALUES (?, ?)', [name, update]));
+      this.queue.push(() => this.#write(name, doc, update));
     };
     doc.on('update', onUpdate);
     return () => doc.off('update', onUpdate);
+  }
+
+  /** Queues a full-state write for every doc whose last write failed. */
+  heal(): void {
+    for (const [name, doc] of this.#dirty) this.queue.push(() => this.#write(name, doc, undefined));
+  }
+
+  async #write(name: string, doc: Y.Doc, update: Uint8Array | undefined): Promise<void> {
+    const dirty = this.#dirty.has(name);
+    if (!dirty && !update) return; // already healed by an earlier task
+    const data = dirty ? Y.encodeStateAsUpdate(doc) : update!;
+    try {
+      await this.db.run('INSERT INTO updates (doc, data) VALUES (?, ?)', [name, data]);
+    } catch (e) {
+      this.#dirty.set(name, doc);
+      throw e;
+    }
+    if (dirty) {
+      this.#dirty.delete(name);
+      if (this.#dirty.size === 0) this.onHealed();
+    }
   }
 
   /** Writes the doc's full state as one row (used for docs created in memory). */

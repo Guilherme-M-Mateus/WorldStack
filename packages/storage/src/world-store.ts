@@ -24,6 +24,8 @@ export interface TrashItem {
   deletedAt: number;
 }
 
+export type Health = { ok: true } | { ok: false; error: unknown };
+
 export interface OpenOptions {
   /** Called for every failed background write, in addition to `flush()` rejecting. */
   onError?: (e: unknown) => void;
@@ -44,6 +46,7 @@ export class WorldStore {
   readonly #reindexPending = new Set<string>();
   /** Entity loads in progress, so concurrent callers share one doc. */
   readonly #loading = new Map<string, Promise<Y.Doc>>();
+  #health: Health = { ok: true };
 
   private constructor(
     readonly dir: string,
@@ -95,12 +98,24 @@ export class WorldStore {
     await platform.fs.mkdir(join(internal(dir), 'snapshots'));
     const db = await platform.openDb(join(internal(dir), 'world.sqlite'));
     await migrate(db);
-    const queue = new Queue(options.onError);
-    const store = new DocStore(db, queue);
+    let world: WorldStore | undefined;
+    const queue = new Queue((e) => {
+      if (world) world.#health = { ok: false, error: e };
+      options.onError?.(e);
+    });
+    const store = new DocStore(db, queue, () => {
+      if (world) world.#health = { ok: true };
+    });
     const index = new Y.Doc();
     await store.load(INDEX, index);
     const detach = store.attach(INDEX, index);
-    return new WorldStore(dir, index, platform, db, queue, store, detach);
+    world = new WorldStore(dir, index, platform, db, queue, store, detach);
+    return world;
+  }
+
+  /** Failed after any background write error; back to ok once the failed docs were written in full. */
+  get health(): Health {
+    return this.#health;
   }
 
   get access(): 'readwrite' | 'readonly' {
@@ -312,8 +327,9 @@ export class WorldStore {
     return removed;
   }
 
-  /** Waits for all pending writes; rejects with the first failed write since the last flush. */
+  /** Retries failed doc writes, waits for all pending writes; rejects with the first failed write since the last flush. */
   flush(): Promise<void> {
+    this.store.heal();
     return this.queue.flush();
   }
 
