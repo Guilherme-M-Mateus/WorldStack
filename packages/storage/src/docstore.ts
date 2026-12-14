@@ -78,7 +78,7 @@ export class DocStore {
         await this.db.run('INSERT INTO updates (doc, data) VALUES (?, ?)', [name, state]);
         await this.db.exec('COMMIT');
       } catch (e) {
-        await this.db.exec('ROLLBACK');
+        await this.db.exec('ROLLBACK').catch(() => {});
         throw e;
       }
     });

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  SCHEMA_VERSION, addType, entityBody, entityMeta, getEntry, getWorldMeta, listEntries, setField,
+  SCHEMA_VERSION, addType, entityBody, entityMeta, getEntry, getWorldMeta, listEntries, renameEntity, setField,
 } from '@worldstack/core';
 import { EntityLoadError, StorageError, WorldStore } from '../src/index.js';
 import type { Platform } from '../src/index.js';
@@ -653,6 +653,34 @@ describe('snapshots', () => {
     expect(removed.length).toBeGreaterThan(0);
     expect((await world.listSnapshots()).length).toBe(40 - removed.length);
     expect((await world.listSnapshots()).length).toBeLessThanOrEqual(11);
+    await world.close();
+  });
+});
+
+describe('failed reindexes', () => {
+  async function indexedWorld() {
+    const { platform, failing } = failingPlatform();
+    const world = await WorldStore.create(await tempDir(), { name: 'Ashfall' }, platform);
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    const aria = await world.createEntity(person.id, 'Aria');
+    await world.flush();
+    return { world, failing, person, aria, id: entityMeta(aria).id };
+  }
+
+  it.each([
+    ['BEGIN', false],
+    ['ROLLBACK', true],
+  ])('records the failure and retries when %s throws', async (sql, failWrites) => {
+    const { world, failing, aria } = await indexedWorld();
+    failing.exec = [sql];
+    failing.on = failWrites;
+    renameEntity(world.index, aria, 'Brynn');
+    await expect(world.flush()).rejects.toThrow('injected');
+    failing.exec = [];
+    failing.on = false;
+    await world.flush();
+    expect((await world.search('brynn')).map((h) => h.name)).toEqual(['Brynn']);
+    expect(world.health).toEqual({ ok: true });
     await world.close();
   });
 });

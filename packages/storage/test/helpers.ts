@@ -17,15 +17,21 @@ export async function tempDir(): Promise<string> {
   return d;
 }
 
-/** Wraps nodePlatform so every Db's `run` throws while `failing.on` is true. */
-export function failingPlatform(): { platform: Platform; failing: { on: boolean } } {
-  const failing = { on: false };
+/** Wraps nodePlatform so every Db's `run` throws while `failing.on` is true, and `exec` throws for SQL in `failing.exec`. */
+export function failingPlatform(): { platform: Platform; failing: { on: boolean; exec: string[] } } {
+  const failing = { on: false, exec: [] as string[] };
   const platform: Platform = {
     fs: nodePlatform.fs,
     async openDb(path) {
       const db = await nodePlatform.openDb(path);
       return {
-        exec: (sql) => db.exec(sql),
+        exec: async (sql) => {
+          if (failing.exec.includes(sql)) {
+            if (sql === 'ROLLBACK') await db.exec(sql); // SQLite already rolled back; only the report fails
+            throw new Error(`injected ${sql} failure`);
+          }
+          return db.exec(sql);
+        },
         run: async (sql, params) => {
           if (failing.on) throw new Error('injected write failure');
           return db.run(sql, params);

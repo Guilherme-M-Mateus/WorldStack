@@ -36,16 +36,16 @@ export class Indexer {
       this.#pending.delete(id);
       if (getEntry(this.index, id)) {
         const { name } = entityMeta(doc);
-        await this.db.exec('BEGIN');
         try {
+          await this.db.exec('BEGIN');
           await this.db.run('DELETE FROM links WHERE src = ?', [id]);
           for (const dst of extractLinks(this.index, doc)) await this.db.run('INSERT INTO links (src, dst) VALUES (?, ?)', [id, dst]);
           await this.db.run('DELETE FROM search WHERE id = ?', [id]);
           await this.db.run('INSERT INTO search (id, name, body) VALUES (?, ?, ?)', [id, name, searchableText(this.index, doc)]);
           await this.db.exec('COMMIT');
         } catch (e) {
-          await this.db.exec('ROLLBACK');
-          this.#failed.set(id, doc);
+          this.#failed.set(id, doc); // first: ROLLBACK may itself fail (SQLite may have rolled back already)
+          await this.db.exec('ROLLBACK').catch(() => {});
           throw e;
         }
       } // else trashed meanwhile: nothing to index
