@@ -1,0 +1,78 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import {
+  ValidationError, addField, addType, attentionFields, changeFieldKind, createEntity,
+  getFieldValues, getType, listTypes, orphanFields, removeEntity, removeField,
+  removeType, renameField, setField,
+} from '../src/index.js';
+
+let index: Y.Doc;
+beforeEach(() => {
+  index = new Y.Doc();
+});
+
+describe('types', () => {
+  it('adds a type with fields and reads it back', () => {
+    const t = addType(index, { name: 'Spell', icon: 'sparkles', color: '#000', fields: [{ label: 'Level', kind: 'number' }] });
+    expect(getType(index, t.id)).toEqual(t);
+    expect(t.fields[0]).toMatchObject({ label: 'Level', kind: 'number', options: {}, gmOnly: false });
+  });
+
+  it('rejects bad definitions without touching the doc', () => {
+    expect(() => addType(index, { name: ' ', icon: '', color: '', fields: [] })).toThrow(ValidationError);
+    expect(() =>
+      addType(index, { name: 'X', icon: '', color: '', fields: [{ label: 'S', kind: 'select' }] }),
+    ).toThrow('at least one choice');
+    expect(listTypes(index)).toEqual([]);
+  });
+
+  it('rename keeps values because they are keyed by field id', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'number' }] });
+    const { doc } = createEntity(index, t.id, 'Fireball');
+    setField(index, doc, t.fields[0]!.id, 3);
+    renameField(index, t.id, t.fields[0]!.id, 'Circle');
+    expect(getType(index, t.id)!.fields[0]!.label).toBe('Circle');
+    expect(getFieldValues(doc)).toEqual({ [t.fields[0]!.id]: 3 });
+  });
+
+  it('remove keeps the value as an orphan', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'number' }] });
+    const { doc } = createEntity(index, t.id, 'Fireball');
+    const fieldId = t.fields[0]!.id;
+    setField(index, doc, fieldId, 3);
+    removeField(index, t.id, fieldId);
+    expect(getType(index, t.id)!.fields).toEqual([]);
+    expect(orphanFields(index, doc)).toEqual({ [fieldId]: 3 });
+  });
+
+  it('kind change converts what it can and flags the rest without overwriting', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'text' }] });
+    const fieldId = t.fields[0]!.id;
+    const a = createEntity(index, t.id, 'Fireball').doc;
+    const b = createEntity(index, t.id, 'Wish').doc;
+    setField(index, a, fieldId, '3');
+    setField(index, b, fieldId, 'ninth');
+    const result = changeFieldKind(index, t.id, fieldId, 'number', {}, [a, b]);
+    expect(result).toEqual({ converted: 1, flagged: 1 });
+    expect(getFieldValues(a)[fieldId]).toBe(3);
+    expect(getFieldValues(b)[fieldId]).toBe('ninth');
+    expect(attentionFields(b)[fieldId]).toMatch(/Could not convert/);
+    setField(index, b, fieldId, 9); // fixing the value clears the flag
+    expect(attentionFields(b)).toEqual({});
+  });
+
+  it('blocks deleting a type that is in use', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [] });
+    const { entry } = createEntity(index, t.id, 'Fireball');
+    expect(() => removeType(index, t.id)).toThrow('still used');
+    removeEntity(index, entry.id);
+    removeType(index, t.id);
+    expect(getType(index, t.id)).toBeUndefined();
+  });
+
+  it('addField appends a field', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [] });
+    const f = addField(index, t.id, { label: 'School', kind: 'select', options: { choices: ['Fire'] } });
+    expect(getType(index, t.id)!.fields).toEqual([f]);
+  });
+});

@@ -1,0 +1,62 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import {
+  ValidationError, addType, createEntity, entityMeta, getEntry, getFieldValues, listEntries, renameEntity,
+  setField,
+} from '../src/index.js';
+import type { TypeDef } from '../src/index.js';
+
+let index: Y.Doc;
+let person: TypeDef;
+let place: TypeDef;
+beforeEach(() => {
+  index = new Y.Doc();
+  place = addType(index, { name: 'Location', icon: '', color: '', fields: [] });
+  person = addType(index, {
+    name: 'Character', icon: '', color: '',
+    fields: [
+      { label: 'Home', kind: 'link', options: { allowedTypes: [] } }, // empty = any type
+      { label: 'Allies', kind: 'link', options: { many: true } },
+      { label: 'Age', kind: 'number' },
+    ],
+  });
+});
+
+const fid = (label: string) => person.fields.find((f) => f.label === label)!.id;
+
+describe('entities', () => {
+  it('creates matching index entry and doc', () => {
+    const { entry, doc } = createEntity(index, person.id, ' Aria Varn ');
+    expect(entry).toMatchObject({ typeId: person.id, name: 'Aria Varn', owners: [] });
+    expect(entityMeta(doc)).toEqual({ id: entry.id, typeId: person.id, name: 'Aria Varn' });
+    expect(listEntries(index, person.id)).toHaveLength(1);
+    expect(listEntries(index, place.id)).toHaveLength(0);
+  });
+
+  it('rename updates both the index entry and the doc', () => {
+    const { entry, doc } = createEntity(index, person.id, 'Aria');
+    renameEntity(index, doc, 'Aria Varn');
+    expect(getEntry(index, entry.id)!.name).toBe('Aria Varn');
+    expect(entityMeta(doc).name).toBe('Aria Varn');
+  });
+
+  it('validates field values and clears with null', () => {
+    const { doc } = createEntity(index, person.id, 'Aria');
+    expect(() => setField(index, doc, fid('Age'), 'old')).toThrow(ValidationError);
+    expect(() => setField(index, doc, 'nope', 1)).toThrow('Unknown field');
+    setField(index, doc, fid('Age'), 30);
+    expect(getFieldValues(doc)).toEqual({ [fid('Age')]: 30 });
+    setField(index, doc, fid('Age'), null);
+    expect(getFieldValues(doc)).toEqual({});
+  });
+
+  it('enforces allowed link target types', () => {
+    const t = addType(index, { name: 'NPC', icon: '', color: '', fields: [{ label: 'Home', kind: 'link', options: { allowedTypes: [place.id] } }] });
+    const portSel = createEntity(index, place.id, 'Port Sel').entry;
+    const other = createEntity(index, t.id, 'Corin').entry;
+    const { doc } = createEntity(index, t.id, 'Aria');
+    setField(index, doc, t.fields[0]!.id, [portSel.id]);
+    expect(() => setField(index, doc, t.fields[0]!.id, [other.id])).toThrow('not an allowed type');
+    expect(() => setField(index, doc, t.fields[0]!.id, ['missing'])).toThrow('unknown entity');
+  });
+});
