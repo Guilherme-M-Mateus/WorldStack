@@ -70,4 +70,9 @@ describe('entities', () => {
     expect(() => setField(index, doc, t.fields[0]!.id, [other.id])).toThrow('not an allowed type');
     expect(() => setField(index, doc, t.fields[0]!.id, ['missing'])).toThrow('unknown entity');
   });
+
+  it('rejects links to unknown entities even without allowedTypes', () => {
+    const { doc } = createEntity(index, person.id, 'Aria');
+    expect(() => setField(index, doc, fid('Allies'), ['missing'])).toThrow('unknown entity');
+  });
 });

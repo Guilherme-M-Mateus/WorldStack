@@ -105,11 +105,12 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, value: unkno
   if (!field) throw new ValidationError(`Unknown field: ${fieldId}`);
   const err = validateFieldValue(field, value);
   if (err) throw new ValidationError(`${field.label} ${err}`);
-  if (field.kind === 'link' && field.options.allowedTypes?.length && Array.isArray(value)) {
+  if (field.kind === 'link' && Array.isArray(value)) {
+    const allowed = field.options.allowedTypes ?? [];
     for (const target of value as string[]) {
       const t = getEntry(index, target);
       if (!t) throw new ValidationError(`${field.label}: unknown entity ${target}`);
-      if (!field.options.allowedTypes.includes(t.typeId)) {
+      if (allowed.length && !allowed.includes(t.typeId)) {
         throw new ValidationError(`${field.label}: ${t.name} is not an allowed type`);
       }
     }

@@ -26,6 +26,59 @@ describe('types', () => {
     expect(listTypes(index)).toEqual([]);
   });
 
+  it('rejects malformed field definitions with ValidationError', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [] });
+    const bad: unknown[] = [
+      { label: '', kind: 'text' },
+      { label: 42, kind: 'text' },
+      { label: 'X', kind: 'bogus' },
+      { label: 'X', kind: 'text', options: null },
+      { label: 'X', kind: 'text', options: [] },
+      { label: 'X', kind: 'text', options: 'x' },
+      { label: 'X', kind: 'text', options: new Date() },
+      { label: 'X', kind: 'text', options: { choices: ['a'] } },
+      { label: 'X', kind: 'number', options: { foo: 1 } },
+      { label: 'X', kind: 'select', options: { choices: [] } },
+      { label: 'X', kind: 'select', options: { choices: 'a' } },
+      { label: 'X', kind: 'select', options: { choices: ['a', 'a'] } },
+      { label: 'X', kind: 'select', options: { choices: ['a', ''] } },
+      { label: 'X', kind: 'select', options: { choices: [1] } },
+      { label: 'X', kind: 'link', options: { many: 'yes' } },
+      { label: 'X', kind: 'link', options: { allowedTypes: 'x' } },
+      { label: 'X', kind: 'link', options: { allowedTypes: [1] } },
+      { label: 'X', kind: 'link', options: { allowedTypes: ['nope'] } },
+      { label: 'X', kind: 'text', gmOnly: 'yes' },
+    ];
+    for (const def of bad) expect(() => addField(index, t.id, def as never), JSON.stringify(def)).toThrow(ValidationError);
+    expect(getType(index, t.id)!.fields).toEqual([]);
+    addField(index, t.id, { label: 'Home', kind: 'link', options: { many: true, allowedTypes: [t.id] } });
+  });
+
+  it('rejects malformed type definitions with ValidationError', () => {
+    for (const def of [
+      { name: 42, icon: '', color: '', fields: [] },
+      { name: 'X', icon: 1, color: '', fields: [] },
+      { name: 'X', icon: '', color: null, fields: [] },
+    ]) expect(() => addType(index, def as never)).toThrow(ValidationError);
+    expect(listTypes(index)).toEqual([]);
+  });
+
+  it('link to link kind change flags values whose targets break the new allowedTypes', () => {
+    const place = addType(index, { name: 'Location', icon: '', color: '', fields: [] });
+    const t = addType(index, { name: 'NPC', icon: '', color: '', fields: [{ label: 'Home', kind: 'link' }] });
+    const fieldId = t.fields[0]!.id;
+    const port = createEntity(index, place.id, 'Port Sel').entry;
+    const corin = createEntity(index, t.id, 'Corin');
+    const aria = createEntity(index, t.id, 'Aria');
+    setField(index, aria.doc, fieldId, [port.id]);
+    setField(index, corin.doc, fieldId, [aria.entry.id]);
+    const result = changeFieldKind(index, t.id, fieldId, 'link', { allowedTypes: [place.id] }, [aria.doc, corin.doc]);
+    expect(result).toEqual({ converted: 1, flagged: 1 });
+    expect(getFieldValues(corin.doc)[fieldId]).toEqual([aria.entry.id]);
+    expect(attentionFields(index, corin.doc)[fieldId]).toBeDefined();
+    expect(attentionFields(index, aria.doc)).toEqual({});
+  });
+
   it('rename keeps values because they are keyed by field id', () => {
     const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'number' }] });
     const { doc } = createEntity(index, t.id, 'Fireball');

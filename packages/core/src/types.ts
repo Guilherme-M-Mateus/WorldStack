@@ -28,17 +28,36 @@ function readType(t: YMap): TypeDef {
   };
 }
 
-function checkField(kind: FieldKind, label: string, options: FieldOptions): void {
+const OPTION_KEYS: Partial<Record<FieldKind, readonly string[]>> = { select: ['choices'], link: ['many', 'allowedTypes'] };
+
+/** Definitions may come from untrusted clients (sync server), so check shapes, not just TypeScript types. */
+function checkField(index: Y.Doc, kind: FieldKind, label: unknown, options: unknown): void {
   if (!FIELD_KINDS.includes(kind)) throw new ValidationError(`Unknown field kind: ${String(kind)}`);
-  if (!label.trim()) throw new ValidationError('Field label is required');
-  if (kind === 'select' && !(options.choices && options.choices.length > 0)) {
-    throw new ValidationError('Select fields need at least one choice');
+  if (typeof label !== 'string' || !label.trim()) throw new ValidationError('Field label is required');
+  const proto = typeof options === 'object' && options !== null ? Object.getPrototypeOf(options) : undefined;
+  if (proto !== Object.prototype && proto !== null) throw new ValidationError('Field options must be an object');
+  const o = options as FieldOptions;
+  for (const k of Object.keys(o)) {
+    if (!OPTION_KEYS[kind]?.includes(k)) throw new ValidationError(`Option ${k} does not apply to ${kind} fields`);
+  }
+  if (kind === 'select') {
+    const c: unknown = o.choices;
+    if (!Array.isArray(c) || c.length === 0) throw new ValidationError('Select fields need at least one choice');
+    if (!c.every((x) => typeof x === 'string' && x !== '') || new Set(c).size !== c.length) {
+      throw new ValidationError('Select choices must be unique, non-empty text');
+    }
+  }
+  if (o.many !== undefined && typeof o.many !== 'boolean') throw new ValidationError('Option many must be true or false');
+  const at: unknown = o.allowedTypes;
+  if (at !== undefined && !(Array.isArray(at) && at.every((t) => typeof t === 'string' && typesOf(index).has(t)))) {
+    throw new ValidationError('Option allowedTypes must list existing type ids');
   }
 }
 
-function makeField(def: NewFieldDef): YMap {
-  const options = def.options ?? {};
-  checkField(def.kind, def.label, options);
+function makeField(index: Y.Doc, def: NewFieldDef): YMap {
+  const options = def.options === undefined ? {} : def.options;
+  checkField(index, def.kind, def.label, options);
+  if (def.gmOnly !== undefined && typeof def.gmOnly !== 'boolean') throw new ValidationError('gmOnly must be true or false');
   const f = new Y.Map<unknown>();
   f.set('id', newId());
   f.set('label', def.label.trim());
@@ -61,8 +80,9 @@ function fieldMap(index: Y.Doc, typeId: string, fieldId: string): YMap {
 }
 
 export function addType(index: Y.Doc, def: NewTypeDef): TypeDef {
-  if (!def.name.trim()) throw new ValidationError('Type name is required');
-  const fields = def.fields.map(makeField); // validate before touching the doc
+  if (typeof def.name !== 'string' || !def.name.trim()) throw new ValidationError('Type name is required');
+  if (typeof def.icon !== 'string' || typeof def.color !== 'string') throw new ValidationError('Type icon and color must be text');
+  const fields = def.fields.map((f) => makeField(index, f)); // validate before touching the doc
   const t = new Y.Map<unknown>();
   const id = newId();
   index.transact(() => {
@@ -89,7 +109,7 @@ export function listTypes(index: Y.Doc): TypeDef[] {
 
 export function addField(index: Y.Doc, typeId: string, def: NewFieldDef): FieldDef {
   const t = typeMap(index, typeId);
-  const f = makeField(def);
+  const f = makeField(index, def);
   index.transact(() => fieldsOf(t).push([f]));
   return readField(f);
 }
@@ -122,7 +142,7 @@ export function changeFieldKind(
 ): { converted: number; flagged: number } {
   const f = fieldMap(index, typeId, fieldId);
   const before = readField(f);
-  checkField(kind, before.label, options);
+  checkField(index, kind, before.label, options);
   const after: FieldDef = { ...before, kind, options };
   const given = new Set(entityDocs.map((d) => d.getMap('meta').get('id')));
   for (const [id, e] of index.getMap<YMap>('entities')) {
@@ -134,7 +154,10 @@ export function changeFieldKind(
     if (doc.getMap('meta').get('typeId') !== typeId) continue;
     const values = doc.getMap<unknown>('fields');
     if (!values.has(fieldId)) continue;
-    const r = convertValue(values.get(fieldId), before.kind, after);
+    let r = convertValue(values.get(fieldId), before.kind, after);
+    const allowed = after.kind === 'link' ? after.options.allowedTypes ?? [] : [];
+    const typeOf = (id: string) => index.getMap<YMap>('entities').get(id)?.get('typeId') as string | undefined;
+    if (r.ok && allowed.length && (r.value as string[] | null)?.some((t) => !allowed.includes(typeOf(t) ?? ''))) r = { ok: false };
     doc.transact(() => {
       if (r.ok) {
         values.set(fieldId, r.value);
