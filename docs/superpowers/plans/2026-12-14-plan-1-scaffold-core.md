@@ -207,7 +207,7 @@ describe('world', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/world.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -413,7 +413,7 @@ describe('convertValue', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/values.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -697,7 +697,7 @@ describe('entities', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/types.test.ts test/entity.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -1084,7 +1084,7 @@ describe('extractLinks', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/links.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
@@ -1178,7 +1178,7 @@ describe('default templates', () => {
 
 Run: `pnpm --filter @worldstack/core exec vitest run test/templates.test.ts`
 
-Expected: FAIL. The imports don't exist yet, so Vitest reports a module-not-found or missing-export error for the new names.
+Expected: FAIL. The new names aren't exported yet, so Vitest reports module-not-found, a missing export, or `… is not a function`.
 
 - [ ] **Step 3: Implement**
 
