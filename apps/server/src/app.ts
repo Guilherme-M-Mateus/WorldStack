@@ -155,6 +155,11 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     const b = await body(c);
     const username = typeof b?.username === 'string' ? b.username : '';
     const password = typeof b?.password === 'string' ? b.password.slice(0, MAX_PASSWORD) : '';
+    if (!USERNAME.test(username)) {
+      // a name that can't exist: same work and answer as a wrong password, but no limiter entry (keeps its memory bounded)
+      await checkPassword(undefined, password);
+      return fail(c, 401, 'Wrong username or password');
+    }
     const key = username.toLowerCase();
     if (limiter.blocked(key)) return fail(c, 429, 'Too many failed attempts; try again later');
     limiter.failed(key); // counted before the slow check, so parallel guesses can't all slip past the limit

@@ -38,4 +38,15 @@ describe('AttemptLimiter', () => {
     l.reset('k');
     expect(l.blocked('k')).toBe(false);
   });
+
+  it('prunes expired keys once it holds more than maxKeys', () => {
+    let t = 0;
+    const l = new AttemptLimiter(3, 1000, () => t, 2);
+    l.failed('a');
+    l.failed('b');
+    t = 2000;
+    expect(l.size).toBe(2); // expired, but kept while under the cap
+    l.failed('c');
+    expect(l.size).toBe(1); // over the cap: expired a and b were swept
+  });
 });

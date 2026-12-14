@@ -256,6 +256,14 @@ describe('review fixes', () => {
     expect(res.filter((r) => r.status !== 429).length).toBeLessThanOrEqual(10);
   }, 60_000);
 
+  it('answers malformed usernames with the same 401 and never adds them to the limiter', async () => {
+    const { register, req } = await server();
+    await register('admin');
+    for (let i = 0; i < 12; i++) {
+      expect(await req('POST', '/api/auth/login', { username: 'x'.repeat(60_000), password: 'p' })).toEqual({ status: 401, json: { error: 'Wrong username or password' } });
+    }
+  }, 60_000);
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

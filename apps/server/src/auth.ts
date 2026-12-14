@@ -23,7 +23,10 @@ export async function checkPassword(stored: string | undefined, password: string
   return stored !== undefined && ok;
 }
 
-/** Counts failed logins per key and blocks after `max` within `windowMs`. In memory: resets on restart. */
+/**
+ * Counts failed logins per key and blocks after `max` within `windowMs`. In memory: resets on restart.
+ * Once it holds more than `maxKeys` keys, it drops the expired ones.
+ */
 export class AttemptLimiter {
   readonly #failures = new Map<string, number[]>();
 
@@ -31,7 +34,12 @@ export class AttemptLimiter {
     private readonly max = 10,
     private readonly windowMs = 15 * 60_000,
     private readonly now: () => number = Date.now,
+    private readonly maxKeys = 10_000,
   ) {}
+
+  get size(): number {
+    return this.#failures.size;
+  }
 
   #recent(key: string): number[] {
     const since = this.now() - this.windowMs;
@@ -47,6 +55,7 @@ export class AttemptLimiter {
 
   failed(key: string): void {
     this.#failures.set(key, [...this.#recent(key), this.now()]);
+    if (this.#failures.size > this.maxKeys) for (const k of [...this.#failures.keys()]) this.#recent(k);
   }
 
   reset(key: string): void {
