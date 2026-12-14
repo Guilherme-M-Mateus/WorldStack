@@ -12,6 +12,13 @@ export class Queue {
     });
   }
 
+  /** Runs `task` after every task queued so far and returns its result. Its error goes to the caller, not to flush. */
+  run<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.#tail = this.#tail.then(task).then(resolve, reject);
+    });
+  }
+
   /** Resolves when every task queued so far has run, without consuming errors (use before reads). */
   async idle(): Promise<void> {
     await this.#tail;

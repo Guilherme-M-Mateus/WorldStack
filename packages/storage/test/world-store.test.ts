@@ -123,7 +123,9 @@ describe('read-only worlds', () => {
     const ro = await WorldStore.open(dir, nodePlatform);
     const [snap] = await ro.listSnapshots();
     await ro.close();
-    await expect(WorldStore.restoreSnapshot(dir, snap!, await tempDir(), nodePlatform)).rejects.toThrow(StorageError);
+    const target = await tempDir();
+    await expect(WorldStore.restoreSnapshot(dir, snap!, target, nodePlatform)).rejects.toThrow(StorageError);
+    expect(await readdir(target)).toEqual([]); // nothing left behind, so a retry is possible
   });
 });
 
@@ -416,6 +418,29 @@ describe('snapshots', () => {
     expect(getWorldMeta(original.index).id).toBe(originalId);
     expect(listEntries(original.index)).toHaveLength(2);
     await original.close();
+  });
+
+  it('takes two snapshots in the same millisecond without failing', async () => {
+    const { world } = await newWorld();
+    const at = new Date('2026-12-14T12:00:00Z');
+    const first = await world.snapshot(at);
+    expect(await world.snapshot(at)).toBe(first);
+    await world.close();
+  });
+
+  it('finishes a snapshot started just before close', async () => {
+    const { world } = await newWorld();
+    const pending = world.snapshot();
+    await world.close();
+    await expect(pending).resolves.toMatch(/\.sqlite$/);
+  });
+
+  it('refuses snapshot names that are not snapshots', async () => {
+    const { dir, world } = await newWorld();
+    await world.close();
+    const target = await tempDir();
+    await expect(WorldStore.restoreSnapshot(dir, '../world.sqlite', target, nodePlatform)).rejects.toThrow(StorageError);
+    expect(await readdir(target)).toEqual([]);
   });
 
   it('prunes snapshots outside the retention policy', async () => {

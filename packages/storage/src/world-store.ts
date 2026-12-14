@@ -8,7 +8,7 @@ import { migrate } from './migrate.js';
 import { EntityLoadError, StorageError, join } from './ports.js';
 import type { Db, Platform } from './ports.js';
 import { Queue } from './queue.js';
-import { snapshotName, snapshotsToKeep } from './snapshots.js';
+import { snapshotName, snapshotTime, snapshotsToKeep } from './snapshots.js';
 import { ftsQuery, searchableText } from './text.js';
 
 export interface SearchHit {
@@ -92,20 +92,28 @@ export class WorldStore {
   /** Copies a snapshot into `newDir` as a separate world with a new id. Never touches the source world. */
   static async restoreSnapshot(sourceDir: string, snapshot: string, newDir: string, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
     const { fs } = platform;
+    if (snapshotTime(snapshot) === undefined) throw new StorageError(`Not a snapshot: ${snapshot}`);
     if (await fs.exists(join(internal(newDir), 'world.sqlite'))) throw new StorageError(`A world already exists in ${newDir}`);
-    await fs.mkdir(join(internal(newDir), 'assets'));
-    await fs.copyFile(join(internal(sourceDir), 'snapshots', snapshot), join(internal(newDir), 'world.sqlite'));
-    const assetsDir = join(internal(sourceDir), 'assets');
-    if (await fs.exists(assetsDir)) {
-      for (const f of await fs.readdir(assetsDir)) await fs.copyFile(join(assetsDir, f), join(internal(newDir), 'assets', f));
+    try {
+      await fs.mkdir(join(internal(newDir), 'assets'));
+      await fs.copyFile(join(internal(sourceDir), 'snapshots', snapshot), join(internal(newDir), 'world.sqlite'));
+      const assetsDir = join(internal(sourceDir), 'assets');
+      if (await fs.exists(assetsDir)) {
+        for (const f of await fs.readdir(assetsDir)) await fs.copyFile(join(assetsDir, f), join(internal(newDir), 'assets', f));
+      }
+      const world = await WorldStore.open(newDir, platform, { ...options, snapshotOnOpen: false });
+      try {
+        if (world.access === 'readonly') throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
+        forkWorld(world.index, `${getWorldMeta(world.index).name} (restored)`);
+      } catch (e) {
+        await world.close().catch(() => {});
+        throw e;
+      }
+      return world;
+    } catch (e) {
+      await fs.remove(internal(newDir)).catch(() => {}); // so a retry starts clean
+      throw e;
     }
-    const world = await WorldStore.open(newDir, platform, { ...options, snapshotOnOpen: false });
-    if (world.access === 'readonly') {
-      await world.close();
-      throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
-    }
-    forkWorld(world.index, `${getWorldMeta(world.index).name} (restored)`);
-    return world;
   }
 
   static async #openDb(dir: string, platform: Platform, options: OpenOptions): Promise<WorldStore> {
@@ -359,10 +367,13 @@ export class WorldStore {
   /** Writes a consistent copy of world.sqlite into `.worldstack/snapshots/` and returns its file name. */
   async snapshot(at: Date = new Date()): Promise<string> {
     this.#assertOpen();
-    await this.flush();
     const name = snapshotName(at);
     const path = join(internal(this.dir), 'snapshots', name);
-    await this.db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+    // Queued, so it sees every write before it and close() waits for it.
+    await this.queue.run(async () => {
+      if (await this.platform.fs.exists(path)) return; // taken in the same millisecond
+      await this.db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+    });
     return name;
   }
 
@@ -399,7 +410,7 @@ export class WorldStore {
       this.store.heal();
       await this.queue.flush();
     } finally {
-      await this.db.close();
+      await this.queue.run(() => this.db.close()); // a final barrier: after every queued task
       this.index.destroy();
     }
   }
