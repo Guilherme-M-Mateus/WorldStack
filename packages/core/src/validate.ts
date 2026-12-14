@@ -1,0 +1,28 @@
+import type { FieldDef } from './schema.js';
+
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+/** Returns an error message, or null when `value` is valid for `field`. `null` always clears a field. */
+export function validateFieldValue(field: FieldDef, value: unknown): string | null {
+  if (value === null) return null;
+  switch (field.kind) {
+    case 'text':
+    case 'date': // plain text until calendars (features spec §E)
+      return typeof value === 'string' ? null : 'must be text';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value) ? null : 'must be a finite number';
+    case 'boolean':
+      return typeof value === 'boolean' ? null : 'must be true or false';
+    case 'select':
+      return typeof value === 'string' && (field.options.choices ?? []).includes(value)
+        ? null
+        : `must be one of: ${(field.options.choices ?? []).join(', ')}`;
+    case 'link':
+      if (!isStringArray(value)) return 'must be a list of entity ids';
+      return !field.options.many && value.length > 1 ? 'allows only one link' : null;
+    case 'image':
+      return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? null : 'must be an asset sha256 hash';
+    case 'list':
+      return isStringArray(value) ? null : 'must be a list of text';
+  }
+}
