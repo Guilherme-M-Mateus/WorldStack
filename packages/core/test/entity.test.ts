@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import {
-  TOUCH_INTERVAL_MS, ValidationError, addType, createEntity, entityMeta, getEntry, getFieldValues, listEntries, renameEntity,
+  TOUCH_INTERVAL_MS, ValidationError, addType, createEntity, entityMeta, getEntry, getFieldValues, listEntries, orphanFields, renameEntity,
   setField,
 } from '../src/index.js';
 import type { TypeDef } from '../src/index.js';
@@ -74,6 +74,17 @@ describe('entities', () => {
     expect(getFieldValues(doc)[fid('Allies')]).toEqual([corin.id]);
     getEntry(index, entry.id)!.owners.push('mallory');
     expect(getEntry(index, entry.id)!.owners).toEqual([]);
+  });
+
+  it('returns copies of stored array values', () => {
+    const corin = createEntity(index, person.id, 'Corin').entry;
+    const { doc } = createEntity(index, person.id, 'Aria');
+    setField(index, doc, fid('Allies'), [corin.id]);
+    (getFieldValues(doc)[fid('Allies')] as string[]).push('x');
+    expect(getFieldValues(doc)[fid('Allies')]).toEqual([corin.id]);
+    doc.getMap('fields').set('gone', ['a']);
+    (orphanFields(index, doc)['gone'] as string[]).push('b');
+    expect(getFieldValues(doc)['gone']).toEqual(['a']);
   });
 
   it('throttles index updated-time writes from setField', () => {

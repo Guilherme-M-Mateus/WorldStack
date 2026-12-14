@@ -132,7 +132,7 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, value: unkno
 }
 
 export function getFieldValues(doc: Y.Doc): Record<string, unknown> {
-  return doc.getMap('fields').toJSON();
+  return structuredClone(doc.getMap('fields').toJSON()); // toJSON hands out the stored arrays themselves
 }
 
 /** Values whose field definition was removed from the type. */
