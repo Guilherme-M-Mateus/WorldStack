@@ -71,6 +71,15 @@ describe('entities', () => {
     expect(getFieldValues(doc)).toEqual({});
   });
 
+  it('rejects values that cannot be copied with ValidationError', () => {
+    const { doc } = createEntity(index, person.id, 'Aria');
+    expect(() => setField(index, doc, fid('Age'), () => 1)).toThrow(new ValidationError('Age must be plain data'));
+    expect(() => setField(index, doc, fid('Age'), new Y.Doc().getMap())).toThrow(new ValidationError('Age must be plain data'));
+    const timeline = { timeline: [{ value: new Y.Doc().getMap() }] };
+    expect(() => setField(index, doc, fid('Age'), timeline)).toThrow(new ValidationError('Age must be plain data'));
+    expect(getFieldValues(doc)).toEqual({});
+  });
+
   it('stores copies of array values and owners', () => {
     const corin = createEntity(index, person.id, 'Corin').entry;
     const { entry, doc } = createEntity(index, person.id, 'Aria');

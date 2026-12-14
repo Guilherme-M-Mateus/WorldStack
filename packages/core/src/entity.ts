@@ -172,7 +172,12 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, input: unkno
   const { id, typeId } = entityMeta(doc);
   const field = getType(index, typeId)?.fields.find((f) => f.id === fieldId);
   if (!field) throw new ValidationError(`Unknown field: ${fieldId}`);
-  let value = structuredClone(input);
+  let value: unknown;
+  try {
+    value = structuredClone(input);
+  } catch {
+    throw new ValidationError(`${field.label} must be plain data`); // functions, symbols, proxies, Y types
+  }
   if (isTimeline(value) && value.timeline.length === 0) value = null;
   const err = validateFieldValue(field, value);
   if (err) throw new ValidationError(`${field.label} ${err}`);
