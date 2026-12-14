@@ -1,0 +1,222 @@
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import {
+  SCHEMA_VERSION, addType, entityBody, entityMeta, getEntry, getWorldMeta, listEntries, setField,
+} from '@worldstack/core';
+import { EntityLoadError, StorageError, WorldStore } from '../src/index.js';
+import { nodePlatform } from '../src/node.js';
+import { tempDir } from './helpers.js';
+
+const quiet = { snapshotOnOpen: false };
+
+async function newWorld(dir?: string) {
+  const d = dir ?? (await tempDir());
+  const world = await WorldStore.create(d, { name: 'Ashfall' }, nodePlatform);
+  const place = addType(world.index, { name: 'Location', icon: '', color: '', fields: [] });
+  const person = addType(world.index, {
+    name: 'Character', icon: '', color: '',
+    fields: [{ label: 'Home', kind: 'link' }, { label: 'Title', kind: 'text' }],
+  });
+  return { dir: d, world, place, person };
+}
+
+function write(doc: Y.Doc, text: string, mentionId?: string): void {
+  const p = new Y.XmlElement('paragraph');
+  p.insert(0, [new Y.XmlText(text)]);
+  if (mentionId) {
+    const m = new Y.XmlElement('mention');
+    m.setAttribute('entityId', mentionId);
+    p.insert(1, [m]);
+  }
+  entityBody(doc).insert(entityBody(doc).length, [p]);
+}
+
+describe('WorldStore lifecycle', () => {
+  it('creates a world and reopens it with index and entities intact', async () => {
+    const { dir, world, person } = await newWorld();
+    const aria = await world.createEntity(person.id, 'Aria Varn');
+    setField(world.index, aria, person.fields[1]!.id, 'Tide-Reader');
+    write(aria, 'Heir of the drowned estates.');
+    const id = entityMeta(aria).id;
+    await world.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(getWorldMeta(again.index).name).toBe('Ashfall');
+    expect(listEntries(again.index).map((e) => e.name)).toEqual(['Aria Varn']);
+    const doc = await again.entity(id);
+    expect(entityBody(doc).toString()).toContain('Heir of the drowned estates.');
+    await again.close();
+  });
+
+  it('refuses to create over an existing world or open a folder without one', async () => {
+    const { dir, world } = await newWorld();
+    await world.close();
+    await expect(WorldStore.create(dir, { name: 'Again' }, nodePlatform)).rejects.toThrow(StorageError);
+    await expect(WorldStore.open(await tempDir(), nodePlatform)).rejects.toThrow('No world');
+  });
+
+  it('returns the same loaded doc, and reloads after release', async () => {
+    const { world, person } = await newWorld();
+    const id = entityMeta(await world.createEntity(person.id, 'Aria')).id;
+    expect(await world.entity(id)).toBe(await world.entity(id));
+    const before = await world.entity(id);
+    world.releaseEntity(id);
+    const after = await world.entity(id);
+    expect(after).not.toBe(before);
+    expect(entityMeta(after).name).toBe('Aria');
+    await world.close();
+  });
+
+  it('opens a world from a newer schema read-only', async () => {
+    const { dir, world, person } = await newWorld();
+    world.index.getMap('meta').set('schemaVersion', SCHEMA_VERSION + 1);
+    await world.close();
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(again.access).toBe('readonly');
+    await expect(again.createEntity(person.id, 'Nope')).rejects.toThrow('update to edit');
+    await again.close();
+  });
+});
+
+describe('search and backlinks', () => {
+  it('finds entities by name, field text and body, ignoring accents', async () => {
+    const { world, person } = await newWorld();
+    const aria = await world.createEntity(person.id, 'Aria Varn');
+    setField(world.index, aria, person.fields[1]!.id, 'Tide-Reader');
+    write(aria, 'She was born in Port Sél.');
+    await world.createEntity(person.id, 'Corin Hale');
+    expect((await world.search('aria')).map((h) => h.name)).toEqual(['Aria Varn']);
+    expect((await world.search('tide')).map((h) => h.name)).toEqual(['Aria Varn']);
+    const [hit] = await world.search('port sel');
+    expect(hit?.snippet).toContain('[Sél]');
+    expect(await world.search('')).toEqual([]);
+    expect(await world.search('nobody')).toEqual([]);
+    await world.close();
+  });
+
+  it('tracks backlinks from link fields and mentions, and updates them on edit', async () => {
+    const { world, place, person } = await newWorld();
+    const portSel = await world.createEntity(place.id, 'Port Sel');
+    const portId = entityMeta(portSel).id;
+    const aria = await world.createEntity(person.id, 'Aria');
+    const corin = await world.createEntity(person.id, 'Corin');
+    setField(world.index, aria, person.fields[0]!.id, [portId]);
+    write(corin, 'Sails from ', portId);
+    expect(await world.backlinks(portId)).toEqual([entityMeta(aria).id, entityMeta(corin).id].sort());
+    setField(world.index, aria, person.fields[0]!.id, null);
+    expect(await world.backlinks(portId)).toEqual([entityMeta(corin).id]);
+    await world.close();
+  });
+
+  it('keeps the index name in step when the entity doc is renamed directly (e.g. by a remote update)', async () => {
+    const { world, person } = await newWorld();
+    const aria = await world.createEntity(person.id, 'Aria');
+    aria.getMap('meta').set('name', 'Aria Varn');
+    await world.flush();
+    expect(getEntry(world.index, entityMeta(aria).id)?.name).toBe('Aria Varn');
+    expect((await world.search('varn')).map((h) => h.name)).toEqual(['Aria Varn']);
+    await world.close();
+  });
+});
+
+describe('trash', () => {
+  it('trashes, restores and purges an entity', async () => {
+    const { world, person } = await newWorld();
+    const id = entityMeta(await world.createEntity(person.id, 'Aria')).id;
+    await world.trashEntity(id);
+    expect(getEntry(world.index, id)).toBeUndefined();
+    expect(await world.search('aria')).toEqual([]);
+    expect((await world.listTrash()).map((t) => t.name)).toEqual(['Aria']);
+
+    await world.restoreEntity(id);
+    expect(getEntry(world.index, id)?.name).toBe('Aria');
+    expect(await world.listTrash()).toEqual([]);
+    expect((await world.search('aria')).map((h) => h.id)).toEqual([id]);
+
+    await expect(world.purgeEntity(id)).rejects.toThrow('Only trashed');
+    await world.trashEntity(id);
+    await world.purgeEntity(id);
+    expect(await world.listTrash()).toEqual([]);
+    await expect(world.entity(id)).rejects.toThrow(EntityLoadError);
+    await world.close();
+  });
+});
+
+describe('corrupt data', () => {
+  it('fails only the corrupt entity', async () => {
+    const { dir, world, person } = await newWorld();
+    const good = entityMeta(await world.createEntity(person.id, 'Good')).id;
+    const bad = entityMeta(await world.createEntity(person.id, 'Bad')).id;
+    await world.close();
+    const db = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
+    await db.run('UPDATE updates SET data = ? WHERE doc = ?', [new Uint8Array([255, 0, 1]), `entity/${bad}`]);
+    await db.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    await expect(again.entity(bad)).rejects.toBeInstanceOf(EntityLoadError);
+    expect(entityMeta(await again.entity(good)).name).toBe('Good');
+    const { docs, failed } = await again.entityDocsOfType(person.id);
+    expect(docs.map((d) => entityMeta(d).name)).toEqual(['Good']);
+    expect(failed.map((f) => f.entityId)).toEqual([bad]);
+    await again.close();
+  });
+});
+
+describe('assets', () => {
+  it('stores each content once under its sha256', async () => {
+    const { dir, world } = await newWorld();
+    const bytes = new TextEncoder().encode('not really a png');
+    const h1 = await world.putAsset(bytes, 'png');
+    const h2 = await world.putAsset(bytes, 'png');
+    expect(h1).toBe(h2);
+    expect(h1).toMatch(/^[a-f0-9]{64}$/);
+    expect(await world.assetPath(h1)).toBe(join(dir, '.worldstack', 'assets', `${h1}.png`));
+    expect(await readdir(join(dir, '.worldstack', 'assets'))).toEqual([`${h1}.png`]);
+    expect(await world.assetPath('0'.repeat(64))).toBeUndefined();
+    await expect(world.putAsset(bytes, '../x')).rejects.toThrow('Bad asset extension');
+    await world.close();
+  });
+});
+
+describe('snapshots', () => {
+  it('snapshots on open and restores a snapshot as a new world', async () => {
+    const { dir, world, person } = await newWorld();
+    await world.createEntity(person.id, 'Aria');
+    const hash = await world.putAsset(new Uint8Array([1, 2, 3]), 'png');
+    const originalId = getWorldMeta(world.index).id;
+    await world.close();
+
+    const opened = await WorldStore.open(dir, nodePlatform);
+    const [snap] = await opened.listSnapshots();
+    expect(snap).toMatch(/\.sqlite$/);
+    await opened.createEntity(person.id, 'Added after the snapshot');
+    await opened.close();
+
+    const target = await tempDir();
+    const restored = await WorldStore.restoreSnapshot(dir, snap!, target, nodePlatform);
+    const meta = getWorldMeta(restored.index);
+    expect(meta.id).not.toBe(originalId);
+    expect(meta.name).toBe('Ashfall (restored)');
+    expect(listEntries(restored.index).map((e) => e.name)).toEqual(['Aria']);
+    expect(await restored.assetPath(hash)).toBe(join(target, '.worldstack', 'assets', `${hash}.png`));
+    await restored.close();
+
+    const original = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(getWorldMeta(original.index).id).toBe(originalId);
+    expect(listEntries(original.index)).toHaveLength(2);
+    await original.close();
+  });
+
+  it('prunes snapshots outside the retention policy', async () => {
+    const { world } = await newWorld();
+    const base = new Date('2026-12-14T12:00:00Z').getTime();
+    for (let d = 0; d < 40; d++) await world.snapshot(new Date(base - d * 86_400_000));
+    const removed = await world.pruneSnapshots();
+    expect(removed.length).toBeGreaterThan(0);
+    expect((await world.listSnapshots()).length).toBe(40 - removed.length);
+    expect((await world.listSnapshots()).length).toBeLessThanOrEqual(11);
+    await world.close();
+  });
+});
