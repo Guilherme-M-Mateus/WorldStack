@@ -2,6 +2,11 @@
 
 export type SqlValue = string | number | bigint | null | Uint8Array;
 
+/**
+ * One SQLite connection, not a pool: every call must run on the same connection. Storage relies on that for the
+ * EXCLUSIVE file lock held until close, for per-connection pragmas (locking_mode, synchronous), and for
+ * transactions whose BEGIN, statements and COMMIT arrive as separate calls.
+ */
 export interface Db {
   exec(sql: string): Promise<void>;
   run(sql: string, params?: readonly SqlValue[]): Promise<void>;
