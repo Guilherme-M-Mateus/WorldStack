@@ -317,20 +317,27 @@ describe('review fixes', () => {
     expect((await req('POST', '/api/auth/refresh', { refreshToken: newest })).status).toBe(200);
   }, 60_000);
 
-  it('refuses POST and PUT bodies that are not JSON', async () => {
+  it('refuses POST and PUT bodies that are not JSON, but lets bodyless POSTs through', async () => {
     const { app } = await (async () => {
       const db = await nodePlatform.openDb(':memory:');
       await migrateServer(db);
       return { app: createApp({ db, publicUrl: 'https://ws.example' }) };
     })();
-    const send = (method: string, type?: string) =>
-      app.request('/api/auth/register', { method, ...(type ? { headers: { 'content-type': type } } : {}), body: JSON.stringify({ username: 'abcd', password: PASSWORD }) });
-    const res = await send('POST', 'text/plain');
+    const json = JSON.stringify({ username: 'abcd', password: PASSWORD });
+    const send = (method: string, headers: Record<string, string>) => app.request('/api/auth/register', { method, headers, body: json });
+    const sized = { 'content-length': String(json.length) };
+    const res = await send('POST', { ...sized, 'content-type': 'text/plain' });
     expect(res.status).toBe(415);
     expect(await res.json()).toEqual({ error: 'Send JSON (Content-Type: application/json)' });
-    expect((await send('POST')).status).toBe(415);
-    expect((await send('PUT', 'application/x-www-form-urlencoded')).status).toBe(415);
-    expect((await send('POST', 'application/json; charset=utf-8')).status).toBe(201);
+    expect((await send('POST', sized)).status).toBe(415);
+    expect((await send('POST', { 'transfer-encoding': 'chunked' })).status).toBe(415);
+    expect((await send('PUT', { ...sized, 'content-type': 'application/x-www-form-urlencoded' })).status).toBe(415);
+    const ok = await send('POST', { ...sized, 'content-type': 'application/json; charset=utf-8' });
+    expect(ok.status).toBe(201);
+    const { accessToken } = await ok.json();
+    const logout = await app.request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-length': '0' } });
+    expect(logout.status).toBe(204);
+    expect((await app.request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessToken}` } })).status).toBe(401); // got past 415
   });
 
   it('strips control and bidi-override characters from world names', async () => {
