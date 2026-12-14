@@ -103,6 +103,20 @@ describe('search as of the campaign date', () => {
     await world.close();
   });
 
+  it('terminates on a cycle of events anchored to each other', async () => {
+    const { world, siegeId, highmoorId, status } = await warWorld();
+    const typeId = getEntry(world.index, siegeId)!.typeId;
+    const a = await world.createEntity(typeId, 'Feast');
+    const b = await world.createEntity(typeId, 'Famine');
+    setExistence(world.index, a, { from: { event: entityMeta(b).id, edge: 'start' } });
+    setExistence(world.index, b, { from: { event: entityMeta(a).id, edge: 'start' } });
+    const fort = await world.createEntity(getEntry(world.index, highmoorId)!.typeId, 'Gate Fort');
+    setField(world.index, fort, status, { timeline: [{ from: { event: entityMeta(b).id, edge: 'start' }, value: 'Starving' }] });
+    setExistence(world.index, a, { from: { event: entityMeta(b).id, edge: 'end' } }); // walks the cycle again
+    expect(await names(world, 'starving')).toEqual(['Gate Fort']);
+    await world.close();
+  });
+
   it('reindexes facts anchored to an event when it is trashed and restored', async () => {
     const { world, siegeId } = await warWorld();
     setCampaignDate(world.index, d(400));

@@ -17,11 +17,6 @@ const placeOf = (where: Anchor['where']) => (typeof where === 'string' ? where :
 const whereOf = (place: string): Anchor['where'] =>
   place.startsWith('field:') ? { field: place.slice(6) } : (place as 'exists' | 'block');
 
-/** How many events deep a chain of anchored existences is followed when an event moves. */
-const MAX_CHAIN = 64;
-/** Ids per `IN (...)` query, well under SQLite's bound-parameter limit. */
-const BATCH = 500;
-
 export interface SearchHit {
   id: string;
   name: string;
@@ -131,30 +126,16 @@ export class Indexer {
   /**
    * Reindexes every entity with facts anchored to `event` (its dates moved, or it left or rejoined the index, so
    * their values at a date did too). Follows chains: an entity whose existence is anchored to `event` moves with
-   * it, so facts anchored to that entity are reindexed too, up to MAX_CHAIN levels deep.
+   * it, so facts anchored to that entity are reindexed too (UNION drops repeats, so cycles end).
    */
   scheduleAnchoredTo(event: string): void {
     this.queue.push(async () => {
-      const seen = new Set([event]);
-      let frontier = [event];
-      for (let level = 0; frontier.length && level < MAX_CHAIN; level++) {
-        const next: string[] = [];
-        for (let i = 0; i < frontier.length; i += BATCH) {
-          const ids = frontier.slice(i, i + BATCH);
-          const rows = await this.db.all<{ src: string; place: string }>(
-            `SELECT DISTINCT src, place FROM anchors WHERE event IN (${ids.map(() => '?').join(', ')})`,
-            ids,
-          );
-          for (const r of rows) {
-            this.schedule(r.src);
-            if (r.place === 'exists' && !seen.has(r.src)) {
-              seen.add(r.src);
-              next.push(r.src);
-            }
-          }
-        }
-        frontier = next;
-      }
+      const rows = await this.db.all<{ src: string }>(
+        `WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT src FROM anchors JOIN chain ON event = chain.id WHERE place = 'exists')
+         SELECT DISTINCT src FROM anchors WHERE event IN (SELECT id FROM chain)`,
+        [event],
+      );
+      for (const r of rows) this.schedule(r.src);
     });
   }
 
