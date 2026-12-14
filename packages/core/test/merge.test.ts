@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { addType, createEntity, entityBody, getFieldValues, getType, listEntries, renameField, setField } from '../src/index.js';
+import {
+  addType, createEntity, entityBody, entityMeta, getEntry, getFieldValues, getType, listEntries, renameEntity, renameField,
+  setField, syncEntry,
+} from '../src/index.js';
 
 /** Exchange updates both ways, like two clients reconnecting after editing offline. */
 function sync(a: Y.Doc, b: Y.Doc): void {
@@ -51,5 +54,24 @@ describe('concurrent edits converge', () => {
     expect(entityBody(a).toString()).toBe(entityBody(b).toString());
     expect(entityBody(a).toString()).toContain('From A.');
     expect(entityBody(a).toString()).toContain('From B.');
+  });
+
+  it('entity rename: index entry follows the entity doc after concurrent renames', () => {
+    const indexA = new Y.Doc();
+    const t = addType(indexA, { name: 'Character', icon: '', color: '', fields: [] });
+    const { entry, doc: docA } = createEntity(indexA, t.id, 'Aria');
+    const indexB = clone(indexA);
+    const docB = clone(docA);
+    renameEntity(indexA, docA, 'Aria Varn');
+    renameEntity(indexB, docB, 'Aria the Bold');
+    sync(indexA, indexB);
+    sync(docA, docB);
+    syncEntry(indexA, docA);
+    syncEntry(indexB, docB);
+    for (const [index, doc] of [[indexA, docA], [indexB, docB]] as const) {
+      expect(getEntry(index, entry.id)!.name).toBe(entityMeta(doc).name);
+    }
+    expect(getEntry(indexA, entry.id)).toEqual(getEntry(indexB, entry.id));
+    expect(syncEntry(indexA, docA)).toBe(false); // equal: no write
   });
 });

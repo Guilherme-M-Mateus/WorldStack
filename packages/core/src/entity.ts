@@ -84,6 +84,21 @@ export function renameEntity(index: Y.Doc, doc: Y.Doc, name: string): void {
   });
 }
 
+/**
+ * The entity doc is the source of truth for name and typeId; concurrent renames can leave the index entry
+ * disagreeing with it. Storage/sync must call this whenever an entity doc changes. Returns whether it wrote.
+ */
+export function syncEntry(index: Y.Doc, doc: Y.Doc): boolean {
+  const { id, typeId, name } = entityMeta(doc);
+  const e = entriesOf(index).get(id);
+  if (!e || (e.get('name') === name && e.get('typeId') === typeId)) return false;
+  index.transact(() => {
+    if (e.get('name') !== name) e.set('name', name);
+    if (e.get('typeId') !== typeId) e.set('typeId', typeId);
+  });
+  return true;
+}
+
 export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, value: unknown): void {
   const { id, typeId } = entityMeta(doc);
   const field = getType(index, typeId)?.fields.find((f) => f.id === fieldId);
