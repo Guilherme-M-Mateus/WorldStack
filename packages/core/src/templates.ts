@@ -1,6 +1,6 @@
 import type * as Y from 'yjs';
 import type { NewTypeDef, TypeDef } from './schema.js';
-import { addType } from './types.js';
+import { addType, listTypes } from './types.js';
 
 export const DEFAULT_TEMPLATES: readonly NewTypeDef[] = [
   {
@@ -59,6 +59,8 @@ export const DEFAULT_TEMPLATES: readonly NewTypeDef[] = [
   },
 ];
 
+/** No-op once the world has types. Two offline devices installing for the first time can still both run it. */
 export function installDefaultTemplates(index: Y.Doc): TypeDef[] {
+  if (listTypes(index).length > 0) return [];
   return DEFAULT_TEMPLATES.map((t) => addType(index, t));
 }

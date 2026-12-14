@@ -176,7 +176,7 @@ export function changeFieldKind(
   return { converted, flagged };
 }
 
-/** Blocked while any entity still uses the type. */
+/** Blocked while any entity still uses the type. Offline clients can't see each other's entities, so the server must re-check. */
 export function removeType(index: Y.Doc, typeId: string): void {
   typeMap(index, typeId);
   const inUse = [...index.getMap<YMap>('entities').values()].some((e) => e.get('typeId') === typeId);

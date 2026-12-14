@@ -10,6 +10,13 @@ describe('default templates', () => {
     expect(listTypes(index)).toHaveLength(DEFAULT_TEMPLATES.length);
   });
 
+  it('does nothing when the world already has types', () => {
+    const index = new Y.Doc();
+    installDefaultTemplates(index);
+    expect(installDefaultTemplates(index)).toEqual([]);
+    expect(listTypes(index)).toHaveLength(DEFAULT_TEMPLATES.length);
+  });
+
   it('does not share option objects between templates and the doc', () => {
     const index = new Y.Doc();
     const types = installDefaultTemplates(index);

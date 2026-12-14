@@ -25,7 +25,9 @@ export interface EntityMeta {
 }
 
 export function entityMeta(doc: Y.Doc): EntityMeta {
-  return doc.getMap('meta').toJSON() as EntityMeta;
+  const meta = doc.getMap('meta').toJSON() as EntityMeta;
+  if (typeof meta.id !== 'string' || typeof meta.typeId !== 'string') throw new ValidationError('Not an entity doc');
+  return meta;
 }
 
 /** Creates the index entry and a fresh entity doc. The caller persists the doc (storage package). */

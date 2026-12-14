@@ -37,6 +37,17 @@ describe('entities', () => {
     expect(listEntries(index, place.id)).toHaveLength(0);
   });
 
+  it('entityMeta rejects a doc that is not an entity', () => {
+    expect(() => entityMeta(new Y.Doc())).toThrow(ValidationError);
+  });
+
+  it('rename rejects an empty name and an entity missing from the index', () => {
+    const { doc } = createEntity(index, person.id, 'Aria');
+    expect(() => renameEntity(index, doc, '  ')).toThrow(ValidationError);
+    expect(() => renameEntity(new Y.Doc(), doc, 'Aria Varn')).toThrow('not in index');
+    expect(entityMeta(doc).name).toBe('Aria');
+  });
+
   it('rename updates both the index entry and the doc', () => {
     const { entry, doc } = createEntity(index, person.id, 'Aria');
     renameEntity(index, doc, 'Aria Varn');

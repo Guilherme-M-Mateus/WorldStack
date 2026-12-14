@@ -134,6 +134,28 @@ describe('types', () => {
     expect(getType(index, t.id)).toBeUndefined();
   });
 
+  it('removeType rejects an unknown id', () => {
+    expect(() => removeType(index, 'nope')).toThrow(ValidationError);
+  });
+
+  it('kind change skips docs of other types', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'text' }] });
+    const other = addType(index, { name: 'Item', icon: '', color: '', fields: [] });
+    const fieldId = t.fields[0]!.id;
+    const { doc } = createEntity(index, other.id, 'Sword');
+    doc.getMap('fields').set(fieldId, 'ninth');
+    expect(changeFieldKind(index, t.id, fieldId, 'number', {}, [doc])).toEqual({ converted: 0, flagged: 0 });
+    expect(getFieldValues(doc)[fieldId]).toBe('ninth');
+    expect(doc.getMap('attention').size).toBe(0);
+  });
+
+  it('addField keeps gmOnly', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [] });
+    const f = addField(index, t.id, { label: 'Secret', kind: 'text', gmOnly: true });
+    expect(f.gmOnly).toBe(true);
+    expect(getType(index, t.id)!.fields[0]!.gmOnly).toBe(true);
+  });
+
   it('addField appends a field', () => {
     const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [] });
     const f = addField(index, t.id, { label: 'School', kind: 'select', options: { choices: ['Fire'] } });

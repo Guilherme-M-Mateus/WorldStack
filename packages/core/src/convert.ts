@@ -27,8 +27,8 @@ export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: Fie
       out = toText(value);
       break;
     case 'number': {
-      const s = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
-      out = s === '' ? undefined : Number(s);
+      const s = typeof value === 'string' ? value.trim() : '';
+      out = typeof value === 'number' ? value : /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : undefined;
       break;
     }
     case 'boolean': {

@@ -1,5 +1,5 @@
 import type * as Y from 'yjs';
-import { SCHEMA_VERSION, newId } from './schema.js';
+import { SCHEMA_VERSION, ValidationError, newId } from './schema.js';
 
 export interface WorldMeta {
   id: string;
@@ -11,7 +11,8 @@ export interface WorldMeta {
 
 export function initWorld(index: Y.Doc, opts: { name: string; description?: string }): WorldMeta {
   const meta = index.getMap<unknown>('meta');
-  if (meta.has('id')) throw new Error('World already initialised');
+  if (meta.has('id')) throw new ValidationError('World already initialised');
+  if (typeof opts.name !== 'string' || !opts.name.trim()) throw new ValidationError('World name is required');
   const world: WorldMeta = {
     id: newId(),
     name: opts.name,
@@ -27,11 +28,12 @@ export function initWorld(index: Y.Doc, opts: { name: string; description?: stri
 
 export function getWorldMeta(index: Y.Doc): WorldMeta {
   const meta = index.getMap<unknown>('meta');
-  if (!meta.has('id')) throw new Error('World not initialised');
+  if (!meta.has('id')) throw new ValidationError('World not initialised');
   return meta.toJSON() as WorldMeta;
 }
 
 /** A world written by a newer WorldStack must not be edited by older code. */
 export function worldAccess(index: Y.Doc): 'readwrite' | 'readonly' {
-  return getWorldMeta(index).schemaVersion > SCHEMA_VERSION ? 'readonly' : 'readwrite';
+  const v: unknown = getWorldMeta(index).schemaVersion;
+  return typeof v === 'number' && v <= SCHEMA_VERSION ? 'readwrite' : 'readonly';
 }

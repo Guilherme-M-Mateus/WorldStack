@@ -40,6 +40,7 @@ describe('convertValue', () => {
   it.each([
     ['number', 42, f('text'), '42'],
     ['text', ' 7 ', f('number'), 7],
+    ['text', '-2.5', f('number'), -2.5],
     ['text', 'yes', f('boolean'), true],
     ['text', 'B', f('select', { choices: ['A', 'B'] }), 'B'],
     ['text', 'a, b, ,c', f('list'), ['a', 'b', 'c']],
@@ -57,6 +58,10 @@ describe('convertValue', () => {
     ['text', 'e1', f('link')],
     ['image', HASH, f('text')],
     ['link', ['e1', 'e2'], f('link')],
+    ['text', '0x10', f('number')],
+    ['text', '1e3', f('number')],
+    ['text', 'Infinity', f('number')],
+    ['text', '3.', f('number')],
   ] as const)('refuses %s %j', (from, value, to) => {
     expect(convertValue(value, from, to)).toEqual({ ok: false });
   });
