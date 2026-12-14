@@ -319,6 +319,22 @@ describe('review fixes', () => {
     expect((await req('POST', '/api/auth/refresh', { refreshToken: rotated.refreshToken })).status).toBe(200);
   });
 
+  it('bounds used and access rows per user across long refresh chains', async () => {
+    const { db, register, req, tick } = await server();
+    let { refreshToken, accessToken } = (await register('chain')).json;
+    let previous = '';
+    for (let i = 0; i < 300; i++) {
+      previous = refreshToken;
+      ({ refreshToken, accessToken } = (await req('POST', '/api/auth/refresh', { refreshToken })).json);
+    }
+    const kinds = Object.fromEntries((await db.all<{ kind: string; n: number }>('SELECT kind, count(*) AS n FROM sessions GROUP BY kind')).map((r) => [r.kind, r.n]));
+    expect(kinds).toEqual({ access: 20, refresh: 1, used: 50 });
+    expect((await req('GET', '/api/me', undefined, accessToken)).status).toBe(200);
+    tick(31_000);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken: previous })).status).toBe(401); // reuse detected
+    expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401); // so the newest is revoked too
+  });
+
   it('keeps at most 20 refresh tokens per user, dropping the oldest', async () => {
     const { register, req } = await server();
     const oldest = (await register('busy')).json.refreshToken;
