@@ -89,6 +89,10 @@ export class WorldStore {
       for (const f of await fs.readdir(assetsDir)) await fs.copyFile(join(assetsDir, f), join(internal(newDir), 'assets', f));
     }
     const world = await WorldStore.open(newDir, platform, { ...options, snapshotOnOpen: false });
+    if (world.access === 'readonly') {
+      await world.close();
+      throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
+    }
     forkWorld(world.index, `${getWorldMeta(world.index).name} (restored)`);
     return world;
   }
@@ -108,7 +112,9 @@ export class WorldStore {
     });
     const index = new Y.Doc();
     await store.load(INDEX, index);
-    const detach = store.attach(INDEX, index);
+    // A world from a newer schema is read-only: its docs are never written back.
+    const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
+    const detach = readonly ? () => {} : store.attach(INDEX, index);
     world = new WorldStore(dir, index, platform, db, queue, store, detach);
     return world;
   }
@@ -158,11 +164,15 @@ export class WorldStore {
   }
 
   #track(id: string, doc: Y.Doc): void {
+    if (this.access === 'readonly') {
+      this.#docs.set(id, { doc, detach: () => {} });
+      return;
+    }
     const detachStore = this.store.attach(entityDocName(id), doc);
     const onUpdate = (_u: Uint8Array, origin: unknown) => {
       if (origin === FROM_STORAGE) return;
       // Synchronously, so the index update is persisted even if the world closes before the reindex runs.
-      if (this.access === 'readwrite') syncEntry(this.index, doc);
+      syncEntry(this.index, doc);
       this.#scheduleReindex(id, doc);
     };
     doc.on('update', onUpdate);

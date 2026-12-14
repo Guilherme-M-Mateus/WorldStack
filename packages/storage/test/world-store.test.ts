@@ -91,6 +91,41 @@ describe('WorldStore lifecycle', () => {
   });
 });
 
+describe('read-only worlds', () => {
+  async function readOnlyWorld() {
+    const { dir, world, person } = await newWorld();
+    const id = entityMeta(await world.createEntity(person.id, 'Aria')).id;
+    world.index.getMap('meta').set('schemaVersion', SCHEMA_VERSION + 1);
+    await world.close();
+    return { dir, id };
+  }
+
+  it('does not persist edits', async () => {
+    const { dir, id } = await readOnlyWorld();
+    const ro = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(ro.access).toBe('readonly');
+    const doc = await ro.entity(id);
+    write(doc, 'Should not be saved.');
+    doc.getMap('meta').set('name', 'Renamed');
+    ro.index.getMap('meta').set('description', 'changed');
+    await ro.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(entityBody(await again.entity(id)).toString()).not.toContain('Should not be saved.');
+    expect(getEntry(again.index, id)?.name).toBe('Aria');
+    expect(getWorldMeta(again.index).description).toBe('');
+    await again.close();
+  });
+
+  it('cannot be restored from a snapshot', async () => {
+    const { dir } = await readOnlyWorld();
+    const ro = await WorldStore.open(dir, nodePlatform);
+    const [snap] = await ro.listSnapshots();
+    await ro.close();
+    await expect(WorldStore.restoreSnapshot(dir, snap!, await tempDir(), nodePlatform)).rejects.toThrow(StorageError);
+  });
+});
+
 describe('search and backlinks', () => {
   it('finds entities by name, field text and body, ignoring accents', async () => {
     const { world, person } = await newWorld();
