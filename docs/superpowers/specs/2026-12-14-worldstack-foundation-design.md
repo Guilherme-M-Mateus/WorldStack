@@ -1,7 +1,7 @@
 # WorldStack Foundation — Design Spec
 
 Date: 2026-12-14
-Status: Approved in brainstorming, pending written review
+Status: Approved. Revised 2026-12-14 by the [features spec](2026-12-14-worldstack-features-design.md): roles, secret docs, and new field kinds (marked below).
 
 WorldStack is an open-source worldbuilding suite. This spec covers the **foundation**: platform, data model, storage, sync, server, file access, AI assistant plumbing, and UI base. Feature modules (maps, timelines, family trees, relationship graphs, etc.) and the visual design each get their own spec later and build on the `core` contract defined here.
 
@@ -18,9 +18,9 @@ WorldStack is an open-source worldbuilding suite. This spec covers the **foundat
 ## Non-goals (for this spec)
 
 - Feature modules (maps, timelines, family trees, graphs) — separate specs.
-- Fictional calendar systems — `date` fields are plain text until the timeline spec.
+- Fictional calendar systems — `date` fields are plain text until phase 3 (features spec §E).
 - Version history browsing UI (Yjs keeps history; a browser for it is a later feature).
-- Per-field or per-entity permissions — roles apply per world.
+- Arbitrary per-field ACLs. (Revised: secrets use separate GM docs and per-player reveal docs, and players can write entities they own — features spec §A.)
 - Mobile apps. Code signing for desktop releases (decide near first release).
 
 ## Stack
@@ -69,9 +69,11 @@ entities:  Y.Map   entityId → { typeId, name, updated }
 proposals: Y.Map   proposalId → Proposal      (see §6)
 ```
 
-`FieldDef = { id, label, kind, options }`. Kinds: `text`, `number`, `date` (plain text for now), `boolean`, `select`, `link` (one or many entities, optional allowed types), `image`, `list`.
+`FieldDef = { id, label, kind, options }`. Kinds: `text`, `number`, `date` (plain text for now), `boolean`, `select`, `link` (one or many entities, optional allowed types), `image`, `list`. Revised: `FieldDef` gains a `gmOnly` flag; phase 3 adds real `date`, relation links with automatic inverses, and `relationship` (features spec §A, §E).
 
-Default templates: Character, Location, Faction, Item, Event, Note.
+Default templates: Character, Location, Faction, Item, Event, Note, Chapter. Built-in types added by features: Session (phase 1), Map (phase 2), Language (phase 4).
+
+Revised: index entries gain `owners: [userId]` (player characters), and secret entities/types live in a separate `<world>/gm-index` doc (features spec §A).
 
 **Entity doc** — one per entity, loaded on demand:
 
@@ -129,7 +131,7 @@ The mirror runs for both local and synced worlds (synced worlds mirror their loc
 **Auth:**
 1. HTTP login returns a short-lived access token and a refresh token; desktop stores them in the OS keychain.
 2. Hocuspocus `onAuthenticate` verifies the token and the user's role in the world.
-3. `viewer` connections are read-only; the server drops their updates. `editor` and `owner` can write. Only `owner` manages members and deletes the world.
+3. Roles are **owner, GM, player, viewer** (revised; see features spec §A for the doc-by-doc access table). Viewers are read-only and the server drops their updates; players write only entities they own, the party journal, and their notes; GMs and owners write everything. Only the owner manages members and deletes the world.
 4. Role changes take effect immediately: the server closes the user's connections; they reconnect with the new role. Data already on a removed user's machine stays there; the UI says so when removing someone.
 
 **Offline & merge:** every edit is written to local `world.sqlite` first, then sent if online. On reconnect Yjs exchanges state vectors and transfers only missing updates.
@@ -172,7 +174,7 @@ The mirror runs for both local and synced worlds (synced worlds mirror their loc
 **Testing:**
 - `core` (Vitest, most tests): field validation, type-change rules, concurrent edits on two Yjs docs converge.
 - `storage`: real temp SQLite files — persist/reopen, index rebuild, backlinks, Markdown mirror round-trip, external edit merged while a concurrent Yjs edit happens.
-- Sync integration: in-process server + two clients — offline edits merge on reconnect, viewer writes dropped, revoked user disconnected.
+- Sync integration: in-process server + two clients — offline edits merge on reconnect, viewer writes dropped, player refused GM docs, revoked user disconnected.
 - `ai`: proposals apply correctly; stale proposals (target changed since) are detected.
 - E2E (Playwright, web build of `ui`): create world → add type → add entity → link two entities.
 - CI on every PR; desktop builds for Windows/macOS/Linux on tagged releases.
@@ -183,7 +185,7 @@ The mirror runs for both local and synced worlds (synced worlds mirror their loc
 
 **Tools** (shared by every AI path): `search`, `read_entity`, `list_types`, `list_entities`, `propose_edit`, `propose_entity`, `propose_type`.
 
-**Proposal queue:** stored in the world index doc (`proposals` map), so all collaborators in a synced world see pending proposals; any editor or owner can accept or reject. A proposal records its target, the change, the base state it was made against, and its author (which AI path, on whose behalf). Accepting a proposal whose target changed since its base shows the diff against current state before applying.
+**Proposal queue:** stored in the world index doc (`proposals` map), so all collaborators in a synced world see pending proposals; any GM or owner can accept or reject. The AI reads only what its user can read: a player's assistant never sees GM docs or other players' reveals. Proposals touching secret content are stored in the GM index, not the public one. A proposal records its target, the change, the base state it was made against, and its author (which AI path, on whose behalf). Accepting a proposal whose target changed since its base shows the diff against current state before applying.
 
 **Path 1 — in-app chat:** bring your own provider. Adapters for Anthropic, OpenAI, OpenAI-compatible endpoints, and local models via Ollama / LM Studio. Keys in the OS keychain. AI is off until configured.
 
