@@ -4,3 +4,4 @@ export * from './validate.js';
 export * from './convert.js';
 export * from './types.js';
 export * from './entity.js';
+export * from './links.js';
