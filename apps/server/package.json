@@ -1,0 +1,24 @@
+{
+  "name": "@worldstack/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@node-rs/argon2": "^2.2.2",
+    "@worldstack/storage": "workspace:*",
+    "hono": "~4.13.24"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
