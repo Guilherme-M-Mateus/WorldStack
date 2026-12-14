@@ -146,16 +146,20 @@ packages:
 }
 ```
 
-- [ ] **Step 4: Install**
+- [ ] **Step 4: Ignore dependencies**
+
+Append `node_modules/` as a new line to `.gitignore`.
+
+- [ ] **Step 5: Install**
 
 Run: `pnpm install`
 
 Expected: ends with `Done in …s using pnpm v12.29.0` and creates `pnpm-lock.yaml`.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add package.json pnpm-workspace.yaml tsconfig.base.json pnpm-lock.yaml packages/core/package.json packages/core/tsconfig.json
+git add .gitignore package.json pnpm-workspace.yaml tsconfig.base.json pnpm-lock.yaml packages/core/package.json packages/core/tsconfig.json
 git commit -m "chore: scaffold pnpm monorepo and core package"
 ```
 
