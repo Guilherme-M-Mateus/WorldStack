@@ -30,6 +30,10 @@ export const MAX_ANCHOR_HOPS = 64;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/**
+ * Any entity id is accepted as an anchor, not only Events: the anchor resolves through that entity's existence
+ * range whatever its type. Offering only Events is the UI's choice.
+ */
 export function isBound(v: unknown): v is Bound {
   if (isWorldDate(v)) return true;
   return isObj(v) && Object.keys(v).length === 2 && typeof v.event === 'string' && v.event !== '' && (v.edge === 'start' || v.edge === 'end');
@@ -90,7 +94,10 @@ export function resolver(index: Y.Doc): Resolve {
   };
 }
 
-/** Whether `day` falls inside `range`. A side whose anchor can't be resolved counts as open. */
+/**
+ * Whether `day` falls inside `range`. A side whose anchor can't be resolved counts as open. Dates compare by
+ * `.day` only: precision and circa describe how sure the GM is, they don't widen or narrow the range.
+ */
 export function inRange(range: Range | undefined, day: number, resolve: Resolve): boolean {
   if (!range) return true;
   const from = range.from === undefined ? undefined : resolve(range.from);

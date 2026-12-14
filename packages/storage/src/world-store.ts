@@ -293,7 +293,7 @@ export class WorldStore {
     return this.#indexer.search(input, limit);
   }
 
-  /** Facts anchored to the event `id` ("Changes caused" on its page). */
+  /** Facts anchored to the event `id` ("Changes caused" on its page), GM-only fields included: filter for players. */
   async causedBy(id: string): Promise<CausedChange[]> {
     this.#assertOpen();
     return this.#indexer.causedBy(id);

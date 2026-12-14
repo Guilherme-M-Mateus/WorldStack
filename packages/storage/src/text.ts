@@ -21,6 +21,8 @@ export function plainText(node: Y.XmlFragment | Y.XmlElement | Y.XmlText | Y.Xml
 /**
  * Everything searchable in an entity besides its name: text-like field values, dates (in the default calendar)
  * and the body — as they are at the campaign date. Without a campaign date, every dated value is included.
+ * Entities that don't exist at the campaign date are still indexed: GMs search across all time. Without a default
+ * calendar dates have no written form, so they aren't searchable until one is added.
  */
 export function searchableText(index: Y.Doc, doc: Y.Doc): string {
   const values = getFieldValues(doc);

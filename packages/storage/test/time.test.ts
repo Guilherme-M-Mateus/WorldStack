@@ -138,6 +138,24 @@ describe('search as of the campaign date', () => {
     await world.close();
   });
 
+  it('still finds entities that do not exist at the campaign date: GMs search across all time', async () => {
+    const { world } = await warWorld();
+    setCampaignDate(world.index, d(400)); // before the siege starts
+    expect(await names(world, 'siege')).toEqual(['Siege of Highmoor']);
+    await world.close();
+  });
+
+  it('does not index dates until there is a default calendar to write them in', async () => {
+    const { world } = await warWorld();
+    const t = addType(world.index, { name: 'Ruin', icon: '', color: '', fields: [{ label: 'Fell', kind: 'date' }] });
+    const ruin = await world.createEntity(t.id, 'Old Keep');
+    setField(world.index, ruin, t.fields[0]!.id, { day: 360 * 99, precision: 'year', circa: false });
+    expect(await names(world, '100')).toEqual([]);
+    addCalendar(world.index, CALENDAR_TEMPLATES[2]!);
+    expect(await names(world, '100')).toEqual(['Old Keep']);
+    await world.close();
+  });
+
   it('finds dates written in the default calendar', async () => {
     const { world } = await warWorld();
     addCalendar(world.index, CALENDAR_TEMPLATES[2]!); // 360-day years, epoch 0: day 412 is in year 2

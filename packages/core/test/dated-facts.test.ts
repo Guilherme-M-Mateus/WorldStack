@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  MAX_ANCHOR_HOPS, MAX_TIMELINE_ENTRIES, ValidationError, attentionFields, blockRange, convertValue, createEntity,
+  MAX_ANCHOR_HOPS, MAX_TIMELINE_ENTRIES, ValidationError, addType, attentionFields, blockRange, convertValue, createEntity,
   endExistence, entityBody, entityMeta, existenceIssues, existsAt, extractAnchors, fieldValuesAt, getEntry, getFieldValues,
-  listEntries, recordChange, removeEntity, resolver, restoreEntry, setBlockRange, setExistence, setField, syncEntry,
+  inRange, listEntries, recordChange, removeEntity, resolver, restoreEntry, setBlockRange, setExistence, setField, syncEntry,
   visibleBlocks,
 } from '../src/index.js';
 import type { FieldDef } from '../src/index.js';
@@ -190,5 +190,31 @@ describe('hardening', () => {
     setBlockRange(block, { from: { event: siege.entry.id, edge: 'start' } }); // the siege has no date
     expect(existenceIssues(index, highmoor.doc)).toEqual(['ends before it starts', 'a block: start refers to an event without a date']);
     expect(attentionFields(index, highmoor.doc).exists).toBe('Dates: ends before it starts; a block: start refers to an event without a date');
+  });
+});
+
+describe('design decisions', () => {
+  it('compares dates by day only: precision and circa do not widen or narrow a range', () => {
+    const { index } = world();
+    const year = { day: 360, precision: 'year' as const, circa: true }; // "circa year 2" still means day 360
+    expect(inRange({ from: year }, 360, resolver(index))).toBe(true);
+    expect(inRange({ from: year }, 359, resolver(index))).toBe(false);
+  });
+
+  it('accepts any entity as an anchor, not only Events (the UI offers Events)', () => {
+    const { index, highmoor, varn } = world();
+    setExistence(index, highmoor.doc, { from: d(30) }); // a Location
+    const house = createEntity(index, getEntry(index, varn)!.typeId, 'House Orr');
+    setExistence(index, house.doc, { from: { event: highmoor.entry.id, edge: 'start' } });
+    expect(resolver(index)({ event: house.entry.id, edge: 'start' })).toBe(30);
+  });
+
+  it('lists anchors in GM-only fields too: the server must filter causedBy for players', () => {
+    const { index, siege } = world();
+    const t = addType(index, { name: 'Plot', icon: '', color: '', fields: [{ label: 'Secret', kind: 'text', gmOnly: true }] });
+    const plot = createEntity(index, t.id, 'The Betrayal');
+    setExistence(index, siege.doc, { from: d(412) });
+    recordChange(index, plot.doc, t.fields[0]!.id, 'Varn opens the gate', { event: siege.entry.id, edge: 'start' });
+    expect(extractAnchors(index, plot.doc)).toEqual([{ event: siege.entry.id, where: { field: t.fields[0]!.id } }]);
   });
 });

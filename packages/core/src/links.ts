@@ -37,7 +37,10 @@ export interface Anchor {
   where: 'exists' | 'block' | { field: string };
 }
 
-/** Every event this entity's facts are anchored to, so an Event page can list the changes it caused. */
+/**
+ * Every event this entity's facts are anchored to, so an Event page can list the changes it caused. GM-only fields
+ * are included: whoever shows these to players (the server's causedBy) must filter them out.
+ */
 export function extractAnchors(index: Y.Doc, doc: Y.Doc): Anchor[] {
   const { typeId, exists } = entityMeta(doc);
   const out: Anchor[] = anchorsOf(exists).map((event) => ({ event, where: 'exists' as const }));

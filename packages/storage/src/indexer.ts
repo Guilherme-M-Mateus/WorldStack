@@ -151,7 +151,10 @@ export class Indexer {
     });
   }
 
-  /** Facts anchored to `event`, for its "Changes caused" list. */
+  /**
+   * Facts anchored to `event`, for its "Changes caused" list. Includes facts in GM-only fields: callers serving
+   * players must filter them out.
+   */
   async causedBy(event: string): Promise<CausedChange[]> {
     await this.queue.idle();
     const rows = await this.db.all<{ src: string; place: string }>('SELECT src, place FROM anchors WHERE event = ? ORDER BY src, place', [event]);
