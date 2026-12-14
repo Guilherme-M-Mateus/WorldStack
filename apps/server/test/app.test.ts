@@ -264,6 +264,18 @@ describe('review fixes', () => {
     }
   }, 60_000);
 
+  it('keeps a removed member from rejoining through the same invite, but not through a new one', async () => {
+    const { req, register, invite, owner } = await owned();
+    const { token } = await invite({ role: 'player', uses: null });
+    const p = (await register('ppp', { invite: token })).json;
+    expect((await req('DELETE', `/api/worlds/${WORLD}/members/${p.user.id}`, undefined, owner)).status).toBe(204);
+    expect(await req('POST', '/api/invites/accept', { token }, p.accessToken)).toEqual({
+      status: 403, json: { error: 'You were removed from this world; ask the owner for a new invite' },
+    });
+    const fresh = await invite({ role: 'viewer' });
+    expect((await req('POST', '/api/invites/accept', { token: fresh.token }, p.accessToken)).json).toEqual({ worldId: WORLD, role: 'viewer' });
+  });
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

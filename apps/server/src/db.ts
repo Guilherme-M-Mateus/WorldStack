@@ -24,6 +24,7 @@ CREATE TABLE members (
   world_id TEXT NOT NULL REFERENCES worlds (id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('owner', 'gm', 'player', 'viewer')),
+  invite_id TEXT REFERENCES invites (id) ON DELETE SET NULL,
   PRIMARY KEY (world_id, user_id)
 );
 CREATE INDEX members_user ON members (user_id);
@@ -35,6 +36,12 @@ CREATE TABLE invites (
   expires INTEGER NOT NULL,
   uses_left INTEGER,
   created_by TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE
+);
+-- members the owner removed, by the invite they came in with: that invite can't admit them again
+CREATE TABLE removed (
+  invite_id TEXT NOT NULL REFERENCES invites (id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  PRIMARY KEY (invite_id, user_id)
 );
 `;
 

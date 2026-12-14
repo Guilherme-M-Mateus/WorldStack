@@ -94,7 +94,10 @@ export function createApp(opts: ServerOptions): Hono<Env> {
 
   /** Inside tx(): adds the user to the invite's world and uses up one of its uses. */
   async function join(inv: { id: string; world_id: string; role: Role; uses_left: number | null }, userId: string) {
-    await db.run('INSERT INTO members (world_id, user_id, role) VALUES (?, ?, ?)', [inv.world_id, userId, inv.role]);
+    if (await one('SELECT 1 FROM removed WHERE invite_id = ? AND user_id = ?', [inv.id, userId])) {
+      stop(403, 'You were removed from this world; ask the owner for a new invite');
+    }
+    await db.run('INSERT INTO members (world_id, user_id, role, invite_id) VALUES (?, ?, ?, ?)', [inv.world_id, userId, inv.role, inv.id]);
     if (inv.uses_left !== null) await db.run('UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?', [inv.id]);
     return { worldId: inv.world_id, role: inv.role };
   }
@@ -287,6 +290,9 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       const theirs = await roleIn(id, userId);
       if (!theirs) stop(404, 'Not a member of this world');
       if (theirs === 'owner') stop(409, 'The owner can\'t leave; delete the world instead');
+      if (userId !== me) {
+        await db.run('INSERT OR IGNORE INTO removed (invite_id, user_id) SELECT invite_id, user_id FROM members WHERE world_id = ? AND user_id = ? AND invite_id IS NOT NULL', [id, userId]);
+      }
       await db.run('DELETE FROM members WHERE world_id = ? AND user_id = ?', [id, userId]);
     });
     opts.onAccessChange?.(id, userId);
