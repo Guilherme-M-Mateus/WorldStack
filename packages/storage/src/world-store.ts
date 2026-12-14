@@ -305,6 +305,7 @@ export class WorldStore {
         await this.db.run('DELETE FROM search WHERE id = ?', [id]);
       });
       removeEntity(this.index, id);
+      this.#indexer.forget(id);
       this.releaseEntity(id);
     });
   }

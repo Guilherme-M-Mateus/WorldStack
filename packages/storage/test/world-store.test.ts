@@ -698,4 +698,17 @@ describe('failed reindexes', () => {
     expect((await world.search('lighthouse')).map((h) => h.name)).toEqual(['Brynn']);
     await world.close();
   });
+
+  it('clears a failed reindex when the entity is trashed', async () => {
+    const { world, failing, aria, id } = await indexedWorld();
+    failing.exec = ['BEGIN'];
+    renameEntity(world.index, aria, 'Brynn');
+    await expect(world.flush()).rejects.toThrow('injected');
+    expect(world.health.ok).toBe(false);
+    failing.exec = [];
+    await world.trashEntity(id);
+    await world.purgeEntity(id);
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+  });
 });

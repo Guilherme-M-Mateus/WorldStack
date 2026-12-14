@@ -37,6 +37,11 @@ export class Indexer {
     for (const id of this.#failed) this.schedule(id);
   }
 
+  /** Forgets a failed reindex of `id` (it left the index, so there is nothing to retry). */
+  forget(id: string): void {
+    this.#failed.delete(id);
+  }
+
   /** Queues one reindex of `id` (coalesced with any not yet started). It indexes the entity's doc as of when it runs. */
   schedule(id: string): void {
     if (this.#pending.has(id)) return;
