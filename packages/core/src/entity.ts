@@ -14,7 +14,7 @@ function readEntry(id: string, e: YMap): IndexEntry {
     typeId: e.get('typeId') as string,
     name: e.get('name') as string,
     updated: e.get('updated') as number,
-    owners: (e.get('owners') ?? []) as string[],
+    owners: [...((e.get('owners') ?? []) as string[])],
   };
 }
 
@@ -117,7 +117,7 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, value: unkno
   doc.transact(() => {
     const values = doc.getMap<unknown>('fields');
     if (value === null) values.delete(fieldId);
-    else values.set(fieldId, value);
+    else values.set(fieldId, Array.isArray(value) ? [...(value as unknown[])] : value);
     doc.getMap('attention').delete(fieldId);
   });
   touch(index, id);

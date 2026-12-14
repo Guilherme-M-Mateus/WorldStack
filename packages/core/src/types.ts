@@ -13,7 +13,7 @@ function readField(f: YMap): FieldDef {
     id: f.get('id') as string,
     label: f.get('label') as string,
     kind: f.get('kind') as FieldKind,
-    options: (f.get('options') ?? {}) as FieldOptions,
+    options: structuredClone((f.get('options') ?? {}) as FieldOptions),
     gmOnly: f.get('gmOnly') === true,
   };
 }
@@ -43,7 +43,7 @@ function makeField(def: NewFieldDef): YMap {
   f.set('id', newId());
   f.set('label', def.label.trim());
   f.set('kind', def.kind);
-  f.set('options', options);
+  f.set('options', structuredClone(options));
   f.set('gmOnly', def.gmOnly ?? false);
   return f;
 }
@@ -148,7 +148,7 @@ export function changeFieldKind(
   }
   index.transact(() => {
     f.set('kind', kind);
-    f.set('options', options);
+    f.set('options', structuredClone(options));
   });
   return { converted, flagged };
 }

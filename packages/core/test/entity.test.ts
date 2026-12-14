@@ -50,6 +50,17 @@ describe('entities', () => {
     expect(getFieldValues(doc)).toEqual({});
   });
 
+  it('stores copies of array values and owners', () => {
+    const corin = createEntity(index, person.id, 'Corin').entry;
+    const { entry, doc } = createEntity(index, person.id, 'Aria');
+    const allies = [corin.id];
+    setField(index, doc, fid('Allies'), allies);
+    allies.push(entry.id);
+    expect(getFieldValues(doc)[fid('Allies')]).toEqual([corin.id]);
+    getEntry(index, entry.id)!.owners.push('mallory');
+    expect(getEntry(index, entry.id)!.owners).toEqual([]);
+  });
+
   it('enforces allowed link target types', () => {
     const t = addType(index, { name: 'NPC', icon: '', color: '', fields: [{ label: 'Home', kind: 'link', options: { allowedTypes: [place.id] } }] });
     const portSel = createEntity(index, place.id, 'Port Sel').entry;

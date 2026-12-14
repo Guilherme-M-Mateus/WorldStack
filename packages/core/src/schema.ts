@@ -7,6 +7,9 @@ export type FieldKind = 'text' | 'number' | 'date' | 'boolean' | 'select' | 'lin
 
 export const FIELD_KINDS: readonly FieldKind[] = ['text', 'number', 'date', 'boolean', 'select', 'link', 'image', 'list'];
 
+// Field options, link/list values and entry owners are plain last-writer-wins values in v1, stored and read as
+// copies (Yjs keeps the given object). Concurrent additions to the same multi-valued field can lose one; switch to
+// Y.Array if that proves a problem.
 export interface FieldOptions {
   /** select: allowed values */
   choices?: string[];
