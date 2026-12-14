@@ -27,12 +27,17 @@ export class Queue {
    * Never await this inside a queued task: it waits for that task to finish, so it deadlocks.
    */
   async idle(): Promise<void> {
-    await this.#tail;
+    // a task may queue more tasks (e.g. reindex the entities anchored to a moved event): wait for those too
+    let tail: Promise<void>;
+    do {
+      tail = this.#tail;
+      await tail;
+    } while (tail !== this.#tail);
   }
 
   /** Resolves when every queued task has run; rejects with the first error since the last flush. */
   async flush(): Promise<void> {
-    await this.#tail;
+    await this.idle();
     const [first] = this.#errors.splice(0);
     if (first !== undefined) throw first;
   }

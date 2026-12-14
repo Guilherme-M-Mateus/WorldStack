@@ -1,5 +1,8 @@
 import * as Y from 'yjs';
-import { entityBody, entityMeta, getFieldValues, getType } from '@worldstack/core';
+import {
+  campaignDate, defaultCalendar, entityBody, entityMeta, formatDate, getFieldValues, getType, isTimeline, isWorldDate,
+  resolver, valueAt, visibleBlocks,
+} from '@worldstack/core';
 
 /** Plain text of an XML fragment, blocks separated by newlines (for full-text search). */
 export function plainText(node: Y.XmlFragment | Y.XmlElement): string {
@@ -15,17 +18,32 @@ export function plainText(node: Y.XmlFragment | Y.XmlElement): string {
   return parts.join('\n');
 }
 
-/** Everything searchable in an entity besides its name: text-like field values and the body. */
+/**
+ * Everything searchable in an entity besides its name: text-like field values, dates (in the default calendar)
+ * and the body — as they are at the campaign date. Without a campaign date, every dated value is included.
+ */
 export function searchableText(index: Y.Doc, doc: Y.Doc): string {
   const values = getFieldValues(doc);
   const fields = getType(index, entityMeta(doc).typeId)?.fields ?? [];
+  const day = campaignDate(index)?.day;
+  const resolve = resolver(index);
+  const cal = defaultCalendar(index);
   const parts: string[] = [];
+  const add = (kind: string, v: unknown) => {
+    if ((kind === 'text' || kind === 'select') && typeof v === 'string') parts.push(v);
+    if (kind === 'list' && Array.isArray(v)) parts.push(v.join(', '));
+    if (kind === 'date' && isWorldDate(v) && cal) parts.push(formatDate(cal, v));
+  };
   for (const f of fields) {
     const v = values[f.id];
-    if ((f.kind === 'text' || f.kind === 'date' || f.kind === 'select') && typeof v === 'string') parts.push(v);
-    if (f.kind === 'list' && Array.isArray(v)) parts.push(v.join(', '));
+    if (day !== undefined) add(f.kind, valueAt(v, day, resolve));
+    else if (isTimeline(v)) for (const e of v.timeline) add(f.kind, e.value);
+    else add(f.kind, v);
   }
-  parts.push(plainText(entityBody(doc)));
+  const from = entityMeta(doc).exists?.from;
+  if (cal && isWorldDate(from)) parts.push(formatDate(cal, from));
+  if (day === undefined) parts.push(plainText(entityBody(doc)));
+  else for (const b of visibleBlocks(doc, day, resolve)) parts.push(plainText(b));
   return parts.join('\n');
 }
 

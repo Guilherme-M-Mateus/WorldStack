@@ -6,14 +6,14 @@ import {
 import { Assets, copyAssets } from './assets.js';
 import { DocStore, FROM_STORAGE } from './docstore.js';
 import { Indexer } from './indexer.js';
-import type { SearchHit } from './indexer.js';
+import type { CausedChange, SearchHit } from './indexer.js';
 import { migrate } from './migrate.js';
 import { EntityLoadError, StorageError, join } from './ports.js';
 import type { Db, Platform } from './ports.js';
 import { Queue } from './queue.js';
 import { snapshotName, snapshotTime, snapshotsToKeep } from './snapshots.js';
 
-export type { SearchHit } from './indexer.js';
+export type { CausedChange, SearchHit } from './indexer.js';
 
 export interface TrashItem {
   id: string;
@@ -48,6 +48,8 @@ export class WorldStore {
   readonly #indexer: Indexer;
   readonly #assets: Assets;
   #closed = false;
+  /** Stops watching the index for changes that move facts in time. */
+  #unwatch: () => void = () => {};
 
   private constructor(
     readonly dir: string,
@@ -122,7 +124,7 @@ export class WorldStore {
     await platform.fs.mkdir(join(internal(dir), 'snapshots'));
     const db = await platform.openDb(join(internal(dir), 'world.sqlite'));
     try {
-      await migrate(db);
+      const previous = await migrate(db);
       let world: WorldStore | undefined;
       const queue = new Queue((e) => {
         if (world) world.#lastError = e;
@@ -141,6 +143,7 @@ export class WorldStore {
       const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
       const detach = readonly ? () => {} : store.attach(INDEX, index);
       world = new WorldStore(dir, index, platform, db, queue, store, detach);
+      if (!readonly) world.#watchTime(previous);
       return world;
     } catch (e) {
       await db.close().catch(() => {});
@@ -286,6 +289,41 @@ export class WorldStore {
     return this.#indexer.search(input, limit);
   }
 
+  /** Facts anchored to the event `id` ("Changes caused" on its page). */
+  async causedBy(id: string): Promise<CausedChange[]> {
+    this.#assertOpen();
+    return this.#indexer.causedBy(id);
+  }
+
+  /**
+   * Search shows the world at the campaign date, so moving that date, the calendar, or an event's dates changes
+   * what entities say there; keep the index in step. Worlds from before the anchors table get one full reindex.
+   */
+  #watchTime(previousDbVersion: number): void {
+    if (previousDbVersion > 0 && previousDbVersion < 2) this.#indexer.scheduleAll();
+    const meta = this.index.getMap('meta');
+    const onMeta = (e: Y.YMapEvent<unknown>) => {
+      if (e.keysChanged.has('campaignDate') || e.keysChanged.has('defaultCalendar')) this.#indexer.scheduleAll();
+    };
+    const calendars = this.index.getMap('calendars');
+    const onCalendars = () => this.#indexer.scheduleAll();
+    const entities = this.index.getMap('entities');
+    const onEntities = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+      for (const e of events) {
+        const id = e.path[0];
+        if (typeof id === 'string' && e instanceof Y.YMapEvent && e.keysChanged.has('exists')) this.#indexer.scheduleAnchoredTo(id);
+      }
+    };
+    meta.observe(onMeta);
+    calendars.observe(onCalendars);
+    entities.observeDeep(onEntities);
+    this.#unwatch = () => {
+      meta.unobserve(onMeta);
+      calendars.unobserve(onCalendars);
+      entities.unobserveDeep(onEntities);
+    };
+  }
+
   /** Ids of entities that link to or mention `id`. */
   async backlinks(id: string): Promise<string[]> {
     this.#assertOpen();
@@ -417,6 +455,7 @@ export class WorldStore {
     try {
       for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
       this.detachIndex();
+      this.#unwatch();
       this.#retry();
       await this.queue.flush();
     } finally {

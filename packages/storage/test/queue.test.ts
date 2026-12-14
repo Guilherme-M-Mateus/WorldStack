@@ -44,4 +44,18 @@ describe('Queue', () => {
     expect(done).toBe(true);
     await expect(q.flush()).rejects.toThrow('boom');
   });
+
+  it('idle and flush also wait for tasks queued by running tasks', async () => {
+    const q = new Queue();
+    const seen: string[] = [];
+    q.push(async () => {
+      seen.push('outer');
+      q.push(async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        seen.push('inner');
+      });
+    });
+    await q.idle();
+    expect(seen).toEqual(['outer', 'inner']);
+  });
 });

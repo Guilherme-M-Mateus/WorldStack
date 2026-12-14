@@ -1,8 +1,19 @@
 import type * as Y from 'yjs';
-import { entityMeta, extractLinks, getEntry } from '@worldstack/core';
+import { entityMeta, extractAnchors, extractLinks, getEntry, listEntries } from '@worldstack/core';
+import type { Anchor } from '@worldstack/core';
 import type { Db } from './ports.js';
 import type { Queue } from './queue.js';
 import { ftsQuery, searchableText } from './text.js';
+
+/** An entity fact anchored to an event. */
+export interface CausedChange {
+  id: string;
+  where: Anchor['where'];
+}
+
+const placeOf = (where: Anchor['where']) => (typeof where === 'string' ? where : `field:${where.field}`);
+const whereOf = (place: string): Anchor['where'] =>
+  place.startsWith('field:') ? { field: place.slice(6) } : (place as 'exists' | 'block');
 
 export interface SearchHit {
   id: string;
@@ -10,7 +21,7 @@ export interface SearchHit {
   snippet: string;
 }
 
-/** Keeps the search and links tables in step with entity docs, and queries them. */
+/** Keeps the search, links and anchors tables in step with entity docs, and queries them. */
 export class Indexer {
   readonly #pending = new Set<string>();
   /** Entities whose search/link rows failed to update; reindexed again on `retry()`. */
@@ -55,6 +66,10 @@ export class Indexer {
             await this.db.exec('BEGIN');
             await this.db.run('DELETE FROM links WHERE src = ?', [id]);
             for (const dst of extractLinks(this.index, doc)) await this.db.run('INSERT INTO links (src, dst) VALUES (?, ?)', [id, dst]);
+            await this.db.run('DELETE FROM anchors WHERE src = ?', [id]);
+            for (const a of extractAnchors(this.index, doc)) {
+              await this.db.run('INSERT INTO anchors (event, src, place) VALUES (?, ?, ?)', [a.event, id, placeOf(a.where)]);
+            }
             await this.db.run('DELETE FROM search WHERE id = ?', [id]);
             await this.db.run('INSERT INTO search (id, name, body) VALUES (?, ?, ?)', [id, name, searchableText(this.index, doc)]);
             await this.db.exec('COMMIT');
@@ -67,6 +82,26 @@ export class Indexer {
       } // else trashed meanwhile: nothing to index
       this.#failed.delete(id);
     });
+  }
+
+  /** Reindexes every entity in the index (the campaign date moved, or derived tables were added). */
+  scheduleAll(): void {
+    for (const e of listEntries(this.index)) this.schedule(e.id);
+  }
+
+  /** Reindexes every entity with facts anchored to `event` (its dates moved, so their values at a date did too). */
+  scheduleAnchoredTo(event: string): void {
+    this.queue.push(async () => {
+      const rows = await this.db.all<{ src: string }>('SELECT DISTINCT src FROM anchors WHERE event = ?', [event]);
+      for (const r of rows) this.schedule(r.src);
+    });
+  }
+
+  /** Facts anchored to `event`, for its "Changes caused" list. */
+  async causedBy(event: string): Promise<CausedChange[]> {
+    await this.queue.idle();
+    const rows = await this.db.all<{ src: string; place: string }>('SELECT src, place FROM anchors WHERE event = ? ORDER BY src, place', [event]);
+    return rows.map((r) => ({ id: r.src, where: whereOf(r.place) }));
   }
 
   /** Full-text search over names, text fields and bodies. Every word must match as a prefix. */

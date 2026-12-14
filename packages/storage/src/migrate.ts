@@ -2,7 +2,7 @@ import { StorageError } from './ports.js';
 import type { Db } from './ports.js';
 
 /** Bump with a new step below whenever the SQLite layout changes. */
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 const V1 = `
 CREATE TABLE updates (id INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL, data BLOB NOT NULL);
@@ -13,6 +13,15 @@ CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED, name, body, tokenize = 'uni
 CREATE TABLE trash (id TEXT PRIMARY KEY, type_id TEXT NOT NULL, name TEXT NOT NULL, deleted_at INTEGER NOT NULL);
 CREATE TABLE assets (hash TEXT PRIMARY KEY, ext TEXT NOT NULL, size INTEGER NOT NULL);
 `;
+
+/** Which entity facts are anchored to which event (features spec §T: an Event lists the changes it caused). */
+const V2 = `
+CREATE TABLE anchors (event TEXT NOT NULL, src TEXT NOT NULL, place TEXT NOT NULL, PRIMARY KEY (event, src, place));
+CREATE INDEX anchors_src ON anchors (src);
+`;
+
+/** STEPS[v] upgrades layout v to v + 1. */
+const STEPS = [V1, V2];
 
 /** Holding the file lock is what makes the second open fail; engines report it as "database is locked" (SQLITE_BUSY). */
 const isLocked = (e: unknown) => /database is locked|SQLITE_BUSY/i.test(e instanceof Error ? e.message : String(e));
@@ -31,8 +40,9 @@ async function unlessLocked<T>(step: () => Promise<T>): Promise<T> {
  * Prepares a freshly opened connection and brings the layout up to DB_VERSION.
  * A layout from a newer DB_VERSION refuses to open at all; the read-only rule for newer worlds
  * applies to the Yjs schemaVersion (core's worldAccess), not to this SQLite layout.
+ * Returns the version the file had before (0 for a new file), so callers can rebuild derived tables.
  */
-export async function migrate(db: Db): Promise<void> {
+export async function migrate(db: Db): Promise<number> {
   const version = await unlessLocked(async () => {
     // One writer per world: the first read takes the file lock and keeps it until close, so another
     // app instance can't open the same world and diverge.
@@ -44,15 +54,16 @@ export async function migrate(db: Db): Promise<void> {
   // Switching to WAL needs the write lock, which another connection that read the file first may hold.
   await unlessLocked(() => db.exec('PRAGMA journal_mode = WAL'));
   await db.exec('PRAGMA synchronous = FULL'); // per connection: a commit is on disk before it returns
-  if (version < 1) {
+  for (let v = version; v < DB_VERSION; v++) {
     await db.exec('BEGIN');
     try {
-      await db.exec(V1);
-      await db.exec('PRAGMA user_version = 1');
+      await db.exec(STEPS[v]!);
+      await db.exec(`PRAGMA user_version = ${v + 1}`);
       await db.exec('COMMIT');
     } catch (e) {
-      await db.exec('ROLLBACK');
+      await db.exec('ROLLBACK').catch(() => {});
       throw e;
     }
   }
+  return version;
 }

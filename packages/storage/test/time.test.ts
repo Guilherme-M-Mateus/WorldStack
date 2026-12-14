@@ -1,0 +1,110 @@
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import {
+  CALENDAR_TEMPLATES, addCalendar, addType, entityBody, entityMeta, recordChange, setBlockRange, setCampaignDate,
+  setExistence, setField,
+} from '@worldstack/core';
+import type { WorldDate } from '@worldstack/core';
+import { WorldStore } from '../src/index.js';
+import { nodePlatform } from '../src/node.js';
+import { tempDir } from './helpers.js';
+
+const d = (day: number): WorldDate => ({ day, precision: 'day', circa: false });
+
+async function warWorld(dir?: string) {
+  const world = await WorldStore.create(dir ?? (await tempDir()), { name: 'Ashfall' }, nodePlatform);
+  const event = addType(world.index, { name: 'Event', icon: '', color: '', fields: [] });
+  const place = addType(world.index, { name: 'Location', icon: '', color: '', fields: [{ label: 'Status', kind: 'text' }] });
+  const status = place.fields[0]!.id;
+  const siege = await world.createEntity(event.id, 'Siege of Highmoor');
+  const siegeId = entityMeta(siege).id;
+  setExistence(world.index, siege, { from: d(412) });
+  const highmoor = await world.createEntity(place.id, 'Highmoor');
+  setField(world.index, highmoor, status, 'Peaceful market town');
+  recordChange(world.index, highmoor, status, 'Besieged fortress', { event: siegeId, edge: 'start' });
+  return { world, siege, siegeId, highmoor, highmoorId: entityMeta(highmoor).id, status };
+}
+
+const names = async (world: WorldStore, q: string) => (await world.search(q)).map((h) => h.name);
+
+describe('search as of the campaign date', () => {
+  it('without a campaign date finds every dated value', async () => {
+    const { world } = await warWorld();
+    expect(await names(world, 'peaceful')).toEqual(['Highmoor']);
+    expect(await names(world, 'besieged')).toEqual(['Highmoor']);
+    await world.close();
+  });
+
+  it('finds only what is true at the campaign date, and follows it when it moves', async () => {
+    const { world } = await warWorld();
+    setCampaignDate(world.index, d(400));
+    expect(await names(world, 'peaceful')).toEqual(['Highmoor']);
+    expect(await names(world, 'besieged')).toEqual([]);
+    setCampaignDate(world.index, d(413));
+    expect(await names(world, 'peaceful')).toEqual([]);
+    expect(await names(world, 'besieged')).toEqual(['Highmoor']);
+    await world.close();
+  });
+
+  it('follows an event when the GM moves it', async () => {
+    const { world, siege } = await warWorld();
+    setCampaignDate(world.index, d(413));
+    expect(await names(world, 'besieged')).toEqual(['Highmoor']);
+    setExistence(world.index, siege, { from: d(420) });
+    expect(await names(world, 'besieged')).toEqual([]);
+    expect(await names(world, 'peaceful')).toEqual(['Highmoor']);
+    await world.close();
+  });
+
+  it('indexes only body blocks visible at the campaign date', async () => {
+    const { world, highmoor, siegeId } = await warWorld();
+    const before = new Y.XmlElement('paragraph');
+    before.insert(0, [new Y.XmlText('Orchards line the river')]);
+    const after = new Y.XmlElement('paragraph');
+    after.insert(0, [new Y.XmlText('Smoke rises over the walls')]);
+    entityBody(highmoor).insert(0, [before, after]);
+    setBlockRange(before, { to: { event: siegeId, edge: 'start' } });
+    setBlockRange(after, { from: { event: siegeId, edge: 'start' } });
+    setCampaignDate(world.index, d(413));
+    expect(await names(world, 'orchards')).toEqual([]);
+    expect(await names(world, 'smoke')).toEqual(['Highmoor']);
+    await world.close();
+  });
+
+  it('finds dates written in the default calendar', async () => {
+    const { world } = await warWorld();
+    addCalendar(world.index, CALENDAR_TEMPLATES[2]!); // 360-day years, epoch 0: day 412 is in year 2
+    const t = addType(world.index, { name: 'Ruin', icon: '', color: '', fields: [{ label: 'Fell', kind: 'date' }] });
+    const ruin = await world.createEntity(t.id, 'Old Keep');
+    setField(world.index, ruin, t.fields[0]!.id, { day: 360 * 99, precision: 'year', circa: false });
+    expect(await names(world, '100')).toEqual(['Old Keep']);
+    expect(await names(world, '23rd month 2')).toEqual(['Siege of Highmoor']); // its start: day 412 = 23rd of Month 2, year 2
+    await world.close();
+  });
+});
+
+describe('changes caused by an event', () => {
+  it('lists anchored facts, and forgets them when they are no longer anchored', async () => {
+    const { world, siegeId, highmoor, highmoorId, status } = await warWorld();
+    expect(await world.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    setField(world.index, highmoor, status, 'Rebuilt');
+    expect(await world.causedBy(siegeId)).toEqual([]);
+    setExistence(world.index, highmoor, { from: { event: siegeId, edge: 'end' } });
+    expect(await world.causedBy(siegeId)).toEqual([{ id: highmoorId, where: 'exists' }]);
+    await world.close();
+  });
+
+  it('is rebuilt for worlds saved before the anchors table existed', async () => {
+    const dir = await tempDir();
+    const { world, siegeId, highmoorId, status } = await warWorld(dir);
+    await world.close();
+    const db = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
+    await db.exec('DROP TABLE anchors');
+    await db.exec('PRAGMA user_version = 1');
+    await db.close();
+    const again = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    expect(await again.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    await again.close();
+  });
+});
