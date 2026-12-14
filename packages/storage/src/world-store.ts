@@ -369,6 +369,7 @@ export class WorldStore {
       }
     });
     this.#indexer.schedule(id);
+    this.#indexer.scheduleAnchoredTo(id); // anchors to it resolve again
     return doc;
   }
 

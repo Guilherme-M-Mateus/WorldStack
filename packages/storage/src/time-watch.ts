@@ -27,8 +27,9 @@ export function watchTime(index: Y.Doc, indexer: Indexer, scheduleAll: () => voi
   const onEntities = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
     for (const e of events) {
       if (!(e instanceof Y.YMapEvent)) continue;
-      // an entity added or removed (created, trashed, restored): anchors to it start or stop resolving
-      if (e.target === entities) for (const id of e.keysChanged) indexer.scheduleAnchoredTo(id);
+      // an entity removed (trashed): anchors to it stop resolving. A new id has nothing anchored to it yet, and
+      // WorldStore.restoreEntity reindexes what is anchored to a restored one.
+      if (e.target === entities) for (const [id, c] of e.changes.keys) if (c.action !== 'add') indexer.scheduleAnchoredTo(id);
       const id = e.path[0];
       if (typeof id === 'string' && e.keysChanged.has('exists')) indexer.scheduleAnchoredTo(id);
     }

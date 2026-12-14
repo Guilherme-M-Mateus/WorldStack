@@ -129,6 +129,32 @@ describe('search as of the campaign date', () => {
     await world.close();
   });
 
+  it('does not look up anchors to newly created entities, which nothing can be anchored to yet', async () => {
+    let queries = 0;
+    const platform: Platform = {
+      fs: nodePlatform.fs,
+      async openDb(path) {
+        const db = await nodePlatform.openDb(path);
+        return {
+          ...db,
+          exec: (sql) => db.exec(sql),
+          run: (sql, params) => db.run(sql, params),
+          close: () => db.close(),
+          all: (sql, params) => {
+            if (sql.includes('FROM anchors')) queries++;
+            return db.all(sql, params);
+          },
+        };
+      },
+    };
+    const world = await WorldStore.create(await tempDir(), { name: 'Ashfall' }, platform);
+    const person = addType(world.index, { name: 'Character', icon: '', color: '', fields: [] });
+    for (let i = 0; i < 10; i++) await world.createEntity(person.id, `Person ${i}`);
+    await world.flush();
+    expect(queries).toBe(0);
+    await world.close();
+  });
+
   it('indexes only body blocks visible at the campaign date', async () => {
     const { world, highmoor, siegeId } = await warWorld();
     const before = new Y.XmlElement('paragraph');
