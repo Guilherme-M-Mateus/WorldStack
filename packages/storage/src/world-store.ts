@@ -99,6 +99,7 @@ export class WorldStore {
     const { fs } = platform;
     if (snapshotTime(snapshot) === undefined) throw new StorageError(`Not a snapshot: ${snapshot}`);
     if (await fs.exists(join(internal(newDir), 'world.sqlite'))) throw new StorageError(`A world already exists in ${newDir}`);
+    const created = !(await fs.exists(internal(newDir)));
     try {
       await fs.mkdir(join(internal(newDir), 'assets'));
       await fs.copyFile(join(internal(sourceDir), 'snapshots', snapshot), join(internal(newDir), 'world.sqlite'));
@@ -116,7 +117,7 @@ export class WorldStore {
       }
       return world;
     } catch (e) {
-      await fs.remove(internal(newDir)).catch(() => {}); // so a retry starts clean
+      if (created) await fs.remove(internal(newDir)).catch(() => {}); // so a retry starts clean
       throw e;
     }
   }
@@ -142,7 +143,8 @@ export class WorldStore {
         index.destroy();
         throw new StorageError('World index could not be loaded', { cause: e });
       }
-      // A world from a newer schema is read-only: its docs are never written back.
+      // A world from a newer schema is read-only: its docs are never written back. (Compaction on load and
+      // snapshot-on-open still write in read-only worlds; they don't change the world's content.)
       const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
       const detach = readonly ? () => {} : store.attach(INDEX, index);
       world = new WorldStore(dir, index, platform, db, queue, store, detach);

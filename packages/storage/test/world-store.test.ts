@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
@@ -126,6 +126,18 @@ describe('read-only worlds', () => {
     expect(getEntry(again.index, id)?.name).toBe('Aria');
     expect(getWorldMeta(again.index).description).toBe('');
     await again.close();
+  });
+
+  it('leaves a .worldstack folder it did not create when a restore fails', async () => {
+    const { dir } = await readOnlyWorld();
+    const ro = await WorldStore.open(dir, nodePlatform);
+    const [snap] = await ro.listSnapshots();
+    await ro.close();
+    const target = await tempDir();
+    await mkdir(join(target, '.worldstack'));
+    await writeFile(join(target, '.worldstack', 'keep.txt'), 'mine');
+    await expect(WorldStore.restoreSnapshot(dir, snap!, target, nodePlatform)).rejects.toThrow(StorageError);
+    expect(await readFile(join(target, '.worldstack', 'keep.txt'), 'utf8')).toBe('mine');
   });
 
   it('cannot be restored from a snapshot', async () => {
