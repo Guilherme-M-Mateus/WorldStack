@@ -132,8 +132,7 @@ describe('worlds, members and invites', () => {
     const join = async (username: string, token: string) => {
       const reg = await s.register(username, { invite: token });
       expect(reg.status).toBe(201);
-      const access = reg.json.accessToken as string;
-      return { access, accept: await s.req('POST', '/api/invites/accept', { token }, access), id: reg.json.user.id as string };
+      return { access: reg.json.accessToken as string, joined: reg.json.joined, id: reg.json.user.id as string };
     };
     return { ...s, gm, invite, join };
   }
@@ -151,7 +150,7 @@ describe('worlds, members and invites', () => {
     const inv = await invite({ role: 'player' });
     expect(inv.url).toBe(`https://ws.example/invite/${inv.token}`);
     const mara = await join('mara', inv.token);
-    expect(mara.accept.json).toEqual({ worldId: WORLD, role: 'player' });
+    expect(mara.joined).toEqual({ worldId: WORLD, role: 'player' });
     expect((await req('GET', '/api/worlds', undefined, mara.access)).json).toEqual([{ id: WORLD, name: 'Ashfall', role: 'player' }]);
     // single use by default
     expect((await req('POST', '/api/auth/register', { username: 'third', password: PASSWORD, invite: inv.token })).status).toBe(403);
@@ -162,7 +161,7 @@ describe('worlds, members and invites', () => {
     const unlimited = await invite({ role: 'viewer', uses: null, expiresInHours: 1 });
     await join('ana1', unlimited.token);
     const b = await join('ben1', unlimited.token);
-    expect(b.accept.status).toBe(200);
+    expect(b.joined).toEqual({ worldId: WORLD, role: 'viewer' });
     expect((await req('POST', '/api/invites/accept', { token: unlimited.token }, b.access)).status).toBe(409);
     const listed = (await req('GET', `/api/worlds/${WORLD}/invites`, undefined, gm)).json;
     expect(JSON.stringify(listed)).not.toContain(unlimited.token);
@@ -248,6 +247,24 @@ describe('review fixes', () => {
     ]);
     expect(del.status).toBe(204);
     expect([201, 404]).toContain(inv.status);
+  });
+
+  it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
+    const { req, register, invite } = await owned();
+    const { token } = await invite({ role: 'viewer', uses: 1 });
+    const first = await register('first', { invite: token });
+    expect(first.status).toBe(201);
+    expect(first.json.joined).toEqual({ worldId: WORLD, role: 'viewer' });
+    expect((await req('GET', '/api/worlds', undefined, first.json.accessToken)).json).toEqual([{ id: WORLD, name: 'W', role: 'viewer' }]);
+    expect((await register('second', { invite: token })).status).toBe(403);
+  });
+
+  it('joins via the invite even when sign-up is open', async () => {
+    const { req, register, invite, owner } = await owned();
+    await req('PUT', '/api/admin/settings', { openSignup: true }, owner);
+    const { token } = await invite({ role: 'gm' });
+    expect((await register('newbie', { invite: token })).json.joined).toEqual({ worldId: WORLD, role: 'gm' });
+    expect((await register('plain')).json.joined).toBeUndefined();
   });
 
   it('hides worlds from non-members with 404 everywhere', async () => {

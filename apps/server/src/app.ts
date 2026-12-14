@@ -92,6 +92,13 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     );
   }
 
+  /** Inside tx(): adds the user to the invite's world and uses up one of its uses. */
+  async function join(inv: { id: string; world_id: string; role: Role; uses_left: number | null }, userId: string) {
+    await db.run('INSERT INTO members (world_id, user_id, role) VALUES (?, ?, ?)', [inv.world_id, userId, inv.role]);
+    if (inv.uses_left !== null) await db.run('UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?', [inv.id]);
+    return { worldId: inv.world_id, role: inv.role };
+  }
+
   const roleIn = async (worldId: string, userId: string) =>
     (await one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [worldId, userId]))?.role;
 
@@ -118,7 +125,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
 
   app.get('/api/server', async (c) => c.json({ openSignup: await run(openSignup) }));
 
-  /** First account becomes admin; later ones need open sign-up or a valid invite (consumed on accept). */
+  /** First account becomes admin; later ones need open sign-up or a valid invite. A valid invite is used up here and joins its world. */
   app.post('/api/auth/register', async (c) => {
     const b = await body(c);
     const username = b?.username;
@@ -131,12 +138,13 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     const passwordHash = await hashPassword(password); // outside the queue: hashing is slow on purpose
     const result = await tx(async () => {
       const count = (await one<{ n: number }>('SELECT count(*) AS n FROM users'))!.n;
-      const allowed = count === 0 || (await openSignup()) || (invite !== undefined && (await validInvite(invite)) !== undefined);
+      const inv = invite === undefined ? undefined : await validInvite(invite);
+      const allowed = count === 0 || (await openSignup()) || inv !== undefined;
       if (!allowed) return 'closed' as const;
       if (await one('SELECT id FROM users WHERE username = ?', [username])) return 'taken' as const;
       const user: User = { id: randomUUID(), username, isAdmin: count === 0 };
       await db.run('INSERT INTO users (id, username, password_hash, is_admin, created) VALUES (?, ?, ?, ?, ?)', [user.id, username, passwordHash, user.isAdmin ? 1 : 0, now()]);
-      return { user, ...(await issue(user.id)) };
+      return { user, ...(await issue(user.id)), ...(inv && { joined: await join(inv, user.id) }) };
     });
     if (result === 'closed') return fail(c, 403, 'Sign-up is closed on this server; ask for an invite link');
     if (result === 'taken') return fail(c, 409, 'That username is taken');
@@ -330,9 +338,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       const inv = await validInvite(token);
       if (!inv) return 'gone' as const;
       if (await one('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [inv.world_id, me])) return 'member' as const;
-      await db.run('INSERT INTO members (world_id, user_id, role) VALUES (?, ?, ?)', [inv.world_id, me, inv.role]);
-      if (inv.uses_left !== null) await db.run('UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?', [inv.id]);
-      return { worldId: inv.world_id, role: inv.role };
+      return join(inv, me);
     });
     if (result === 'gone') return fail(c, 410, 'This invite has expired or been used up');
     if (result === 'member') return fail(c, 409, 'You are already in this world');
