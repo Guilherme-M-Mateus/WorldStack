@@ -10,7 +10,10 @@ async function server() {
   await migrateServer(db);
   let clock = 1_800_000_000_000;
   const changes: [string, string | null][] = [];
-  const app = createApp({ db, publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => changes.push([w, u]) });
+  const revoked: string[] = [];
+  const app = createApp({
+    db, publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => changes.push([w, u]), onSessionsRevoked: (u) => revoked.push(u),
+  });
   const req = async (method: string, path: string, body?: unknown, token?: string) => {
     const res = await app.request(path, {
       method,
@@ -25,7 +28,7 @@ async function server() {
   const tick = (ms: number) => {
     clock += ms;
   };
-  return { db, req, register, tick, changes };
+  return { db, req, register, tick, changes, revoked };
 }
 
 describe('accounts', () => {
@@ -347,6 +350,33 @@ describe('review fixes', () => {
     tick(4 * 86_400_000); // 91 days in
     expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401);
     expect((await req('POST', '/api/auth/login', { username: 'longlived', password: PASSWORD })).status).toBe(200);
+  });
+
+  it('reports revoked sessions (reuse after the grace window, and logout) through onSessionsRevoked', async () => {
+    const { register, req, tick, revoked } = await server();
+    const { user, refreshToken } = (await register('watched')).json;
+    const rotated = (await req('POST', '/api/auth/refresh', { refreshToken })).json;
+    await req('POST', '/api/auth/refresh', { refreshToken }); // within the grace window: no revocation
+    expect(revoked).toEqual([]);
+    tick(31_000);
+    await req('POST', '/api/auth/refresh', { refreshToken });
+    expect(revoked).toEqual([user.id]);
+    const again = (await req('POST', '/api/auth/login', { username: 'watched', password: PASSWORD })).json;
+    expect((await req('POST', '/api/auth/logout', undefined, again.accessToken)).status).toBe(204);
+    expect(revoked).toEqual([user.id, user.id]);
+    expect(rotated.user.id).toBe(user.id);
+  });
+
+  it('keeps the response when onSessionsRevoked throws', async () => {
+    const db = await nodePlatform.openDb(':memory:');
+    await migrateServer(db);
+    const app = createApp({ db, publicUrl: 'https://ws.example', onSessionsRevoked: () => { throw new Error('hook broke'); } });
+    const reg = await app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '1' }, body: JSON.stringify({ username: 'abcd', password: PASSWORD }) });
+    const { accessToken } = await reg.json();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await app.request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessToken}` } })).status).toBe(204);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
   });
 
   it('keeps at most 20 refresh tokens per user, dropping the oldest', async () => {

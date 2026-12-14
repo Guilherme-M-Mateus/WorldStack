@@ -26,6 +26,8 @@ export interface ServerOptions {
   now?: () => number;
   /** Called after a member's role changes or they lose access, so live connections can be closed (plan 5b). */
   onAccessChange?: (worldId: string, userId: string | null) => void;
+  /** Called after every session of a user ends (logout, or a stolen refresh token), so live connections can be closed (plan 5b). */
+  onSessionsRevoked?: (userId: string) => void;
   /** Defaults to argon2id (auth.ts); tests can count calls. */
   hashPassword?: (password: string) => Promise<string>;
 }
@@ -79,14 +81,16 @@ export function createApp(opts: ServerOptions): Hono<Env> {
 
   const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
   const hash = opts.hashPassword ?? hashPassword;
-  /** The change is already committed: a failing hook is logged, never turned into a 500. */
-  const accessChanged = (worldId: string, userId: string | null) => {
+  /** Hooks run after the change is committed: a failing hook is logged, never turned into a 500. */
+  const safely = (hook: () => void) => {
     try {
-      opts.onAccessChange?.(worldId, userId);
+      hook();
     } catch (e) {
       console.error(e);
     }
   };
+  const accessChanged = (worldId: string, userId: string | null) => safely(() => opts.onAccessChange?.(worldId, userId));
+  const sessionsRevoked = (userId: string) => safely(() => opts.onSessionsRevoked?.(userId));
 
   /** `started`: when the sign-in this session continues happened (a refresh carries it forward). */
   async function issue(userId: string, started = now()) {
@@ -221,15 +225,17 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       if (!s) return undefined;
       if (s.kind === 'used') {
         // within the grace window it's most likely a second window of the same user refreshing at once
-        if (now() - s.rotated! >= REUSE_GRACE_MS) await db.run('DELETE FROM sessions WHERE user_id = ?', [s.user_id]);
-        return undefined;
+        if (now() - s.rotated! < REUSE_GRACE_MS) return undefined;
+        await db.run('DELETE FROM sessions WHERE user_id = ?', [s.user_id]);
+        return { revoked: s.user_id };
       }
       if (now() - s.started >= SESSION_MAX_MS) return undefined; // sign in again at least every 90 days
       await db.run("UPDATE sessions SET kind = 'used', rotated = ? WHERE token_hash = ?", [now(), h]);
       const u = await one<{ id: string; username: string; is_admin: number }>('SELECT id, username, is_admin FROM users WHERE id = ?', [s.user_id]);
       return u && { user: userOf(u), ...(await issue(u.id, s.started)) };
     });
-    return result ? c.json(result) : fail(c, 401, 'Session expired; sign in again');
+    if (result && 'revoked' in result) sessionsRevoked(result.revoked);
+    return result && 'user' in result ? c.json(result) : fail(c, 401, 'Session expired; sign in again');
   });
 
   // Everything below needs a valid access token.
@@ -251,6 +257,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
 
   authed.post('/auth/logout', async (c) => {
     await run(() => db.run('DELETE FROM sessions WHERE user_id = ?', [c.get('user').id]));
+    sessionsRevoked(c.get('user').id);
     return c.body(null, 204);
   });
 
