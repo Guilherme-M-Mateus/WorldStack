@@ -82,6 +82,7 @@ function fieldMap(index: Y.Doc, typeId: string, fieldId: string): YMap {
 export function addType(index: Y.Doc, def: NewTypeDef): TypeDef {
   if (typeof def.name !== 'string' || !def.name.trim()) throw new ValidationError('Type name is required');
   if (typeof def.icon !== 'string' || typeof def.color !== 'string') throw new ValidationError('Type icon and color must be text');
+  if (!Array.isArray(def.fields)) throw new ValidationError('Type fields must be a list');
   const fields = def.fields.map((f) => makeField(index, f)); // validate before touching the doc
   const t = new Y.Map<unknown>();
   const id = newId();
@@ -116,7 +117,7 @@ export function addField(index: Y.Doc, typeId: string, def: NewFieldDef): FieldD
 
 /** Rename only changes the label; values are keyed by field id. */
 export function renameField(index: Y.Doc, typeId: string, fieldId: string, label: string): void {
-  if (!label.trim()) throw new ValidationError('Field label is required');
+  if (typeof label !== 'string' || !label.trim()) throw new ValidationError('Field label is required');
   fieldMap(index, typeId, fieldId).set('label', label.trim());
 }
 

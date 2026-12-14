@@ -33,7 +33,7 @@ export function entityMeta(doc: Y.Doc): EntityMeta {
 /** Creates the index entry and a fresh entity doc. The caller persists the doc (storage package). */
 export function createEntity(index: Y.Doc, typeId: string, name: string): { entry: IndexEntry; doc: Y.Doc } {
   if (!getType(index, typeId)) throw new ValidationError(`Unknown type: ${typeId}`);
-  if (!name.trim()) throw new ValidationError('Entity name is required');
+  if (typeof name !== 'string' || !name.trim()) throw new ValidationError('Entity name is required');
   const id = newId();
   const doc = new Y.Doc();
   doc.transact(() => {
@@ -80,7 +80,7 @@ function touch(index: Y.Doc, id: string): void {
 
 /** Name lives in both the index entry and the entity doc; always change it here. */
 export function renameEntity(index: Y.Doc, doc: Y.Doc, name: string): void {
-  if (!name.trim()) throw new ValidationError('Entity name is required');
+  if (typeof name !== 'string' || !name.trim()) throw new ValidationError('Entity name is required');
   const { id } = entityMeta(doc);
   const e = entriesOf(index).get(id);
   if (!e) throw new ValidationError(`Entity not in index: ${id}`);

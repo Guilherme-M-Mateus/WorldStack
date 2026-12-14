@@ -37,6 +37,12 @@ describe('entities', () => {
     expect(listEntries(index, place.id)).toHaveLength(0);
   });
 
+  it('createEntity and renameEntity reject non-string names with ValidationError', () => {
+    expect(() => createEntity(index, person.id, 42 as never)).toThrow(ValidationError);
+    const { doc } = createEntity(index, person.id, 'Aria');
+    expect(() => renameEntity(index, doc, null as never)).toThrow(ValidationError);
+  });
+
   it('entityMeta rejects a doc that is not an entity', () => {
     expect(() => entityMeta(new Y.Doc())).toThrow(ValidationError);
   });

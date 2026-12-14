@@ -134,6 +134,15 @@ describe('types', () => {
     expect(getType(index, t.id)).toBeUndefined();
   });
 
+  it('renameField rejects a non-string label with ValidationError', () => {
+    const t = addType(index, { name: 'Spell', icon: '', color: '', fields: [{ label: 'Level', kind: 'number' }] });
+    expect(() => renameField(index, t.id, t.fields[0]!.id, 42 as never)).toThrow(ValidationError);
+  });
+
+  it('addType rejects non-array fields with ValidationError', () => {
+    expect(() => addType(index, { name: 'X', icon: '', color: '', fields: {} as never })).toThrow(ValidationError);
+  });
+
   it('removeType rejects an unknown id', () => {
     expect(() => removeType(index, 'nope')).toThrow(ValidationError);
   });
