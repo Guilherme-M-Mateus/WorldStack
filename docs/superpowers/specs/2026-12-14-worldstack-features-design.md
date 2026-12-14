@@ -69,12 +69,13 @@ A **bound** is either a date or an event anchor `{ event: entityId, edge: 'start
 
 Dates come from context; the GM never fills in a start/end form to create or change something.
 
-- **Creating never asks for dates.** New entities of the built-in **Event** type start at the campaign date with an open end ("Ongoing since …"). All other entities start timeless (no `exists` range) until a birth/founding date is added.
-- **Quick capture (run mode):** Quick Event, Quick NPC and Quick Note are one line and one keystroke each (Quick Event `Ctrl+E`). They are stamped with the campaign date where dated (events) and linked to the current session. Quick NPCs are timeless and secret by default (§B).
-- **Ending is one action:** anything ongoing (an event, an existence range, a dated value) has **End**, which closes it at the campaign date (editable) and optionally links the event that ended it ("ended by …"). Open-ended stays open until the story decides.
+- **The selected date is "now".** Every default below uses the **viewing date** (the date selected on the slider), which itself defaults to the campaign date. Prepping history at Year 300 creates things in Year 300; during play the viewing date follows the campaign date, so things land on the current day. Advancing time moves the viewing date with the campaign date unless the GM has pinned it elsewhere. Every creation shows the date it used ("Created at 3 Ashmonth 412 · change") so an unexpected date is caught at once.
+- **Creating never asks for dates.** New entities of the built-in **Event** type start at the viewing date with an open end ("Ongoing since …"). All other entities start timeless (no `exists` range) until a birth/founding date is added.
+- **Quick capture (run mode):** Quick Event, Quick NPC and Quick Note are one line and one keystroke each (Quick Event `Ctrl+E`). They are stamped with the viewing date where dated (events) and linked to the current session. Quick NPCs are timeless and secret by default (§B).
+- **Ending is one action:** anything ongoing (an event, an existence range, a dated value) has **End**, which closes it at the viewing date (editable) and optionally links the event that ended it ("ended by …"). Open-ended stays open until the story decides.
 - **Typing in a field is a correction:** it edits the value in the range containing the viewing date and creates no history.
 - **Record a change** (clock icon on a field, or `Alt+click`) closes the current value at the viewing date and starts the new value there. This is the only way a new dated value is created from the editor.
-- **Quick Event is a moment:** a Quick Event (a tavern brawl) is a single moment at the campaign date, not an ongoing range; a regular Event (a war) is ongoing until ended.
+- **Quick Event is a moment:** a Quick Event (a tavern brawl) is a single moment at the viewing date, not an ongoing range; a regular Event (a war) is ongoing until ended.
 - **Run mode suggests, never forces:** editing a field during a session offers "Record as an in-world change?" — one key accepts, Esc keeps it a correction.
 - **Caused by:** when recording a change, events open at that date are suggested as its cause ("Caused by: Siege of Highmoor"), which anchors the change to that event.
 - **Fuzzy dates:** precision year/month/day plus "circa"; either side of a range may stay open; any bound can be an event anchor picked from a list. The Timeline view (§E) supports dragging facts to new dates.
