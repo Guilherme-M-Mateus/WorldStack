@@ -349,6 +349,31 @@ describe('unwritten updates', () => {
     await world.close();
   });
 
+  it('leaves the entity where it was when trashing or restoring fails (I2)', async () => {
+    const { dir, world, failing, person } = await failingWorld();
+    const id = entityMeta(await world.createEntity(person.id, 'Aria')).id;
+    await world.flush();
+    failing.on = true;
+    await expect(world.trashEntity(id)).rejects.toThrow('injected');
+    expect(getEntry(world.index, id)?.name).toBe('Aria');
+    failing.on = false;
+    expect(await world.listTrash()).toEqual([]);
+    expect(entityMeta(await world.entity(id)).name).toBe('Aria');
+
+    await world.trashEntity(id);
+    failing.on = true;
+    await expect(world.restoreEntity(id)).rejects.toThrow('injected');
+    expect(getEntry(world.index, id)).toBeUndefined();
+    failing.on = false;
+    expect((await world.listTrash()).map((t) => t.id)).toEqual([id]);
+    await world.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect(getEntry(again.index, id)).toBeUndefined();
+    expect((await again.listTrash()).map((t) => t.id)).toEqual([id]);
+    await again.close();
+  });
+
   it('keeps a failed edit when the doc is released and reloaded (C2)', async () => {
     const { dir, world, failing, person } = await failingWorld();
     const doc = await world.createEntity(person.id, 'Aria');

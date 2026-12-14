@@ -319,13 +319,28 @@ export class WorldStore {
     this.#assertWritable();
     const entry = getEntry(this.index, id);
     if (!entry) throw new StorageError(`No entity ${id}`);
-    removeEntity(this.index, id);
-    this.releaseEntity(id);
+    // The entity leaves the index only once its trash row is committed, so a failure leaves it where it was.
     await this.queue.run(async () => {
-      await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
-      await this.db.run('DELETE FROM links WHERE src = ?', [id]);
-      await this.db.run('DELETE FROM search WHERE id = ?', [id]);
+      await this.#transaction(async () => {
+        await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
+        await this.db.run('DELETE FROM links WHERE src = ?', [id]);
+        await this.db.run('DELETE FROM search WHERE id = ?', [id]);
+      });
+      removeEntity(this.index, id);
+      this.releaseEntity(id);
     });
+  }
+
+  /** Runs `body` inside BEGIN/COMMIT, rolling back if it or the commit fails. Only call from a queued task. */
+  async #transaction(body: () => Promise<void>): Promise<void> {
+    await this.db.exec('BEGIN');
+    try {
+      await body();
+      await this.db.exec('COMMIT');
+    } catch (e) {
+      await this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   async listTrash(): Promise<TrashItem[]> {
@@ -337,9 +352,21 @@ export class WorldStore {
   async restoreEntity(id: string): Promise<Y.Doc> {
     this.#assertWritable();
     const doc = await this.entity(id);
-    restoreEntry(this.index, doc);
+    // Back into the index only together with removing the trash row.
+    await this.queue.run(async () => {
+      let restored = false;
+      try {
+        await this.#transaction(async () => {
+          await this.db.run('DELETE FROM trash WHERE id = ?', [id]);
+          restoreEntry(this.index, doc);
+          restored = true;
+        });
+      } catch (e) {
+        if (restored) removeEntity(this.index, id); // the commit failed after the index changed
+        throw e;
+      }
+    });
     this.#scheduleReindex(id, doc);
-    await this.queue.run(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
     return doc;
   }
 
