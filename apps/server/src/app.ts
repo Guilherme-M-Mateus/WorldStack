@@ -34,6 +34,7 @@ const USERNAME = /^[a-z0-9_.-]{3,32}$/i;
 const WORLD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 1024;
+const MAX_REFRESH = 20;
 
 type Env = { Variables: { user: User } };
 const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
@@ -83,6 +84,11 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     await db.run('DELETE FROM sessions WHERE expires <= ?', [t]);
     await db.run('INSERT INTO sessions (token_hash, user_id, kind, expires) VALUES (?, ?, ?, ?)', [tokenHash(accessToken), userId, 'access', t + ACCESS_TTL_MS]);
     await db.run('INSERT INTO sessions (token_hash, user_id, kind, expires) VALUES (?, ?, ?, ?)', [tokenHash(refreshToken), userId, 'refresh', t + REFRESH_TTL_MS]);
+    // at most MAX_REFRESH live sign-ins per user: drop the oldest (rowid breaks ties within one millisecond)
+    await db.run(
+      "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE user_id = ? AND kind = 'refresh' ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?)",
+      [userId, MAX_REFRESH],
+    );
     return { accessToken, refreshToken, accessExpires: t + ACCESS_TTL_MS };
   }
 

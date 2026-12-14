@@ -308,6 +308,15 @@ describe('review fixes', () => {
     expect((await req('GET', '/api/me', undefined, other.accessToken)).status).toBe(401);
   });
 
+  it('keeps at most 20 refresh tokens per user, dropping the oldest', async () => {
+    const { register, req } = await server();
+    const oldest = (await register('busy')).json.refreshToken;
+    let newest = '';
+    for (let i = 0; i < 20; i++) newest = (await req('POST', '/api/auth/login', { username: 'busy', password: PASSWORD })).json.refreshToken;
+    expect((await req('POST', '/api/auth/refresh', { refreshToken: oldest })).status).toBe(401);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken: newest })).status).toBe(200);
+  }, 60_000);
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });
