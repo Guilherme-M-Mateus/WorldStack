@@ -203,7 +203,8 @@ export function formatDate(cal: CalendarDef, date: WorldDate): string {
   const year = formatYear(cal, p.year);
   if (date.precision === 'year') return `${prefix}${year}`;
   const seg = cal.segments[p.segment]!;
-  if (date.precision === 'month' || seg.days === 1) return `${prefix}${seg.name} ${year}`;
+  // a segment that has a single day this year needs no day number (leap years may give it more)
+  if (date.precision === 'month' || segmentDays(seg, p.year) === 1) return `${prefix}${seg.name} ${year}`;
   return `${prefix}${ordinal(p.day)} of ${seg.name} ${year}`;
 }
 

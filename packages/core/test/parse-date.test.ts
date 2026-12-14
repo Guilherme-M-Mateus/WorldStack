@@ -150,3 +150,22 @@ describe('relative months from intercalary days', () => {
     expect(shifted(ashfall, '-2 months', nameless)).toEqual({ year: 5, segment: 0, day: 3 });
   });
 });
+
+describe('1-day segments with leap days', () => {
+  const t13: CalendarDef = { ...CALENDAR_TEMPLATES[1]!, id: 't13' };
+  const yearDay = (year: number, day: number) => fromParts(t13, { year, segment: 13, day });
+
+  it('formats both days of a leap Year Day differently and reads them back', () => {
+    expect(formatDate(t13, date(yearDay(4, 1)))).toBe('1st of Year Day 4');
+    expect(formatDate(t13, date(yearDay(4, 2)))).toBe('2nd of Year Day 4');
+    expect(parseDate(t13, '2nd of Year Day 4')).toEqual(date(yearDay(4, 2)));
+    expect(formatDate(t13, date(yearDay(3, 1)))).toBe('Year Day 3');
+    expect(parseDate(t13, 'Year Day 3')).toEqual(date(yearDay(3, 1)));
+  });
+
+  it('keeps month precision for a Year Day that has two days that year', () => {
+    const d = date(yearDay(4, 1), 'month');
+    expect(formatDate(t13, d)).toBe('Year Day 4');
+    expect(parseDate(t13, 'Year Day 4')).toEqual(d);
+  });
+});

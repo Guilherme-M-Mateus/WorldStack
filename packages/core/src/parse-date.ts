@@ -100,7 +100,8 @@ export function parseDate(cal: CalendarDef, input: string, now?: WorldDate): Wor
   }
   const segment = cal.segments.findIndex((s) => s.name.toLowerCase() === segName!.toLowerCase());
   const day = dayNum ? Number(dayNum) : 1;
-  if (day < 1 || day > segmentDays(cal.segments[segment]!, year)) return undefined;
-  const precision: Precision = dayNum || cal.segments[segment]!.days === 1 ? 'day' : 'month';
+  const len = segmentDays(cal.segments[segment]!, year);
+  if (day < 1 || day > len) return undefined;
+  const precision: Precision = dayNum || len === 1 ? 'day' : 'month';
   return { day: fromParts(cal, { year, segment, day }), precision, circa };
 }
