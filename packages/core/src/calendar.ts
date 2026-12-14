@@ -39,7 +39,7 @@ export interface CalendarDef {
   /** Months and intercalary days in year order. Empty: a plain day count ("Day 4312"). */
   segments: Segment[];
   weekdays: string[];
-  /** Sorted by startYear; years before the first era use plain numbers. */
+  /** Sorted by startYear; years before the first era count back from it ("0 AS", "-5 AS"). */
   eras: Era[];
   moons: Moon[];
   /** Absolute day number of the first day of year 1 (or of "Day 1" without segments). */
@@ -186,11 +186,12 @@ const ordinal = (n: number) => {
   return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`;
 };
 
-/** Year as shown to people, e.g. "412 AS" or "12 BS". */
+/** Year as shown to people, e.g. "412 AS" or "12 BS"; years before the first era count back from it ("-5 AS"). */
 export function formatYear(cal: CalendarDef, year: number): string {
   const i = cal.eras.findLastIndex((e) => e.startYear <= year);
   const era = cal.eras[i];
-  if (!era) return String(year);
+  // before the first era: counted back from it ("0 AS", "-5 AS"), so it reads back unambiguously
+  if (!era) return cal.eras[0] ? `${year - cal.eras[0].startYear + 1} ${cal.eras[0].abbr}` : String(year);
   const n = era.countDown ? cal.eras[i + 1]!.startYear - year : year - era.startYear + 1;
   return `${n} ${era.abbr}`;
 }

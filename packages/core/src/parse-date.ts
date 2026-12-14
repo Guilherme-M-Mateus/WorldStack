@@ -3,16 +3,19 @@ import type { CalendarDef } from './calendar.js';
 import { mod } from './dates.js';
 import type { Precision, WorldDate } from './dates.js';
 
-/** Turns a year as written ("412", "412 AS", "12 BS") into the calendar's year number. */
+/**
+ * Turns a year as written ("412", "412 AS", "12 BS") into the calendar's year number; a bare number is in the
+ * last era. Refuses years outside their era, except that the first era also counts back ("0 AS", "-5 AS").
+ */
 function parseYear(cal: CalendarDef, n: number, abbr: string | undefined): number | undefined {
-  if (!abbr) {
-    const last = cal.eras.at(-1);
-    return last ? last.startYear + n - 1 : n;
-  }
-  const i = cal.eras.findIndex((e) => e.abbr.toLowerCase() === abbr.toLowerCase());
+  if (cal.eras.length === 0) return abbr ? undefined : n;
+  const i = abbr ? cal.eras.findIndex((e) => e.abbr.toLowerCase() === abbr.toLowerCase()) : cal.eras.length - 1;
   const era = cal.eras[i];
   if (!era) return undefined;
-  return era.countDown ? cal.eras[i + 1]!.startYear - n : era.startYear + n - 1;
+  if (n < 1) return i === 0 ? era.startYear + n - 1 : undefined;
+  const next = cal.eras[i + 1];
+  const year = era.countDown ? next!.startYear - n : era.startYear + n - 1;
+  return year >= era.startYear && (!next || year < next.startYear) ? year : undefined;
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

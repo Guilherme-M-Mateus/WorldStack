@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromParts, formatDate, parseDate, yearStart } from '../src/index.js';
+import { formatDate, formatYear, fromParts, parseDate, toParts, yearStart } from '../src/index.js';
 import type { CalendarDef } from '../src/index.js';
 import { ashfall, date, longNight } from './calendar-fixtures.js';
 
@@ -88,5 +88,43 @@ describe('circa prefix', () => {
     expect(parseDate(cycle, 'Cycle 5')).toEqual(date(104));
     expect(parseDate(cycle, formatDate(cycle, date(104)))).toEqual(date(104));
     expect(parseDate(cycle, 'c. Cycle 5')).toEqual(date(104, 'day', true));
+  });
+});
+
+describe('years and eras', () => {
+  const eraCal: CalendarDef = {
+    ...ashfall,
+    eras: [
+      { name: 'Before', abbr: 'BS', startYear: -1000, countDown: true },
+      { name: 'Middle', abbr: 'MA', startYear: 100 },
+      { name: 'After', abbr: 'AS', startYear: 200 },
+    ],
+  };
+  const yearOf = (cal: CalendarDef, text: string) => {
+    const d = parseDate(cal, text);
+    return d && toParts(cal, d.day).year;
+  };
+
+  it('formats years before the first era relative to it and reads them back', () => {
+    expect(formatYear(eraCal, -1001)).toBe('0 BS');
+    expect(formatYear(eraCal, -2000)).toBe('-999 BS');
+    expect(formatYear(ashfall, -100_005)).toBe('-4 BS');
+    const plain: CalendarDef = { ...ashfall, eras: [{ name: 'After', abbr: 'AS', startYear: 100 }] };
+    expect(formatYear(plain, 94)).toBe('-5 AS');
+    for (const [cal, year] of [[eraCal, -1001], [eraCal, -2000], [ashfall, -100_005], [plain, 94], [plain, 99]] as const) {
+      expect(yearOf(cal, formatYear(cal, year))).toBe(year);
+    }
+  });
+
+  it('reads years inside their era', () => {
+    expect(yearOf(eraCal, '1 BS')).toBe(99);
+    expect(yearOf(eraCal, '1100 BS')).toBe(-1000);
+    expect(yearOf(eraCal, '100 MA')).toBe(199);
+    expect(yearOf(eraCal, '1 AS')).toBe(200);
+    expect(yearOf(eraCal, '5')).toBe(204);
+  });
+
+  it.each(['0 MA', '101 MA', '1101 BS', '0 AS', '-3 AS', '0', '-1'])('refuses %j, which is outside its era', (text) => {
+    expect(parseDate(eraCal, text)).toBeUndefined();
   });
 });
