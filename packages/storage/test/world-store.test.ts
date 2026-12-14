@@ -391,6 +391,15 @@ describe('handles and lifecycle', () => {
     await expect(world.flush()).rejects.toThrow(StorageError);
   });
 
+  it('does not hand out a doc whose load finished after close', async () => {
+    const { world, person } = await newWorld();
+    const id = entityMeta(await world.createEntity(person.id, 'Aria')).id;
+    world.releaseEntity(id);
+    const loading = world.entity(id);
+    await world.close();
+    await expect(loading).rejects.toThrow('This world is closed');
+  });
+
   it('closes the database even when the final flush fails', async () => {
     const dir = await tempDir();
     const { platform, failing } = failingPlatform();

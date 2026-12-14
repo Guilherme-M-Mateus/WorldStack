@@ -210,6 +210,7 @@ export class WorldStore {
 
   async #load(id: string): Promise<Y.Doc> {
     await this.queue.idle(); // a just-created or just-edited doc may still be waiting to be written
+    this.#assertOpen();
     const raced = this.#docs.get(id);
     if (raced) return raced.doc;
     const doc = new Y.Doc();
@@ -219,7 +220,12 @@ export class WorldStore {
       entityMeta(doc);
     } catch (e) {
       doc.destroy();
+      this.#assertOpen(); // the world closed while loading: report that, not a corrupt entity
       throw new EntityLoadError(id, e);
+    }
+    if (this.#closed) {
+      doc.destroy(); // close() already released every tracked doc; this one would never be written
+      this.#assertOpen();
     }
     this.#track(id, doc);
     return doc;
