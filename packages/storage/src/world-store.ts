@@ -124,7 +124,7 @@ export class WorldStore {
     await platform.fs.mkdir(join(internal(dir), 'snapshots'));
     const db = await platform.openDb(join(internal(dir), 'world.sqlite'));
     try {
-      const previous = await migrate(db);
+      await migrate(db);
       let world: WorldStore | undefined;
       const queue = new Queue((e) => {
         if (world) world.#lastError = e;
@@ -143,7 +143,10 @@ export class WorldStore {
       const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
       const detach = readonly ? () => {} : store.attach(INDEX, index);
       world = new WorldStore(dir, index, platform, db, queue, store, detach);
-      if (!readonly) world.#watchTime(previous);
+      if (!readonly) {
+        world.#indexer.resumeFullReindex();
+        world.#watchTime();
+      }
       return world;
     } catch (e) {
       await db.close().catch(() => {});
@@ -297,10 +300,9 @@ export class WorldStore {
 
   /**
    * Search shows the world at the campaign date, so moving that date, the calendar, or an event's dates changes
-   * what entities say there; keep the index in step. Worlds from before the anchors table get one full reindex.
+   * what entities say there; keep the index in step.
    */
-  #watchTime(previousDbVersion: number): void {
-    if (previousDbVersion > 0 && previousDbVersion < 2) this.#indexer.scheduleAll();
+  #watchTime(): void {
     const meta = this.index.getMap('meta');
     const onMeta = (e: Y.YMapEvent<unknown>) => {
       if (e.keysChanged.has('campaignDate') || e.keysChanged.has('defaultCalendar')) this.#indexer.scheduleAll();

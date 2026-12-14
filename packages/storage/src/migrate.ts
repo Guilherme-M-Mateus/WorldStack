@@ -1,6 +1,9 @@
 import { StorageError } from './ports.js';
 import type { Db } from './ports.js';
 
+/** `meta` key: every entity must be reindexed (derived tables were added). */
+export const REINDEX_PENDING = 'reindex_pending';
+
 /** Bump with a new step below whenever the SQLite layout changes. */
 export const DB_VERSION = 2;
 
@@ -14,10 +17,16 @@ CREATE TABLE trash (id TEXT PRIMARY KEY, type_id TEXT NOT NULL, name TEXT NOT NU
 CREATE TABLE assets (hash TEXT PRIMARY KEY, ext TEXT NOT NULL, size INTEGER NOT NULL);
 `;
 
-/** Which entity facts are anchored to which event (features spec §T: an Event lists the changes it caused). */
+/**
+ * Which entity facts are anchored to which event (features spec §T: an Event lists the changes it caused).
+ * `meta` holds small flags about the database itself; `reindex_pending` asks the next read-write open to
+ * rebuild every derived table (the anchors table starts empty), and stays until that rebuild has fully succeeded.
+ */
 const V2 = `
 CREATE TABLE anchors (event TEXT NOT NULL, src TEXT NOT NULL, place TEXT NOT NULL, PRIMARY KEY (event, src, place));
 CREATE INDEX anchors_src ON anchors (src);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+INSERT INTO meta (key, value) VALUES ('${REINDEX_PENDING}', '1');
 `;
 
 /** STEPS[v] upgrades layout v to v + 1. */
@@ -40,7 +49,8 @@ async function unlessLocked<T>(step: () => Promise<T>): Promise<T> {
  * Prepares a freshly opened connection and brings the layout up to DB_VERSION.
  * A layout from a newer DB_VERSION refuses to open at all; the read-only rule for newer worlds
  * applies to the Yjs schemaVersion (core's worldAccess), not to this SQLite layout.
- * Returns the version the file had before (0 for a new file), so callers can rebuild derived tables.
+ * Returns the version the file had before (0 for a new file). Rebuilding derived tables is driven by the
+ * `reindex_pending` flag instead, so it survives read-only opens and failed reindexes.
  */
 export async function migrate(db: Db): Promise<number> {
   const version = await unlessLocked(async () => {

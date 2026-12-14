@@ -1,6 +1,7 @@
 import type * as Y from 'yjs';
 import { entityMeta, extractAnchors, extractLinks, getEntry, listEntries } from '@worldstack/core';
 import type { Anchor } from '@worldstack/core';
+import { REINDEX_PENDING } from './migrate.js';
 import type { Db } from './ports.js';
 import type { Queue } from './queue.js';
 import { ftsQuery, searchableText } from './text.js';
@@ -26,6 +27,8 @@ export class Indexer {
   readonly #pending = new Set<string>();
   /** Entities whose search/link rows failed to update; reindexed again on `retry()`. */
   readonly #failed = new Set<string>();
+  /** A full reindex asked for by the database's `reindex_pending` flag is under way. */
+  #fullPending = false;
 
   /**
    * `withDoc` runs `fn` with the entity's current doc, loaded if need be (it runs inside a queued task, so it must
@@ -46,6 +49,30 @@ export class Indexer {
   /** Queues a reindex of every entity whose reindex failed. */
   retry(): void {
     for (const id of this.#failed) this.schedule(id);
+    if (this.#fullPending) this.#clearFullWhenDone();
+  }
+
+  /**
+   * Reindexes every entity if the database asks for it (`reindex_pending`), clearing the flag only once every
+   * reindex has succeeded; until then each `retry()` tries to clear it again, and a later open starts over.
+   */
+  resumeFullReindex(): void {
+    this.queue.push(async () => {
+      const rows = await this.db.all('SELECT 1 FROM meta WHERE key = ?', [REINDEX_PENDING]);
+      if (!rows.length) return;
+      this.#fullPending = true;
+      this.scheduleAll();
+      this.#clearFullWhenDone();
+    });
+  }
+
+  /** Queued after the reindexes it waits for: clears the flag if none of them (or any other) has failed. */
+  #clearFullWhenDone(): void {
+    this.queue.push(async () => {
+      if (!this.#fullPending || this.#failed.size > 0) return;
+      await this.db.run('DELETE FROM meta WHERE key = ?', [REINDEX_PENDING]);
+      this.#fullPending = false;
+    });
   }
 
   /** Forgets a failed reindex of `id` (it left the index, so there is nothing to retry). */

@@ -2,11 +2,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  CALENDAR_TEMPLATES, addCalendar, addType, entityBody, entityMeta, fieldValuesAt, getEntry, resolver, recordChange, setBlockRange, setCampaignDate,
+  CALENDAR_TEMPLATES, SCHEMA_VERSION, addCalendar, addType, entityBody, entityMeta, fieldValuesAt, getEntry, resolver, recordChange, setBlockRange, setCampaignDate,
   setExistence, setField,
 } from '@worldstack/core';
 import type { WorldDate } from '@worldstack/core';
 import { WorldStore } from '../src/index.js';
+import type { Platform } from '../src/index.js';
 import { nodePlatform } from '../src/node.js';
 import { tempDir } from './helpers.js';
 
@@ -24,6 +25,36 @@ async function warWorld(dir?: string) {
   setField(world.index, highmoor, status, 'Peaceful market town');
   recordChange(world.index, highmoor, status, 'Besieged fortress', { event: siegeId, edge: 'start' });
   return { world, siege, siegeId, highmoor, highmoorId: entityMeta(highmoor).id, status };
+}
+
+const dbPath = (dir: string) => join(dir, '.worldstack', 'world.sqlite');
+
+/** Rewinds a closed world's file to the v1 layout, from before the anchors table. */
+async function rewindToV1(dir: string) {
+  const db = await nodePlatform.openDb(dbPath(dir));
+  await db.exec('DROP TABLE anchors');
+  await db.exec('DROP TABLE IF EXISTS meta');
+  await db.exec('PRAGMA user_version = 1');
+  await db.close();
+}
+
+/** Appends an index update to a closed world that sets its Yjs schema version. */
+async function setSchemaVersion(dir: string, version: number) {
+  const db = await nodePlatform.openDb(dbPath(dir));
+  const index = new Y.Doc();
+  for (const r of await db.all<{ data: Uint8Array }>("SELECT data FROM updates WHERE doc = 'index' ORDER BY id")) Y.applyUpdate(index, r.data);
+  const before = Y.encodeStateVector(index);
+  index.getMap('meta').set('schemaVersion', version);
+  await db.run("INSERT INTO updates (doc, data) VALUES ('index', ?)", [Y.encodeStateAsUpdate(index, before)]);
+  await db.close();
+}
+
+/** Whether a closed world still has its one-time full reindex to do. */
+async function reindexPending(dir: string): Promise<boolean> {
+  const db = await nodePlatform.openDb(dbPath(dir));
+  const rows = await db.all("SELECT 1 FROM meta WHERE key = 'reindex_pending'");
+  await db.close();
+  return rows.length > 0;
 }
 
 const names = async (world: WorldStore, q: string) => (await world.search(q)).map((h) => h.name);
@@ -119,12 +150,59 @@ describe('changes caused by an event', () => {
     const dir = await tempDir();
     const { world, siegeId, highmoorId, status } = await warWorld(dir);
     await world.close();
-    const db = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
-    await db.exec('DROP TABLE anchors');
-    await db.exec('PRAGMA user_version = 1');
-    await db.close();
+    await rewindToV1(dir);
     const again = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
     expect(await again.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
     await again.close();
+    expect(await reindexPending(dir)).toBe(false);
+  });
+
+  it('is rebuilt on the first read-write open, even after a read-only one', async () => {
+    const dir = await tempDir();
+    const { world, siegeId, highmoorId, status } = await warWorld(dir);
+    await world.close();
+    await rewindToV1(dir);
+    await setSchemaVersion(dir, SCHEMA_VERSION + 1);
+    const ro = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    expect(ro.access).toBe('readonly');
+    await ro.close();
+    expect(await reindexPending(dir)).toBe(true);
+    await setSchemaVersion(dir, SCHEMA_VERSION);
+    const rw = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    expect(await rw.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    await rw.close();
+    expect(await reindexPending(dir)).toBe(false);
+  });
+
+  it('keeps the rebuild pending until a flush in which every reindex succeeded', async () => {
+    const dir = await tempDir();
+    const { world, siegeId, highmoorId, status } = await warWorld(dir);
+    await world.close();
+    await rewindToV1(dir);
+    const failing = { on: true };
+    const platform: Platform = {
+      fs: nodePlatform.fs,
+      async openDb(path) {
+        const db = await nodePlatform.openDb(path);
+        return {
+          ...db,
+          exec: (sql) => db.exec(sql),
+          all: (sql, params) => db.all(sql, params),
+          close: () => db.close(),
+          run: async (sql, params) => {
+            if (failing.on && sql.startsWith('INSERT INTO anchors')) throw new Error('injected anchors failure');
+            return db.run(sql, params);
+          },
+        };
+      },
+    };
+    const broken = await WorldStore.open(dir, platform, { snapshotOnOpen: false });
+    await expect(broken.flush()).rejects.toThrow('injected');
+    await broken.close().catch(() => {});
+    expect(await reindexPending(dir)).toBe(true);
+    const again = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    expect(await again.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    await again.close();
+    expect(await reindexPending(dir)).toBe(false);
   });
 });
