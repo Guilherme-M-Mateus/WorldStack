@@ -217,13 +217,22 @@ export class WorldStore {
     return doc;
   }
 
-  /** Runs `fn` with the loaded doc of `id`, or a temporary one read from storage. Runs inside the queue, so never waits for it. */
+  /**
+   * Runs `fn` with the loaded doc of `id`, or a temporary one read from storage (EntityLoadError if that is corrupt).
+   * Runs inside the queue, so never waits for it.
+   */
   async #withDoc(id: string, fn: (doc: Y.Doc) => Promise<void>): Promise<void> {
     const open = this.#docs.get(id);
     if (open) return fn(open.doc);
     const doc = new Y.Doc();
     try {
       if ((await this.store.load(entityDocName(id), doc)) === 0) throw new StorageError(`No stored data for ${id}`);
+      entityMeta(doc);
+    } catch (e) {
+      doc.destroy();
+      throw new EntityLoadError(id, e);
+    }
+    try {
       await fn(doc);
     } finally {
       doc.destroy();

@@ -2,6 +2,7 @@ import type * as Y from 'yjs';
 import { entityMeta, extractAnchors, extractLinks, getEntry, listEntries } from '@worldstack/core';
 import type { Anchor } from '@worldstack/core';
 import { REINDEX_PENDING } from './migrate.js';
+import { EntityLoadError } from './ports.js';
 import type { Db } from './ports.js';
 import type { Queue } from './queue.js';
 import { ftsQuery, searchableText } from './text.js';
@@ -32,6 +33,8 @@ export class Indexer {
   readonly #pending = new Set<string>();
   /** Entities whose search/link rows failed to update; reindexed again on `retry()`. */
   readonly #failed = new Set<string>();
+  /** The failed entities whose doc could not be loaded: retrying them every open would not help, so they don't keep `reindex_pending` set. */
+  readonly #corrupt = new Set<string>();
   /** A full reindex asked for by the database's `reindex_pending` flag is under way. */
   #fullPending = false;
 
@@ -74,7 +77,7 @@ export class Indexer {
   /** Queued after the reindexes it waits for: clears the flag if none of them (or any other) has failed. */
   #clearFullWhenDone(): void {
     this.queue.push(async () => {
-      if (!this.#fullPending || this.#failed.size > 0) return;
+      if (!this.#fullPending || this.#failed.size > this.#corrupt.size) return;
       await this.db.run('DELETE FROM meta WHERE key = ?', [REINDEX_PENDING]);
       this.#fullPending = false;
     });
@@ -83,6 +86,7 @@ export class Indexer {
   /** Forgets a failed reindex of `id` (it left the index, so there is nothing to retry). */
   forget(id: string): void {
     this.#failed.delete(id);
+    this.#corrupt.delete(id);
   }
 
   /** Queues one reindex of `id` (coalesced with any not yet started). It indexes the entity's doc as of when it runs. */
@@ -108,11 +112,14 @@ export class Indexer {
           });
         } catch (e) {
           this.#failed.add(id); // first: ROLLBACK may itself fail (SQLite may have rolled back already)
+          if (e instanceof EntityLoadError) this.#corrupt.add(id);
+          else this.#corrupt.delete(id);
           await this.db.exec('ROLLBACK').catch(() => {});
           throw e;
         }
       } // else trashed meanwhile: nothing to index
       this.#failed.delete(id);
+      this.#corrupt.delete(id);
     });
   }
 

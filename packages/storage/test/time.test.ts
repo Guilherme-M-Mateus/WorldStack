@@ -258,6 +258,23 @@ describe('changes caused by an event', () => {
     await again.close();
     expect(await reindexPending(dir)).toBe(false);
   });
+
+  it('is not kept pending by an entity too corrupt to load, which health still reports', async () => {
+    const dir = await tempDir();
+    const { world, siegeId, highmoorId, status } = await warWorld(dir);
+    const bad = entityMeta(await world.createEntity(getEntry(world.index, highmoorId)!.typeId, 'Bad')).id;
+    await world.close();
+    await rewindToV1(dir);
+    const db = await nodePlatform.openDb(dbPath(dir));
+    await db.run('UPDATE updates SET data = ? WHERE doc = ?', [new Uint8Array([255, 0, 1]), `entity/${bad}`]);
+    await db.close();
+    const again = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    expect(await again.causedBy(siegeId)).toEqual([{ id: highmoorId, where: { field: status } }]);
+    await expect(again.flush()).rejects.toThrow();
+    expect(again.health.ok).toBe(false);
+    await again.close().catch(() => {});
+    expect(await reindexPending(dir)).toBe(false);
+  });
 });
 
 describe('reindexing when time settings change', () => {
