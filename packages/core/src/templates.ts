@@ -10,7 +10,6 @@ export const DEFAULT_TEMPLATES: readonly NewTypeDef[] = [
       { label: 'Title', kind: 'text' },
       { label: 'Faction', kind: 'link', options: { many: true } },
       { label: 'Home', kind: 'link' },
-      { label: 'Born', kind: 'date' },
       { label: 'Status', kind: 'select', options: { choices: ['Alive', 'Dead', 'Unknown'] } },
     ],
   },
@@ -44,7 +43,6 @@ export const DEFAULT_TEMPLATES: readonly NewTypeDef[] = [
   {
     name: 'Event', icon: 'calendar', color: '#7a4a8c',
     fields: [
-      { label: 'Date', kind: 'date' },
       { label: 'Location', kind: 'link' },
       { label: 'Participants', kind: 'link', options: { many: true } },
     ],
