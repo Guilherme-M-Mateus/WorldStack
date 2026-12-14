@@ -144,7 +144,7 @@ The mirror runs for both local and synced worlds (synced worlds mirror their loc
 
 **Server:**
 - Single Docker image. Env config: `PUBLIC_URL`, `DATA_DIR`, optional `DATABASE_URL` (Postgres).
-- First registered account is admin; admin can disable open sign-up.
+- First registered account is admin. Sign-up is then closed by default: others register with a valid invite link, or once the admin opens sign-up (revised in plan 5a).
 - Passwords hashed with argon2.
 - Invites are links carrying a role, an expiry, and single- or multi-use.
 - Docs persisted ~2 s after the last edit.
