@@ -374,6 +374,26 @@ describe('unwritten updates', () => {
     await again.close();
   });
 
+  it('does not write back a failed edit of an entity that was purged', async () => {
+    const { dir, world, failing, person } = await failingWorld();
+    const doc = await world.createEntity(person.id, 'Aria');
+    const id = entityMeta(doc).id;
+    await world.flush();
+    failing.on = true;
+    write(doc, 'Secret.');
+    await world.search('zz'); // waits for the failing write without consuming its error
+    failing.on = false;
+    await world.trashEntity(id);
+    await world.purgeEntity(id);
+    await expect(world.flush()).rejects.toThrow('injected');
+    await world.flush();
+    expect(world.health).toEqual({ ok: true });
+    await world.close();
+    const db = await nodePlatform.openDb(join(dir, '.worldstack', 'world.sqlite'));
+    expect(await db.all('SELECT 1 FROM updates WHERE doc = ?', [`entity/${id}`])).toEqual([]);
+    await db.close();
+  });
+
   it('keeps a failed edit when the doc is released and reloaded (C2)', async () => {
     const { dir, world, failing, person } = await failingWorld();
     const doc = await world.createEntity(person.id, 'Aria');
@@ -537,6 +557,39 @@ describe('asset files', () => {
     expect(await world.assetPath(hash)).toBe(file);
     expect(await readdir(join(dir, '.worldstack', 'assets'))).toEqual([`${hash}.png`]);
     await world.close();
+  });
+});
+
+describe('asset writes', () => {
+  it('stores identical bytes put concurrently (I3)', async () => {
+    const { dir, world } = await newWorld();
+    const bytes = new Uint8Array(200_000).fill(7);
+    const hashes = await Promise.all([world.putAsset(bytes, 'png'), world.putAsset(bytes, 'png'), world.putAsset(bytes, 'png')]);
+    expect(new Set(hashes).size).toBe(1);
+    expect(await readdir(join(dir, '.worldstack', 'assets'))).toEqual([`${hashes[0]}.png`]);
+    await world.close();
+  });
+
+  it('refuses assets in a read-only world (I4)', async () => {
+    const { dir, world } = await newWorld();
+    world.index.getMap('meta').set('schemaVersion', SCHEMA_VERSION + 1);
+    await world.close();
+    const ro = await WorldStore.open(dir, nodePlatform, quiet);
+    await expect(ro.putAsset(new Uint8Array([1, 2]), 'png')).rejects.toThrow('update to edit');
+    expect(await readdir(join(dir, '.worldstack', 'assets'))).toEqual([]);
+    await ro.close();
+  });
+
+  it('does not copy leftover temp files into a restored world', async () => {
+    const { dir, world } = await newWorld();
+    const hash = await world.putAsset(new Uint8Array([1, 2, 3]), 'png');
+    await writeFile(join(dir, '.worldstack', 'assets', `${hash}.png.abc.tmp`), new Uint8Array([1]));
+    const snap = await world.snapshot();
+    await world.close();
+    const target = await tempDir();
+    const restored = await WorldStore.restoreSnapshot(dir, snap, target, nodePlatform);
+    expect(await readdir(join(target, '.worldstack', 'assets'))).toEqual([`${hash}.png`]);
+    await restored.close();
   });
 });
 
