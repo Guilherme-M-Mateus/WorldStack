@@ -1,3 +1,4 @@
+import { isWorldDate } from './dates.js';
 import type { FieldDef } from './schema.js';
 
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
@@ -7,8 +8,9 @@ export function validateFieldValue(field: FieldDef, value: unknown): string | nu
   if (value === null) return null;
   switch (field.kind) {
     case 'text':
-    case 'date': // plain text until calendars (features spec §E)
       return typeof value === 'string' ? null : 'must be text';
+    case 'date':
+      return isWorldDate(value) ? null : 'must be a date';
     case 'number':
       return typeof value === 'number' && Number.isFinite(value) ? null : 'must be a finite number';
     case 'boolean':

@@ -1,5 +1,9 @@
 import * as Y from 'yjs';
+import { formatDate } from './calendar.js';
+import { parseDate } from './parse-date.js';
+import { defaultCalendar } from './calendars.js';
 import { convertValue } from './convert.js';
+import type { DateText } from './convert.js';
 import { FIELD_KINDS, ValidationError, newId } from './schema.js';
 import type { FieldDef, FieldKind, FieldOptions, NewFieldDef, NewTypeDef, TypeDef } from './schema.js';
 
@@ -132,6 +136,8 @@ export function removeField(index: Y.Doc, typeId: string, fieldId: string): void
 /**
  * Change a field's kind. `entityDocs` must contain every entity doc of this type: convertible values
  * are converted, the rest are kept unchanged and flagged in the doc's `attention` map.
+ * Dates convert to and from text through the world's default calendar; calling this with the field's
+ * current kind `date` re-parses text dates written by older versions.
  */
 export function changeFieldKind(
   index: Y.Doc,
@@ -149,13 +155,15 @@ export function changeFieldKind(
   for (const [id, e] of index.getMap<YMap>('entities')) {
     if (e.get('typeId') === typeId && !given.has(id)) throw new ValidationError(`Missing entity doc: ${id}`);
   }
+  const cal = defaultCalendar(index);
+  const dates: DateText | undefined = cal && { parse: (t) => parseDate(cal, t), format: (d) => formatDate(cal, d) };
   let converted = 0;
   let flagged = 0;
   for (const doc of entityDocs) {
     if (doc.getMap('meta').get('typeId') !== typeId) continue;
     const values = doc.getMap<unknown>('fields');
     if (!values.has(fieldId)) continue;
-    let r = convertValue(values.get(fieldId), before.kind, after);
+    let r = convertValue(values.get(fieldId), before.kind, after, dates);
     const allowed = after.kind === 'link' ? after.options.allowedTypes ?? [] : [];
     const typeOf = (id: string) => index.getMap<YMap>('entities').get(id)?.get('typeId') as string | undefined;
     if (r.ok && allowed.length && (r.value as string[] | null)?.some((t) => !allowed.includes(typeOf(t) ?? ''))) r = { ok: false };
