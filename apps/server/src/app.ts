@@ -41,7 +41,7 @@ type Env = { Variables: { user: User } };
 const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
 
 /** Ends the request with `{ error }`; safe inside tx() (the transaction rolls back). */
-const stop = (status: 400 | 403 | 404 | 409, error: string): never => {
+const stop = (status: 400 | 403 | 404 | 409 | 410, error: string): never => {
   throw new HTTPException(status, { res: Response.json({ error }, { status }) });
 };
 
@@ -168,21 +168,20 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     const allowed = async () => {
       const count = (await one<{ n: number }>('SELECT count(*) AS n FROM users'))!.n;
       const inv = invite === undefined ? undefined : await validInvite(invite);
-      return count === 0 || (await openSignup()) || inv !== undefined ? { count, inv } : undefined;
+      // a dead link is reported even where sign-up is open, so people learn it no longer works
+      if (invite !== undefined && !inv) stop(410, 'This invite has expired or been used up');
+      if (count !== 0 && !(await openSignup()) && !inv) stop(403, 'Sign-up is closed on this server; ask for an invite link');
+      return { count, inv };
     };
-    // checked before the slow hash so a closed server can't be made to burn CPU, and again in the transaction
-    if (!(await run(allowed))) return fail(c, 403, 'Sign-up is closed on this server; ask for an invite link');
+    await run(allowed); // before the slow hash so a closed server can't be made to burn CPU; again in the transaction
     const passwordHash = await hash(password); // outside the queue: hashing is slow on purpose
     const result = await tx(async () => {
-      const ok = await allowed();
-      if (!ok) return 'closed' as const;
-      const { count, inv } = ok;
+      const { count, inv } = await allowed();
       if (await one('SELECT id FROM users WHERE username = ?', [username])) return 'taken' as const;
       const user: User = { id: randomUUID(), username, isAdmin: count === 0 };
       await db.run('INSERT INTO users (id, username, password_hash, is_admin, created) VALUES (?, ?, ?, ?, ?)', [user.id, username, passwordHash, user.isAdmin ? 1 : 0, now()]);
       return { user, ...(await issue(user.id)), ...(inv && { joined: await join(inv, user.id) }) };
     });
-    if (result === 'closed') return fail(c, 403, 'Sign-up is closed on this server; ask for an invite link');
     if (result === 'taken') return fail(c, 409, 'That username is taken');
     return c.json(result, 201);
   });

@@ -153,7 +153,7 @@ describe('worlds, members and invites', () => {
     expect(mara.joined).toEqual({ worldId: WORLD, role: 'player' });
     expect((await req('GET', '/api/worlds', undefined, mara.access)).json).toEqual([{ id: WORLD, name: 'Ashfall', role: 'player' }]);
     // single use by default
-    expect((await req('POST', '/api/auth/register', { username: 'third', password: PASSWORD, invite: inv.token })).status).toBe(403);
+    expect((await req('POST', '/api/auth/register', { username: 'third', password: PASSWORD, invite: inv.token })).status).toBe(410);
   });
 
   it('honours expiry, use counts and revocation, and never lists tokens', async () => {
@@ -170,7 +170,7 @@ describe('worlds, members and invites', () => {
     expect((await req('POST', '/api/invites/accept', { token: revoked.token }, b.access)).status).toBe(410);
     tick(2 * 3_600_000);
     const c = await req('POST', '/api/auth/register', { username: 'cid1', password: PASSWORD, invite: unlimited.token });
-    expect(c.status).toBe(403); // expired
+    expect(c.status).toBe(410); // expired
   });
 
   it('validates invites and refuses inviting owners', async () => {
@@ -380,7 +380,17 @@ describe('review fixes', () => {
     expect(first.status).toBe(201);
     expect(first.json.joined).toEqual({ worldId: WORLD, role: 'viewer' });
     expect((await req('GET', '/api/worlds', undefined, first.json.accessToken)).json).toEqual([{ id: WORLD, name: 'W', role: 'viewer' }]);
-    expect((await register('second', { invite: token })).status).toBe(403);
+    expect((await register('second', { invite: token })).status).toBe(410);
+  });
+
+  it('answers a dead invite at sign-up with 410 and no account, even when sign-up is open', async () => {
+    const { db, req, register, invite, owner } = await owned();
+    await req('PUT', '/api/admin/settings', { openSignup: true }, owner);
+    const { token } = await invite({ role: 'player' });
+    await register('used', { invite: token });
+    expect(await register('late', { invite: token })).toEqual({ status: 410, json: { error: 'This invite has expired or been used up' } });
+    expect(await register('forged', { invite: 'nonsense' })).toEqual({ status: 410, json: { error: 'This invite has expired or been used up' } });
+    expect((await db.all<{ username: string }>('SELECT username FROM users ORDER BY username')).map((u) => u.username)).toEqual(['owner', 'used']);
   });
 
   it('joins via the invite even when sign-up is open', async () => {
