@@ -33,7 +33,7 @@ export function searchableText(index: Y.Doc, doc: Y.Doc): string {
 export function ftsQuery(input: string): string | null {
   const terms = input
     .split(/\s+/)
-    .map((t) => t.replace(/"/g, ''))
+    .map((t) => t.replace(/["\p{Cc}]/gu, ''))
     .filter(Boolean);
   return terms.length ? terms.map((t) => `"${t}"*`).join(' ') : null;
 }

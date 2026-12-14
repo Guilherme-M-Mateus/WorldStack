@@ -59,6 +59,9 @@ describe('ftsQuery', () => {
   it('strips quotes so input cannot break the query', () => {
     expect(ftsQuery('a"b OR "')).toBe('"ab"* "OR"*');
   });
+  it('strips control characters', () => {
+    expect(ftsQuery('a\u0000b \u0007 c\u007f')).toBe('"ab"* "c"*');
+  });
   it('returns null for blank input', () => {
     expect(ftsQuery('   ')).toBeNull();
   });
