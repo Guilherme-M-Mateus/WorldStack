@@ -297,6 +297,17 @@ describe('review fixes', () => {
     expect(hashes).toBe(1);
   });
 
+  it('treats a reused refresh token as stolen and ends every session of the user', async () => {
+    const { register, req } = await server();
+    const { refreshToken: stolen } = (await register('victim')).json;
+    const other = (await req('POST', '/api/auth/login', { username: 'victim', password: PASSWORD })).json;
+    const rotated = (await req('POST', '/api/auth/refresh', { refreshToken: stolen })).json;
+    expect((await req('POST', '/api/auth/refresh', { refreshToken: stolen })).status).toBe(401);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken: rotated.refreshToken })).status).toBe(401);
+    expect((await req('GET', '/api/me', undefined, rotated.accessToken)).status).toBe(401);
+    expect((await req('GET', '/api/me', undefined, other.accessToken)).status).toBe(401);
+  });
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

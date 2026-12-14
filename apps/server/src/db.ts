@@ -14,7 +14,8 @@ CREATE TABLE users (
 CREATE TABLE sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+  -- 'used': a rotated refresh token, kept until it expires so a replay can be caught
+  kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh', 'used')),
   expires INTEGER NOT NULL
 );
 CREATE INDEX sessions_user ON sessions (user_id);

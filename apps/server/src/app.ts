@@ -182,15 +182,19 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     return c.json({ user: userOf(row), ...tokens });
   });
 
-  /** Rotates: the refresh token used here stops working. */
+  /** Rotates: the refresh token used here stops working. Using it again ends every session of the user (it was stolen). */
   app.post('/api/auth/refresh', async (c) => {
     const b = await body(c);
     if (typeof b?.refreshToken !== 'string') return fail(c, 400, 'refreshToken is required');
     const h = tokenHash(b.refreshToken);
     const result = await tx(async () => {
-      const s = await one<{ user_id: string }>("SELECT user_id FROM sessions WHERE token_hash = ? AND kind = 'refresh' AND expires > ?", [h, now()]);
+      const s = await one<{ user_id: string; kind: string }>("SELECT user_id, kind FROM sessions WHERE token_hash = ? AND kind IN ('refresh', 'used') AND expires > ?", [h, now()]);
       if (!s) return undefined;
-      await db.run('DELETE FROM sessions WHERE token_hash = ?', [h]);
+      if (s.kind === 'used') {
+        await db.run('DELETE FROM sessions WHERE user_id = ?', [s.user_id]);
+        return undefined;
+      }
+      await db.run("UPDATE sessions SET kind = 'used' WHERE token_hash = ?", [h]);
       const u = await one<{ id: string; username: string; is_admin: number }>('SELECT id, username, is_admin FROM users WHERE id = ?', [s.user_id]);
       return u && { user: userOf(u), ...(await issue(u.id)) };
     });
