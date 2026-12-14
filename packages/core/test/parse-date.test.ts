@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatDate, formatYear, fromParts, parseDate, toParts, yearStart } from '../src/index.js';
-import type { CalendarDef } from '../src/index.js';
+import { CALENDAR_TEMPLATES, formatDate, formatYear, fromParts, parseDate, toParts, yearStart } from '../src/index.js';
+import type { CalendarDef, WorldDate } from '../src/index.js';
 import { ashfall, date, longNight } from './calendar-fixtures.js';
 
 describe('parseDate', () => {
@@ -126,5 +126,27 @@ describe('years and eras', () => {
 
   it.each(['0 MA', '101 MA', '1101 BS', '0 AS', '-3 AS', '0', '-1'])('refuses %j, which is outside its era', (text) => {
     expect(parseDate(eraCal, text)).toBeUndefined();
+  });
+});
+
+describe('relative months from intercalary days', () => {
+  const t13: CalendarDef = { ...CALENDAR_TEMPLATES[1]!, id: 't13' };
+  const on = (cal: CalendarDef, year: number, segment: number, day: number) => date(fromParts(cal, { year, segment, day }));
+  const shifted = (cal: CalendarDef, text: string, from: WorldDate) => toParts(cal, parseDate(cal, text, from)!.day);
+
+  it('steps from Year Day (after the last month) into the next or last month', () => {
+    const yearDay = on(t13, 3, 13, 1);
+    expect(shifted(t13, '+1 month', yearDay)).toEqual({ year: 4, segment: 0, day: 1 });
+    expect(shifted(t13, '+13 months', yearDay)).toEqual({ year: 4, segment: 12, day: 1 });
+    expect(shifted(t13, '-1 month', yearDay)).toEqual({ year: 3, segment: 12, day: 1 });
+    expect(shifted(t13, '-13 months', yearDay)).toEqual({ year: 3, segment: 0, day: 1 });
+  });
+
+  it('steps from mid-year intercalary days into the neighbouring months', () => {
+    const nameless = on(ashfall, 5, 2, 3);
+    expect(shifted(ashfall, '+1 month', nameless)).toEqual({ year: 5, segment: 3, day: 3 });
+    expect(shifted(ashfall, '+2 months', nameless)).toEqual({ year: 5, segment: 5, day: 3 });
+    expect(shifted(ashfall, '-1 month', nameless)).toEqual({ year: 5, segment: 1, day: 3 });
+    expect(shifted(ashfall, '-2 months', nameless)).toEqual({ year: 5, segment: 0, day: 3 });
   });
 });

@@ -34,8 +34,10 @@ function shift(cal: CalendarDef, from: WorldDate, amount: number, unit: string):
   // months: step over months only, skipping intercalary segments
   const months = cal.segments.map((s, i) => ({ s, i })).filter((m) => !m.s.intercalary);
   let idx = months.findIndex((m) => m.i >= p.segment);
+  if (idx === -1) idx = months.length; // intercalary days after the last month: the next month is next year's first
   let year = p.year;
-  idx += amount;
+  // on intercalary days idx already points at the next month, so "+1 month" is that month
+  idx += cal.segments[p.segment]!.intercalary && amount > 0 ? amount - 1 : amount;
   year += Math.floor(idx / months.length);
   idx = mod(idx, months.length);
   const seg = months[idx]!.i;
