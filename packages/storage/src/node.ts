@@ -14,6 +14,8 @@ export const nodePlatform: Platform = {
     writeFile: (p, data) => fsp.writeFile(p, data),
     readdir: (p) => fsp.readdir(p),
     copyFile: (from, to) => fsp.copyFile(from, to),
+    rename: (from, to) => fsp.rename(from, to),
+    size: async (p) => (await fsp.stat(p)).size,
     remove: (p) => fsp.rm(p, { recursive: true, force: true }),
   },
   async openDb(path) {

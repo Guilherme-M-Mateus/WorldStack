@@ -299,12 +299,18 @@ export class WorldStore {
   }
 
   /** Stores bytes once under their sha256 and returns the hash (the value image fields hold). */
-  async putAsset(bytes: Uint8Array, ext: string): Promise<string> {
-    if (!/^[a-z0-9]{1,8}$/.test(ext)) throw new StorageError(`Bad asset extension: ${ext}`);
+  async putAsset(bytes: Uint8Array, extension: string): Promise<string> {
+    const ext = extension.toLowerCase();
+    if (!/^[a-z0-9]{1,8}$/.test(ext)) throw new StorageError(`Bad asset extension: ${extension}`);
     const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
     const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const { fs } = this.platform;
     const path = join(internal(this.dir), 'assets', `${hash}.${ext}`);
-    if (!(await this.platform.fs.exists(path))) await this.platform.fs.writeFile(path, bytes);
+    // A file of the wrong size is left over from an interrupted write: rewrite it. Write-then-rename keeps it whole.
+    if (!(await fs.exists(path)) || (await fs.size(path)) !== bytes.length) {
+      await fs.writeFile(`${path}.tmp`, bytes);
+      await fs.rename(`${path}.tmp`, path);
+    }
     this.queue.push(() => this.db.run('INSERT OR IGNORE INTO assets (hash, ext, size) VALUES (?, ?, ?)', [hash, ext, bytes.length]));
     await this.flush();
     return hash;

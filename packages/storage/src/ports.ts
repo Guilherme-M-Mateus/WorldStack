@@ -17,6 +17,10 @@ export interface Fs {
   writeFile(path: string, data: Uint8Array): Promise<void>;
   readdir(path: string): Promise<string[]>;
   copyFile(from: string, to: string): Promise<void>;
+  /** Replaces `to` if it exists. */
+  rename(from: string, to: string): Promise<void>;
+  /** Size of a file in bytes. */
+  size(path: string): Promise<number>;
   /** Recursive; succeeds if the path does not exist. */
   remove(path: string): Promise<void>;
 }

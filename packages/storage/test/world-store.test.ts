@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
@@ -310,6 +310,21 @@ describe('assets', () => {
     expect(await readdir(join(dir, '.worldstack', 'assets'))).toEqual([`${h1}.png`]);
     expect(await world.assetPath('0'.repeat(64))).toBeUndefined();
     await expect(world.putAsset(bytes, '../x')).rejects.toThrow('Bad asset extension');
+    await world.close();
+  });
+});
+
+describe('asset files', () => {
+  it('repairs a truncated asset file and accepts upper-case extensions', async () => {
+    const { dir, world } = await newWorld();
+    const bytes = new TextEncoder().encode('a complete image');
+    const hash = await world.putAsset(bytes, 'png');
+    const file = join(dir, '.worldstack', 'assets', `${hash}.png`);
+    await writeFile(file, bytes.slice(0, 3));
+    expect(await world.putAsset(bytes, 'PNG')).toBe(hash);
+    expect(new Uint8Array(await readFile(file))).toEqual(bytes);
+    expect(await world.assetPath(hash)).toBe(file);
+    expect(await readdir(join(dir, '.worldstack', 'assets'))).toEqual([`${hash}.png`]);
     await world.close();
   });
 });
