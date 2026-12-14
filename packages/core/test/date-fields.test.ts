@@ -24,6 +24,17 @@ describe('date conversions', () => {
     expect(convertValue('the long ago', 'text', f('date'), dates)).toEqual({ ok: false });
     expect(convertValue(year5, 'date', f('number'), dates)).toEqual({ ok: false });
   });
+
+  it('turns dates into a list only through the calendar, never into an empty list', () => {
+    expect(convertValue(year5, 'date', f('list'), dates)).toEqual({ ok: true, value: ['5'] });
+    expect(convertValue(year5, 'date', f('list'))).toEqual({ ok: false });
+  });
+
+  it('only parses text into dates: numbers and lists are refused, not guessed', () => {
+    expect(convertValue(5, 'number', f('date'), dates)).toEqual({ ok: false });
+    expect(convertValue(['5'], 'list', f('date'), dates)).toEqual({ ok: false });
+    expect(convertValue(true, 'boolean', f('date'), dates)).toEqual({ ok: false });
+  });
 });
 
 describe('date fields in a world', () => {

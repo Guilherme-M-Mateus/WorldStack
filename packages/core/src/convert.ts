@@ -35,9 +35,8 @@ export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: Fie
       out = toText(value, dates);
       break;
     case 'date': {
-      // older worlds stored dates as text; those parse like any other text
-      const text = isWorldDate(value) ? undefined : toText(value);
-      out = isWorldDate(value) ? value : text !== undefined ? dates?.parse(text) : undefined;
+      // only text parses into dates (older worlds stored dates as text); a number or list would be a guess
+      out = isWorldDate(value) ? value : typeof value === 'string' ? dates?.parse(value) : undefined;
       break;
     }
     case 'number': {
@@ -53,11 +52,11 @@ export function convertValue(value: unknown, fromKind: FieldDef['kind'], to: Fie
     case 'select':
       out = toText(value, dates);
       break;
-    case 'list':
-      out = Array.isArray(value)
-        ? value
-        : (toText(value) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    case 'list': {
+      const text = Array.isArray(value) ? undefined : toText(value, dates);
+      out = Array.isArray(value) ? value : text?.split(',').map((s) => s.trim()).filter(Boolean);
       break;
+    }
     default:
       out = value; // link → link, image → image
   }
