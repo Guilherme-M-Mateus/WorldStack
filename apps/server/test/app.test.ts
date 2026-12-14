@@ -416,6 +416,9 @@ describe('review fixes', () => {
     const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     expect((await req('POST', '/api/worlds', { id, name: '\u202Eevil\u0000 \u2066map\u2069' }, owner)).json).toEqual({ id, name: 'evil map', role: 'owner' });
     expect((await req('POST', '/api/worlds', { id: id.replace('a', 'b'), name: '\u202A\u0007\u2068 ' }, owner)).status).toBe(400);
+    const id2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    expect((await req('POST', '/api/worlds', { id: id2, name: 'Ash\u200Ffall\u061C\u200B' }, owner)).json.name).toBe('Ashfall'); // RLM, ALM, ZWSP
+    expect((await req('POST', '/api/worlds', { id: id2.replace('c', 'd'), name: '\u200F\u200B' }, owner)).status).toBe(400);
   });
 
   it('keeps a committed change when onAccessChange throws', async () => {
