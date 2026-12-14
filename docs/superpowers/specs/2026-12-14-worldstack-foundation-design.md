@@ -18,7 +18,7 @@ WorldStack is an open-source worldbuilding suite. This spec covers the **foundat
 ## Non-goals (for this spec)
 
 - Feature modules (maps, timelines, family trees, graphs) — separate specs.
-- Fictional calendar systems — `date` fields are plain text until phase 3 (features spec §E).
+- (Revised: fictional calendars and dated facts are now phase 1 — features spec §T. Field values may be a timeline, entity meta gains an `exists` range, and link/relationship entries and body blocks gain optional ranges.)
 - Version history browsing UI (Yjs keeps history; a browser for it is a later feature).
 - Arbitrary per-field ACLs. (Revised: secrets use separate GM docs and per-player reveal docs, and players can write entities they own — features spec §A.)
 - Mobile apps. Code signing for desktop releases (decide near first release).

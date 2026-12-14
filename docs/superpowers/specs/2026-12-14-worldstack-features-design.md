@@ -1,7 +1,7 @@
 # WorldStack Features — Design Spec
 
 Date: 2026-12-14
-Status: Approved in brainstorming
+Status: Approved in brainstorming. Revised 2026-12-14: in-world time (§T) added and moved into phase 1.
 Builds on: [Foundation](2026-12-14-worldstack-foundation-design.md), [Visual design](2026-12-14-worldstack-visual-design.md)
 
 ## Audience
@@ -16,10 +16,77 @@ Each phase ships as a usable release.
 
 | Phase | Contents |
 |---|---|
-| **1. Core table** | Foundation (entities, types, sync, Markdown mirror, AI assistant), roles & secrets with per-player reveals (§A), sessions, run mode, party journal, player characters, private notes (§B) |
+| **1. Core table** | Foundation (entities, types, sync, Markdown mirror, AI assistant), **in-world time: calendars, dated facts, the time slider (§T)**, roles & secrets with per-player reveals (§A), sessions, run mode, party journal, player characters, private notes (§B) |
 | **2. Maps** | Maps (§C), then the terrain generator (§D) |
-| **3. Connections** | Fictional calendars & timelines, family trees, relationship graph (§E) |
+| **3. Connections** | Timeline view, family trees, relationship graph (§E) — calendars and dated facts already exist from §T |
 | **4. Share & flavor** | Publish player wiki, languages, names (§F) |
+
+---
+
+## §T In-world time (phase 1)
+
+Any fact in a world can be true only between two in-world dates. Setting the **viewing date** (e.g. "Year 300, 1st of March") shows the world exactly as it was then: fields, existence, links and relationships, body text, maps, family trees, graph and search.
+
+### Calendars and dates
+
+Calendars are fully custom; nothing assumes Earth.
+
+- **Structure:** any number of months of any length; weeks of any length or none; **intercalary days** between months (festivals, nameless days); leap rules ("every N years add a day to month M"); eras with names, start and counting direction ("Before the Sundering" counts down); any number of moons with their own cycle and offset; optional named hours.
+- **Calendars without months** are valid ("Day 4,312 of the Long Night", "Cycle 12").
+- **Several calendars per world**, stored in the world index, one of them the default; any date can be shown in any calendar.
+- **Calendar editor** with a live preview, and starter templates to copy (Earth-like, 13 × 28 days, simple 360-day year) or a blank calendar.
+- A **date** is `{ day, precision: 'year' | 'month' | 'day', circa }`, where `day` is an absolute day number shared by all calendars; calendars only format and parse. Dates of different precision compare by their first day ("Year 300" starts on day 1 of Year 300).
+- **Natural input** in the world's calendar: `3 Ashmonth 412`, `Ashmonth 412`, `412`, `early 412`, `c. 400`, and relative input against the campaign date: `+3 days`, `-1 week`, `yesterday`. Partial input keeps its precision.
+- The `date` field kind stores a real date (replaces plain text); existing text dates are parsed where possible, the rest kept and flagged "needs attention".
+- **Campaign date:** the current in-world date of the campaign, set by the GM. Run mode has **Advance time** (`+2 days`, `+1 week`, to the next dawn); ending a session also advances it (see below).
+- **Undated but ordered:** a fact may have no date but a position relative to events ("after the Flood, before the Siege"); it sorts correctly on the timeline and can be given a date later.
+
+### Dated facts
+
+A **bound** is either a date or an event anchor `{ event: entityId, edge: 'start' | 'end' }`, resolved through that Event's date or date range. A **range** is `{ from?: bound, to?: bound }`, from inclusive, to exclusive; a missing side is open. Facts without a range are timeless.
+
+| Fact | How it is dated |
+|---|---|
+| Field value | Any field can hold either a plain value (timeless) or a timeline: a list of `{ range, value }`. No per-field setup is needed. |
+| Existence | Entity meta has an optional `exists` range (born/founded → died/dissolved). |
+| Links and relationships | Link and relationship entries carry an optional range. |
+| Body text | Top-level blocks carry an optional range; outside it they are hidden at that date. |
+| Map features | Pins, regions, paths, labels and fog carry an optional range; a map can switch base image per range (§C). |
+| Secrets and reveals | Unaffected: knowledge (§A) and time are separate axes. |
+
+- **Event anchors:** moving an Event's date moves every fact anchored to it. An Event's page lists every fact anchored to it ("Changes caused").
+- **Conflicts:** overlapping ranges in one field's timeline, an unresolvable anchor (event deleted or undated), or a range whose end is before its start are kept and flagged "needs attention", never rejected, because moving an event can create them.
+- An entity's type never changes over time; a village becoming a city is a field change.
+
+### Viewing date and the time slider
+
+- A global viewing date in the title bar, defaulting to the campaign date, with a slider and a date picker using the world's calendar.
+- At the viewing date: field values resolve to the value whose range contains it; entities outside their `exists` range are hidden from lists and shown greyed on their own page ("died 401"); links, relationships, blocks and map features outside their range are hidden.
+- Each dated field shows a small history marker that opens its full timeline.
+- Search indexes facts as of the campaign date; backlinks span all time.
+
+### Editing in time: no date forms
+
+Dates come from context; the GM never fills in a start/end form to create or change something.
+
+- **Creating never asks for dates.** New entities of the built-in **Event** type start at the campaign date with an open end ("Ongoing since …"). All other entities start timeless (no `exists` range) until a birth/founding date is added.
+- **Quick capture (run mode):** Quick Event, Quick NPC and Quick Note are one line and one keystroke each (Quick Event `Ctrl+E`). They are stamped with the campaign date where dated (events) and linked to the current session. Quick NPCs are timeless and secret by default (§B).
+- **Ending is one action:** anything ongoing (an event, an existence range, a dated value) has **End**, which closes it at the campaign date (editable) and optionally links the event that ended it ("ended by …"). Open-ended stays open until the story decides.
+- **Typing in a field is a correction:** it edits the value in the range containing the viewing date and creates no history.
+- **Record a change** (clock icon on a field, or `Alt+click`) closes the current value at the viewing date and starts the new value there. This is the only way a new dated value is created from the editor.
+- **Quick Event is a moment:** a Quick Event (a tavern brawl) is a single moment at the campaign date, not an ongoing range; a regular Event (a war) is ongoing until ended.
+- **Run mode suggests, never forces:** editing a field during a session offers "Record as an in-world change?" — one key accepts, Esc keeps it a correction.
+- **Caused by:** when recording a change, events open at that date are suggested as its cause ("Caused by: Siege of Highmoor"), which anchors the change to that event.
+- **Fuzzy dates:** precision year/month/day plus "circa"; either side of a range may stay open; any bound can be an event anchor picked from a list. The Timeline view (§E) supports dragging facts to new dates.
+- **Advancing time:** ending a session asks how much in-world time passed (a few hours, 1 day, 1 week, custom) and moves the campaign date, so later quick captures land on the right date.
+
+### Players and the future
+
+Players view the world at the campaign date or earlier; later dates are spoilers and are blocked by default. A GM can allow players to view later dates per world. Combined with §A, a player sees only facts they have been shown, as they were at the chosen date.
+
+### Markdown mirror
+
+Timelines are written in frontmatter as lists, e.g. `Ruler: [{ value: "[[House Varn]]", to: "300-01-01" }, { value: "[[House Hale]]", from: "@The Flood of 340" }]`; dated body blocks as `:::when from="340" … :::`. Dates use the world's default calendar; `@Name` means an event anchor.
 
 ---
 
@@ -176,15 +243,9 @@ Original design (inspired by the general techniques of procedural map generators
 
 ---
 
-## §E Calendars, timelines, family trees, graph (phase 3)
+## §E Timelines, family trees, graph (phase 3)
 
-### Calendars
-
-- Multiple calendars per world, stored in the world index.
-- Definition: months (name, days), weekdays, leap rules ("every N years add a day to month M"), eras (name, start, counting direction), optional moons (cycle length, offset).
-- Dates are stored as an **absolute day number** + display calendar; conversion via each calendar's epoch offset.
-- `date` field kind becomes a real date: `{ day, precision: year|month|day, circa, calendarId }`; ranges for start/end. Existing text dates are parsed where possible; the rest are kept and flagged "needs attention".
-- **Current in-world date** per world, set by the GM; ending a session can advance it.
+Calendars, dated facts and the viewing date are defined in §T (phase 1). Every view below shows the world at the current viewing date.
 
 ### Timelines
 
