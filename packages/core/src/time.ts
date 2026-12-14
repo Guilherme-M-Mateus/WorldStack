@@ -23,6 +23,14 @@ export interface Timeline<T = unknown> {
 /** Turns a bound into an absolute day; undefined when an event anchor can't be resolved. */
 export type Resolve = (bound: Bound) => number | undefined;
 
+/** Deep equality of JSON-like values; object key order does not matter. */
+export const sameValue = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+};
+
 /** Most dated values one field may hold; longer timelines fail validation. */
 export const MAX_TIMELINE_ENTRIES = 1000;
 /** Longest chain of event anchors followed when resolving a bound; longer chains resolve to undefined. */

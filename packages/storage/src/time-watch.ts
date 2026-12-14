@@ -1,10 +1,11 @@
 import * as Y from 'yjs';
+import { sameValue } from '@worldstack/core';
 import type { Indexer } from './indexer.js';
 
 /** World settings whose change moves every dated fact searched at the campaign date. */
 const TIME_SETTINGS = ['campaignDate', 'defaultCalendar'] as const;
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const same = (a: unknown, b: unknown) => sameValue(a ?? null, b ?? null);
 
 /**
  * Search shows the world at the campaign date, so moving that date, the default calendar, or an event's dates

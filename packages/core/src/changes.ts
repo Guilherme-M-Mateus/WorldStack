@@ -1,7 +1,7 @@
 import type * as Y from 'yjs';
 import { getFieldValues, setField } from './entity.js';
 import { ValidationError } from './schema.js';
-import { isTimeline, rangeOf, resolver, startOf, valueAt, visibleEntryIndex } from './time.js';
+import { isTimeline, rangeOf, resolver, sameValue, startOf, valueAt, visibleEntryIndex } from './time.js';
 import type { Bound, Resolve, TimelineEntry } from './time.js';
 
 function dayOf(resolve: Resolve, at: Bound): number {
@@ -9,14 +9,6 @@ function dayOf(resolve: Resolve, at: Bound): number {
   if (day === undefined) throw new ValidationError('That event has no date yet');
   return day;
 }
-
-/** Deep equality of JSON-like values. */
-const same = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a);
-  return ka.length === Object.keys(b).length && ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
-};
 
 /**
  * "Changed in-world": the field takes `value` from `at` on. The value visible at `at` ends there; the new value
@@ -28,7 +20,7 @@ export function recordChange(index: Y.Doc, doc: Y.Doc, fieldId: string, value: u
   const resolve = resolver(index);
   const day = dayOf(resolve, at);
   const current = getFieldValues(doc)[fieldId];
-  if (same(valueAt(current, day, resolve), value)) return;
+  if (sameValue(valueAt(current, day, resolve), value)) return;
   let timeline: TimelineEntry[];
   if (current === undefined) {
     timeline = [{ from: at, value }];

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
-  addType, anchorsOf, createEntity, inRange, isBound, isRange, isTimeline, rangeIssues, resolver, setExistence,
+  addType, anchorsOf, createEntity, inRange, isBound, isRange, isTimeline, rangeIssues, resolver, sameValue, setExistence,
   timelineIssues, valueAt,
 } from '../src/index.js';
 import type { Resolve, WorldDate } from '../src/index.js';
@@ -16,6 +16,15 @@ function worldWithEvents() {
   const siege = createEntity(index, t.id, 'Siege');
   return { index, flood, siege };
 }
+
+describe('sameValue', () => {
+  it('compares JSON-like values structurally, ignoring key order', () => {
+    expect(sameValue({ a: 1, b: [1, { c: 2 }] }, { b: [1, { c: 2 }], a: 1 })).toBe(true);
+    expect(sameValue({ a: 1 }, { a: 1, b: 2 })).toBe(false);
+    expect(sameValue([1], { 0: 1 })).toBe(false);
+    expect(sameValue(null, undefined)).toBe(false);
+  });
+});
 
 describe('shapes', () => {
   it('recognises bounds, ranges and timelines', () => {

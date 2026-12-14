@@ -354,6 +354,8 @@ describe('reindexing when time settings change', () => {
     expect(await writes()).toBe(3);
     setCampaignDate(world.index, d(5));
     expect(await writes()).toBe(0);
+    setCampaignDate(world.index, { circa: false, precision: 'day', day: 5 }); // the same date, keys in another order
+    expect(await writes()).toBe(0);
     setCampaignDate(world.index, d(6));
     expect(await writes()).toBe(3);
     await world.close();
