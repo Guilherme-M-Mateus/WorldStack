@@ -55,7 +55,8 @@ export function parseDate(cal: CalendarDef, input: string, now?: WorldDate): Wor
   if (word !== undefined) return now && { day: now.day + word, precision: 'day', circa: false };
 
   let circa = false;
-  const c = /^(?:c\.?|ca\.?|circa) ?(.+)$/i.exec(text);
+  // only "c.", "ca." (dot required) and "circa ", so names like "Cold" or "Cycle" aren't read as circa
+  const c = /^(?:c\. ?|ca\. ?|circa )(.+)$/i.exec(text);
   if (c) {
     circa = true;
     text = c[1]!;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromParts, formatDate, parseDate, yearStart } from '../src/index.js';
+import type { CalendarDef } from '../src/index.js';
 import { ashfall, date, longNight } from './calendar-fixtures.js';
 
 describe('parseDate', () => {
@@ -54,5 +55,38 @@ describe('parseDate', () => {
     expect(parseDate(longNight, 'Day 4312')).toEqual(date(100 + 4311));
     expect(parseDate(longNight, '4312')).toEqual(date(100 + 4311));
     expect(parseDate(longNight, 'Ashmonth 4')).toBeUndefined();
+  });
+});
+
+describe('circa prefix', () => {
+  const cold: CalendarDef = {
+    ...ashfall,
+    segments: [{ name: 'Candlemonth', days: 30 }, { name: 'Cold', days: 30 }, { name: 'Ash', days: 30 }],
+  };
+  const at = (year: number, segment: number, day: number) => fromParts(cold, { year, segment, day });
+
+  it.each([
+    ['Candlemonth 412', date(at(412, 0, 1), 'month')],
+    ['3 Candlemonth 412', date(at(412, 0, 3))],
+    ['Cold 412', date(at(412, 1, 1), 'month')],
+    ['c. Cold 412', date(at(412, 1, 1), 'month', true)],
+    ['c.400', date(yearStart(cold, 400), 'year', true)],
+    ['ca. 400', date(yearStart(cold, 400), 'year', true)],
+    ['ca.400', date(yearStart(cold, 400), 'year', true)],
+    ['circa 400', date(yearStart(cold, 400), 'year', true)],
+  ])('reads %j', (input, expected) => {
+    expect(parseDate(cold, input)).toEqual(expected);
+  });
+
+  it('round-trips a month starting with "C"', () => {
+    const d = date(at(412, 1, 1), 'month');
+    expect(parseDate(cold, formatDate(cold, d))).toEqual(d);
+  });
+
+  it('reads day-count labels starting with "C"', () => {
+    const cycle: CalendarDef = { ...longNight, dayLabel: 'Cycle' };
+    expect(parseDate(cycle, 'Cycle 5')).toEqual(date(104));
+    expect(parseDate(cycle, formatDate(cycle, date(104)))).toEqual(date(104));
+    expect(parseDate(cycle, 'c. Cycle 5')).toEqual(date(104, 'day', true));
   });
 });
