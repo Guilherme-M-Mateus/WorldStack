@@ -1,3 +1,4 @@
 export * from './ports.js';
 export * from './migrate.js';
 export * from './queue.js';
+export * from './docstore.js';
