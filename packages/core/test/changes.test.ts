@@ -46,6 +46,43 @@ describe('recording changes', () => {
   });
 });
 
+describe('overlapping entries', () => {
+  const overlap = { timeline: [{ from: d(50), to: d(150), value: 'B' }, { from: d(0), to: d(100), value: 'A' }] };
+
+  it('splits the entry visible at the change date, not the first one covering it', () => {
+    const { index, highmoor, status } = world();
+    setField(index, highmoor.doc, status, { timeline: [...overlap.timeline].reverse() }); // stored by start
+    recordChange(index, highmoor.doc, status, 'C', d(60));
+    const at = (day: number) => fieldValuesAt(index, highmoor.doc, day)[status];
+    expect([at(10), at(55), at(60), at(120), at(150)]).toEqual(['A', 'B', 'C', 'C', null]);
+  });
+
+  it('corrects and ends the visible entry', () => {
+    const { index, highmoor, status } = world();
+    setField(index, highmoor.doc, status, overlap);
+    correctAt(index, highmoor.doc, status, 'B2', 60);
+    expect(fieldValuesAt(index, highmoor.doc, 60)[status]).toBe('B2');
+    expect(fieldValuesAt(index, highmoor.doc, 10)[status]).toBe('A');
+    endValueAt(index, highmoor.doc, status, d(70));
+    expect(fieldValuesAt(index, highmoor.doc, 75)[status]).toBe('A'); // the overlapped value shows again
+    expect(fieldValuesAt(index, highmoor.doc, 120)[status]).toBeNull();
+  });
+
+  it('show the most recent change after an event moves past a later one', () => {
+    const { index, highmoor, status, siege } = world();
+    setExistence(index, siege.doc, { from: d(10) });
+    const siegeStart = { event: siege.entry.id, edge: 'start' as const };
+    setField(index, highmoor.doc, status, { timeline: [{ from: siegeStart, value: 'Besieged' }, { from: d(20), value: 'Ruined' }] });
+    expect(fieldValuesAt(index, highmoor.doc, 25)[status]).toBe('Ruined');
+    setExistence(index, siege.doc, { from: d(30) });
+    expect(fieldValuesAt(index, highmoor.doc, 25)[status]).toBe('Ruined');
+    expect(fieldValuesAt(index, highmoor.doc, 35)[status]).toBe('Besieged');
+    recordChange(index, highmoor.doc, status, 'Rebuilt', d(40)); // splits the visible Besieged, not Ruined
+    expect(fieldValuesAt(index, highmoor.doc, 35)[status]).toBe('Besieged');
+    expect(fieldValuesAt(index, highmoor.doc, 45)[status]).toBe('Rebuilt');
+  });
+});
+
 describe('the war example: anchored, ongoing, then ended', () => {
   it('moves anchored changes with their event and ends cleanly', () => {
     const { index, highmoor, ruler, varn, hale, siege } = world();

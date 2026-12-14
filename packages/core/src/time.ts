@@ -87,11 +87,35 @@ export function inRange(range: Range | undefined, day: number, resolve: Resolve)
   return (from === undefined || day >= from) && (to === undefined || day < to);
 }
 
-/** The value of a field at `day`: plain values are timeless; a timeline gives the entry covering the day, else null. */
+/** The day a range starts; an open or unresolvable start counts as the beginning of time. */
+export function startOf(range: Range, resolve: Resolve): number {
+  return range.from === undefined ? -Infinity : resolve(range.from) ?? -Infinity;
+}
+
+/**
+ * Index of the timeline entry visible at `day`, or -1. Of the entries covering the day, the latest-starting one
+ * wins (ties: the later stored), so overlaps left behind by a moved event still show the most recent change.
+ * Every read and edit at a day goes through this, so they all agree on which entry is "the" value there.
+ */
+export function visibleEntryIndex(timeline: readonly TimelineEntry[], day: number, resolve: Resolve): number {
+  let best = -1;
+  let bestStart = -Infinity;
+  timeline.forEach((e, i) => {
+    if (!inRange(rangeOf(e), day, resolve)) return;
+    const start = startOf(e, resolve);
+    if (best < 0 || start >= bestStart) {
+      best = i;
+      bestStart = start;
+    }
+  });
+  return best;
+}
+
+/** The value of a field at `day`: plain values are timeless; a timeline gives its visible entry there, else null. */
 export function valueAt(value: unknown, day: number, resolve: Resolve): unknown {
   if (!isTimeline(value)) return value;
-  const hit = value.timeline.filter((e) => inRange(rangeOf(e), day, resolve)).at(-1);
-  return hit ? hit.value : null;
+  const i = visibleEntryIndex(value.timeline, day, resolve);
+  return i < 0 ? null : value.timeline[i]!.value;
 }
 
 /** Problems in a range: unresolvable anchors and ends before starts. */

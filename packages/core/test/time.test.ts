@@ -53,6 +53,14 @@ describe('ranges and values at a day', () => {
     expect(valueAt(tl, 20, plain)).toBeNull();
   });
 
+  it('shows the latest-starting of overlapping entries, whatever their stored order (ties: the later stored)', () => {
+    const tl = { timeline: [{ from: d(50), to: d(150), value: 'B' }, { from: d(0), to: d(100), value: 'A' }] };
+    expect(valueAt(tl, 10, plain)).toBe('A');
+    expect(valueAt(tl, 60, plain)).toBe('B');
+    expect(valueAt(tl, 120, plain)).toBe('B');
+    expect(valueAt({ timeline: [{ from: d(5), value: 'first' }, { from: d(5), value: 'second' }] }, 6, plain)).toBe('second');
+  });
+
   it('reports unresolvable anchors, reversed ranges and overlaps', () => {
     expect(rangeIssues({ from: d(5), to: d(5) }, plain)).toEqual(['ends before it starts']);
     expect(rangeIssues({ from: { event: 'x', edge: 'start' } }, plain)).toEqual(['start refers to an event without a date']);
