@@ -1,0 +1,320 @@
+import { randomUUID } from 'node:crypto';
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import type { Context } from 'hono';
+import { Queue } from '@worldstack/storage';
+import type { Db } from '@worldstack/storage';
+import {
+  ACCESS_TTL_MS, AttemptLimiter, REFRESH_TTL_MS, checkPassword, hashPassword, newToken, tokenHash,
+} from './auth.js';
+
+export type Role = 'owner' | 'gm' | 'player' | 'viewer';
+const INVITABLE: readonly Role[] = ['gm', 'player', 'viewer'];
+
+export interface User {
+  id: string;
+  username: string;
+  isAdmin: boolean;
+}
+
+export interface ServerOptions {
+  /** The server database (one connection; run migrateServer first). */
+  db: Db;
+  /** Base URL people open, used to build invite links. */
+  publicUrl: string;
+  now?: () => number;
+  /** Called after a member's role changes or they lose access, so live connections can be closed (plan 5b). */
+  onAccessChange?: (worldId: string, userId: string | null) => void;
+}
+
+const USERNAME = /^[a-z0-9_.-]{3,32}$/i;
+const WORLD_ID = /^[0-9a-f-]{36}$/;
+const MIN_PASSWORD = 10;
+const MAX_PASSWORD = 1024;
+
+type Env = { Variables: { user: User } };
+const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
+
+async function body(c: Context): Promise<Record<string, unknown> | null> {
+  const b: unknown = await c.req.json().catch(() => null);
+  return typeof b === 'object' && b !== null && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
+}
+
+/**
+ * The server's HTTP API: accounts, sessions, worlds, members and invites (foundation spec §4, features spec §A).
+ * Sync and documents are added by plan 5b.
+ */
+export function createApp(opts: ServerOptions): Hono<Env> {
+  const { db } = opts;
+  const now = opts.now ?? Date.now;
+  // One connection: every database step runs in order so transactions from concurrent requests never interleave.
+  const queue = new Queue();
+  const run = <T>(fn: () => Promise<T>) => queue.run(fn);
+  const tx = <T>(fn: () => Promise<T>) =>
+    run(async () => {
+      await db.exec('BEGIN');
+      try {
+        const r = await fn();
+        await db.exec('COMMIT');
+        return r;
+      } catch (e) {
+        await db.exec('ROLLBACK').catch(() => {});
+        throw e;
+      }
+    });
+  const one = async <T>(sql: string, params: (string | number | null)[] = []) => (await db.all<T>(sql, params))[0];
+  const limiter = new AttemptLimiter(10, 15 * 60_000, now);
+
+  const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
+
+  async function issue(userId: string) {
+    const accessToken = newToken();
+    const refreshToken = newToken();
+    const t = now();
+    await db.run('DELETE FROM sessions WHERE expires <= ?', [t]);
+    await db.run('INSERT INTO sessions (token_hash, user_id, kind, expires) VALUES (?, ?, ?, ?)', [tokenHash(accessToken), userId, 'access', t + ACCESS_TTL_MS]);
+    await db.run('INSERT INTO sessions (token_hash, user_id, kind, expires) VALUES (?, ?, ?, ?)', [tokenHash(refreshToken), userId, 'refresh', t + REFRESH_TTL_MS]);
+    return { accessToken, refreshToken, accessExpires: t + ACCESS_TTL_MS };
+  }
+
+  const userOf = (r: { id: string; username: string; is_admin: number }): User => ({ id: r.id, username: r.username, isAdmin: r.is_admin === 1 });
+
+  async function validInvite(token: string) {
+    return one<{ id: string; world_id: string; role: Role; uses_left: number | null }>(
+      'SELECT id, world_id, role, uses_left FROM invites WHERE token_hash = ? AND expires > ? AND (uses_left IS NULL OR uses_left > 0)',
+      [tokenHash(token), now()],
+    );
+  }
+
+  const roleIn = async (worldId: string, userId: string) =>
+    (await run(() => one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [worldId, userId])))?.role;
+
+  const app = new Hono<Env>();
+  // Requests here are small JSON; anything bigger is a mistake or an attack.
+  app.use('/api/*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Request too large' }, 413) }));
+
+  app.onError((err, c) => {
+    console.error(err);
+    return c.json({ error: 'Internal server error' }, 500);
+  });
+
+  app.get('/api/server', async (c) => c.json({ openSignup: await run(openSignup) }));
+
+  /** First account becomes admin; later ones need open sign-up or a valid invite (consumed on accept). */
+  app.post('/api/auth/register', async (c) => {
+    const b = await body(c);
+    const username = b?.username;
+    const password = b?.password;
+    if (typeof username !== 'string' || !USERNAME.test(username)) return fail(c, 400, 'Username must be 3–32 letters, digits, ".", "_" or "-"');
+    if (typeof password !== 'string' || password.length < MIN_PASSWORD || password.length > MAX_PASSWORD) {
+      return fail(c, 400, `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters`);
+    }
+    const invite = typeof b?.invite === 'string' ? b.invite : undefined;
+    const passwordHash = await hashPassword(password); // outside the queue: hashing is slow on purpose
+    const result = await tx(async () => {
+      const count = (await one<{ n: number }>('SELECT count(*) AS n FROM users'))!.n;
+      const allowed = count === 0 || (await openSignup()) || (invite !== undefined && (await validInvite(invite)) !== undefined);
+      if (!allowed) return 'closed' as const;
+      if (await one('SELECT id FROM users WHERE username = ?', [username])) return 'taken' as const;
+      const user: User = { id: randomUUID(), username, isAdmin: count === 0 };
+      await db.run('INSERT INTO users (id, username, password_hash, is_admin, created) VALUES (?, ?, ?, ?, ?)', [user.id, username, passwordHash, user.isAdmin ? 1 : 0, now()]);
+      return { user, ...(await issue(user.id)) };
+    });
+    if (result === 'closed') return fail(c, 403, 'Sign-up is closed on this server; ask for an invite link');
+    if (result === 'taken') return fail(c, 409, 'That username is taken');
+    return c.json(result, 201);
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    const b = await body(c);
+    const username = typeof b?.username === 'string' ? b.username : '';
+    const password = typeof b?.password === 'string' ? b.password.slice(0, MAX_PASSWORD) : '';
+    const key = username.toLowerCase();
+    if (limiter.blocked(key)) return fail(c, 429, 'Too many failed attempts; try again later');
+    const row = await run(() => one<{ id: string; username: string; is_admin: number; password_hash: string }>('SELECT * FROM users WHERE username = ?', [username]));
+    if (!(await checkPassword(row?.password_hash, password)) || !row) {
+      limiter.failed(key);
+      return fail(c, 401, 'Wrong username or password');
+    }
+    limiter.reset(key);
+    const tokens = await tx(() => issue(row.id));
+    return c.json({ user: userOf(row), ...tokens });
+  });
+
+  /** Rotates: the refresh token used here stops working. */
+  app.post('/api/auth/refresh', async (c) => {
+    const b = await body(c);
+    if (typeof b?.refreshToken !== 'string') return fail(c, 400, 'refreshToken is required');
+    const h = tokenHash(b.refreshToken);
+    const result = await tx(async () => {
+      const s = await one<{ user_id: string }>("SELECT user_id FROM sessions WHERE token_hash = ? AND kind = 'refresh' AND expires > ?", [h, now()]);
+      if (!s) return undefined;
+      await db.run('DELETE FROM sessions WHERE token_hash = ?', [h]);
+      const u = await one<{ id: string; username: string; is_admin: number }>('SELECT id, username, is_admin FROM users WHERE id = ?', [s.user_id]);
+      return u && { user: userOf(u), ...(await issue(u.id)) };
+    });
+    return result ? c.json(result) : fail(c, 401, 'Session expired; sign in again');
+  });
+
+  // Everything below needs a valid access token.
+  const authed = new Hono<Env>();
+  authed.use(async (c, next) => {
+    const m = /^Bearer (\S+)$/.exec(c.req.header('authorization') ?? '');
+    const row = m
+      ? await run(() =>
+          one<{ id: string; username: string; is_admin: number }>(
+            "SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.kind = 'access' AND s.expires > ?",
+            [tokenHash(m[1]!), now()],
+          ),
+        )
+      : undefined;
+    if (!row) return fail(c, 401, 'Sign in first');
+    c.set('user', userOf(row));
+    await next();
+  });
+
+  authed.post('/auth/logout', async (c) => {
+    await run(() => db.run('DELETE FROM sessions WHERE user_id = ?', [c.get('user').id]));
+    return c.body(null, 204);
+  });
+
+  authed.get('/me', (c) => c.json(c.get('user')));
+
+  authed.put('/admin/settings', async (c) => {
+    if (!c.get('user').isAdmin) return fail(c, 403, 'Only the server admin can change settings');
+    const b = await body(c);
+    if (typeof b?.openSignup !== 'boolean') return fail(c, 400, 'openSignup must be true or false');
+    await run(() => db.run("INSERT INTO settings (key, value) VALUES ('open_signup', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [String(b.openSignup)]));
+    return c.json({ openSignup: b.openSignup });
+  });
+
+  authed.get('/worlds', async (c) =>
+    c.json(
+      await run(() =>
+        db.all('SELECT w.id, w.name, m.role FROM members m JOIN worlds w ON w.id = m.world_id WHERE m.user_id = ? ORDER BY w.name', [c.get('user').id]),
+      ),
+    ),
+  );
+
+  /** Puts a world online under the id it already has locally; the caller becomes its owner. */
+  authed.post('/worlds', async (c) => {
+    const b = await body(c);
+    const id = b?.id;
+    const name = typeof b?.name === 'string' ? b.name.trim() : '';
+    if (typeof id !== 'string' || !WORLD_ID.test(id)) return fail(c, 400, 'id must be the world\'s id');
+    if (!name || name.length > 100) return fail(c, 400, 'name must be 1–100 characters');
+    const created = await tx(async () => {
+      if (await one('SELECT id FROM worlds WHERE id = ?', [id])) return false;
+      await db.run('INSERT INTO worlds (id, name, created) VALUES (?, ?, ?)', [id, name, now()]);
+      await db.run("INSERT INTO members (world_id, user_id, role) VALUES (?, ?, 'owner')", [id, c.get('user').id]);
+      return true;
+    });
+    return created ? c.json({ id, name, role: 'owner' }, 201) : fail(c, 409, 'This world is already on this server');
+  });
+
+  authed.delete('/worlds/:id', async (c) => {
+    const id = c.req.param('id');
+    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can delete a world');
+    await run(() => db.run('DELETE FROM worlds WHERE id = ?', [id]));
+    opts.onAccessChange?.(id, null);
+    return c.body(null, 204);
+  });
+
+  authed.get('/worlds/:id/members', async (c) => {
+    const id = c.req.param('id');
+    if (!(await roleIn(id, c.get('user').id))) return fail(c, 404, 'No such world');
+    return c.json(
+      await run(() =>
+        db.all('SELECT u.id AS userId, u.username, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.world_id = ? ORDER BY u.username', [id]),
+      ),
+    );
+  });
+
+  /** The owner sets another member's role (owner itself can't be granted or removed here). */
+  authed.put('/worlds/:id/members/:userId', async (c) => {
+    const { id, userId } = c.req.param();
+    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can change roles');
+    const b = await body(c);
+    const role = b?.role as Role;
+    if (!INVITABLE.includes(role)) return fail(c, 400, 'role must be gm, player or viewer');
+    const current = await roleIn(id, userId);
+    if (!current) return fail(c, 404, 'Not a member of this world');
+    if (current === 'owner') return fail(c, 409, 'The owner\'s role can\'t be changed');
+    await run(() => db.run('UPDATE members SET role = ? WHERE world_id = ? AND user_id = ?', [role, id, userId]));
+    opts.onAccessChange?.(id, userId);
+    return c.json({ userId, role });
+  });
+
+  /** The owner removes a member, or a member leaves. The owner can't leave their own world. */
+  authed.delete('/worlds/:id/members/:userId', async (c) => {
+    const { id, userId } = c.req.param();
+    const me = c.get('user').id;
+    const mine = await roleIn(id, me);
+    if (!mine) return fail(c, 404, 'No such world');
+    if (userId !== me && mine !== 'owner') return fail(c, 403, 'Only the owner can remove members');
+    const theirs = await roleIn(id, userId);
+    if (!theirs) return fail(c, 404, 'Not a member of this world');
+    if (theirs === 'owner') return fail(c, 409, 'The owner can\'t leave; delete the world instead');
+    await run(() => db.run('DELETE FROM members WHERE world_id = ? AND user_id = ?', [id, userId]));
+    opts.onAccessChange?.(id, userId);
+    return c.body(null, 204);
+  });
+
+  authed.post('/worlds/:id/invites', async (c) => {
+    const id = c.req.param('id');
+    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can invite');
+    const b = await body(c);
+    const role = b?.role as Role;
+    const hours = b?.expiresInHours ?? 168;
+    const uses = b?.uses === undefined ? 1 : b.uses;
+    if (!INVITABLE.includes(role)) return fail(c, 400, 'role must be gm, player or viewer');
+    if (!Number.isInteger(hours) || (hours as number) < 1 || (hours as number) > 720) return fail(c, 400, 'expiresInHours must be 1–720');
+    if (uses !== null && (!Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 1000)) return fail(c, 400, 'uses must be 1–1000, or null for unlimited');
+    const token = newToken();
+    const invite = { id: randomUUID(), role, expires: now() + (hours as number) * 3_600_000, usesLeft: uses as number | null };
+    await run(() =>
+      db.run('INSERT INTO invites (id, token_hash, world_id, role, expires, uses_left, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        invite.id, tokenHash(token), id, role, invite.expires, invite.usesLeft, c.get('user').id,
+      ]),
+    );
+    return c.json({ ...invite, token, url: `${opts.publicUrl.replace(/\/$/, '')}/invite/${token}` }, 201);
+  });
+
+  authed.get('/worlds/:id/invites', async (c) => {
+    const id = c.req.param('id');
+    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can see invites');
+    return c.json(
+      await run(() =>
+        db.all('SELECT id, role, expires, uses_left AS usesLeft FROM invites WHERE world_id = ? AND expires > ? ORDER BY expires', [id, now()]),
+      ),
+    );
+  });
+
+  authed.delete('/worlds/:id/invites/:inviteId', async (c) => {
+    const { id, inviteId } = c.req.param();
+    if ((await roleIn(id, c.get('user').id)) !== 'owner') return fail(c, 403, 'Only the owner can revoke invites');
+    await run(() => db.run('DELETE FROM invites WHERE id = ? AND world_id = ?', [inviteId, id]));
+    return c.body(null, 204);
+  });
+
+  authed.post('/invites/accept', async (c) => {
+    const b = await body(c);
+    if (typeof b?.token !== 'string') return fail(c, 400, 'token is required');
+    const token = b.token;
+    const me = c.get('user').id;
+    const result = await tx(async () => {
+      const inv = await validInvite(token);
+      if (!inv) return 'gone' as const;
+      if (await one('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [inv.world_id, me])) return 'member' as const;
+      await db.run('INSERT INTO members (world_id, user_id, role) VALUES (?, ?, ?)', [inv.world_id, me, inv.role]);
+      if (inv.uses_left !== null) await db.run('UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?', [inv.id]);
+      return { worldId: inv.world_id, role: inv.role };
+    });
+    if (result === 'gone') return fail(c, 410, 'This invite has expired or been used up');
+    if (result === 'member') return fail(c, 409, 'You are already in this world');
+    return c.json(result);
+  });
+
+  app.route('/api', authed);
+  return app;
+}

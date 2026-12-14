@@ -1,0 +1,232 @@
+import { describe, expect, it } from 'vitest';
+import { nodePlatform } from '@worldstack/storage/node';
+import { ACCESS_TTL_MS, createApp, migrateServer } from '../src/index.js';
+
+const WORLD = '01a27457-f324-753e-acab-59317b345dd6';
+const PASSWORD = 'correct horse battery';
+
+async function server() {
+  const db = await nodePlatform.openDb(':memory:');
+  await migrateServer(db);
+  let clock = 1_800_000_000_000;
+  const changes: [string, string | null][] = [];
+  const app = createApp({ db, publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => changes.push([w, u]) });
+  const req = async (method: string, path: string, body?: unknown, token?: string) => {
+    const res = await app.request(path, {
+      method,
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) : undefined };
+  };
+  const register = async (username: string, extra: Record<string, unknown> = {}) =>
+    req('POST', '/api/auth/register', { username, password: PASSWORD, ...extra });
+  const tick = (ms: number) => {
+    clock += ms;
+  };
+  return { db, req, register, tick, changes };
+}
+
+describe('accounts', () => {
+  it('makes the first account admin and closes sign-up after it', async () => {
+    const { register, req } = await server();
+    const first = await register('gamemaster');
+    expect(first.status).toBe(201);
+    expect(first.json.user).toMatchObject({ username: 'gamemaster', isAdmin: true });
+    expect((await register('stranger')).status).toBe(403);
+    expect((await req('GET', '/api/server')).json).toEqual({ openSignup: false });
+  });
+
+  it('validates usernames and passwords, and refuses taken names regardless of case', async () => {
+    const { register, req } = await server();
+    await register('Mara');
+    const adminToken = (await req('POST', '/api/auth/login', { username: 'mara', password: PASSWORD })).json.accessToken;
+    await req('PUT', '/api/admin/settings', { openSignup: true }, adminToken);
+    expect((await register('MARA')).status).toBe(409);
+    expect((await register('no')).status).toBe(400);
+    expect((await register('bad name!')).status).toBe(400);
+    expect((await req('POST', '/api/auth/register', { username: 'okname', password: 'short' })).status).toBe(400);
+    expect((await req('POST', '/api/auth/register', 'not json')).status).toBe(400);
+  });
+
+  it('lets only the admin open sign-up', async () => {
+    const { register, req } = await server();
+    const admin = (await register('admin')).json.accessToken;
+    expect((await req('PUT', '/api/admin/settings', { openSignup: true }, admin)).status).toBe(200);
+    const player = (await register('player')).json.accessToken;
+    expect((await req('PUT', '/api/admin/settings', { openSignup: false }, player)).status).toBe(403);
+    expect((await req('PUT', '/api/admin/settings', { openSignup: 'yes' }, admin)).status).toBe(400);
+  });
+
+  it('stores only hashes of passwords and tokens', async () => {
+    const { db, register } = await server();
+    const { json } = await register('gamemaster');
+    const sessions = await db.all<{ token_hash: string }>('SELECT token_hash FROM sessions');
+    expect(sessions.map((s) => s.token_hash)).not.toContain(json.accessToken);
+    const [user] = await db.all<{ password_hash: string }>('SELECT password_hash FROM users');
+    expect(user!.password_hash).toMatch(/^\$argon2id\$/);
+  });
+});
+
+describe('sessions', () => {
+  it('logs in, rejects wrong passwords and unknown users alike', async () => {
+    const { register, req } = await server();
+    await register('gamemaster');
+    expect((await req('POST', '/api/auth/login', { username: 'gamemaster', password: PASSWORD })).status).toBe(200);
+    const wrong = await req('POST', '/api/auth/login', { username: 'gamemaster', password: 'not the password' });
+    const unknown = await req('POST', '/api/auth/login', { username: 'nobody', password: PASSWORD });
+    expect(wrong).toEqual({ status: 401, json: { error: 'Wrong username or password' } });
+    expect(unknown).toEqual(wrong);
+  });
+
+  it('blocks a username after 10 failed logins, then recovers after the window', async () => {
+    const { register, req, tick } = await server();
+    await register('gamemaster');
+    for (let i = 0; i < 10; i++) await req('POST', '/api/auth/login', { username: 'gamemaster', password: 'wrong password!' });
+    expect((await req('POST', '/api/auth/login', { username: 'gamemaster', password: PASSWORD })).status).toBe(429);
+    tick(16 * 60_000);
+    expect((await req('POST', '/api/auth/login', { username: 'gamemaster', password: PASSWORD })).status).toBe(200);
+  });
+
+  it('expires access tokens and rotates refresh tokens', async () => {
+    const { register, req, tick } = await server();
+    const { accessToken, refreshToken } = (await register('gamemaster')).json;
+    expect((await req('GET', '/api/me', undefined, accessToken)).json).toMatchObject({ username: 'gamemaster' });
+    tick(ACCESS_TTL_MS + 1);
+    expect((await req('GET', '/api/me', undefined, accessToken)).status).toBe(401);
+    const renewed = await req('POST', '/api/auth/refresh', { refreshToken });
+    expect(renewed.status).toBe(200);
+    expect((await req('GET', '/api/me', undefined, renewed.json.accessToken)).status).toBe(200);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401); // used up
+  });
+
+  it('logs out every session of the user', async () => {
+    const { register, req } = await server();
+    const { accessToken, refreshToken } = (await register('gamemaster')).json;
+    const other = (await req('POST', '/api/auth/login', { username: 'gamemaster', password: PASSWORD })).json;
+    expect((await req('POST', '/api/auth/logout', undefined, accessToken)).status).toBe(204);
+    expect((await req('GET', '/api/me', undefined, other.accessToken)).status).toBe(401);
+    expect((await req('POST', '/api/auth/refresh', { refreshToken })).status).toBe(401);
+  });
+
+  it('refuses oversized request bodies', async () => {
+    const { req } = await server();
+    const res = await req('POST', '/api/auth/register', { username: 'big', password: 'x'.repeat(100_000) });
+    expect(res).toEqual({ status: 413, json: { error: 'Request too large' } });
+  });
+
+  it('refuses requests without a valid token', async () => {
+    const { req } = await server();
+    expect((await req('GET', '/api/me')).status).toBe(401);
+    expect((await req('GET', '/api/me', undefined, 'forged')).status).toBe(401);
+  });
+});
+
+describe('worlds, members and invites', () => {
+  async function table() {
+    const s = await server();
+    const gm = (await s.register('gamemaster')).json.accessToken as string;
+    expect((await s.req('POST', '/api/worlds', { id: WORLD, name: 'Ashfall' }, gm)).status).toBe(201);
+    const invite = async (body: Record<string, unknown>) => (await s.req('POST', `/api/worlds/${WORLD}/invites`, body, gm)).json;
+    const join = async (username: string, token: string) => {
+      const reg = await s.register(username, { invite: token });
+      expect(reg.status).toBe(201);
+      const access = reg.json.accessToken as string;
+      return { access, accept: await s.req('POST', '/api/invites/accept', { token }, access), id: reg.json.user.id as string };
+    };
+    return { ...s, gm, invite, join };
+  }
+
+  it('puts a world online once, under its own id, with the caller as owner', async () => {
+    const { req, gm } = await table();
+    expect((await req('POST', '/api/worlds', { id: WORLD, name: 'Again' }, gm)).status).toBe(409);
+    expect((await req('POST', '/api/worlds', { id: 'not-an-id', name: 'X' }, gm)).status).toBe(400);
+    expect((await req('POST', '/api/worlds', { id: WORLD.replace('6', '7'), name: '' }, gm)).status).toBe(400);
+    expect((await req('GET', '/api/worlds', undefined, gm)).json).toEqual([{ id: WORLD, name: 'Ashfall', role: 'owner' }]);
+  });
+
+  it('invites a player who signs up with the link while sign-up is closed', async () => {
+    const { req, invite, join } = await table();
+    const inv = await invite({ role: 'player' });
+    expect(inv.url).toBe(`https://ws.example/invite/${inv.token}`);
+    const mara = await join('mara', inv.token);
+    expect(mara.accept.json).toEqual({ worldId: WORLD, role: 'player' });
+    expect((await req('GET', '/api/worlds', undefined, mara.access)).json).toEqual([{ id: WORLD, name: 'Ashfall', role: 'player' }]);
+    // single use by default
+    expect((await req('POST', '/api/auth/register', { username: 'third', password: PASSWORD, invite: inv.token })).status).toBe(403);
+  });
+
+  it('honours expiry, use counts and revocation, and never lists tokens', async () => {
+    const { req, gm, invite, join, tick } = await table();
+    const unlimited = await invite({ role: 'viewer', uses: null, expiresInHours: 1 });
+    await join('ana1', unlimited.token);
+    const b = await join('ben1', unlimited.token);
+    expect(b.accept.status).toBe(200);
+    expect((await req('POST', '/api/invites/accept', { token: unlimited.token }, b.access)).status).toBe(409);
+    const listed = (await req('GET', `/api/worlds/${WORLD}/invites`, undefined, gm)).json;
+    expect(JSON.stringify(listed)).not.toContain(unlimited.token);
+    const revoked = await invite({ role: 'player', uses: 5 });
+    await req('DELETE', `/api/worlds/${WORLD}/invites/${revoked.id}`, undefined, gm);
+    expect((await req('POST', '/api/invites/accept', { token: revoked.token }, b.access)).status).toBe(410);
+    tick(2 * 3_600_000);
+    const c = await req('POST', '/api/auth/register', { username: 'cid1', password: PASSWORD, invite: unlimited.token });
+    expect(c.status).toBe(403); // expired
+  });
+
+  it('validates invites and refuses inviting owners', async () => {
+    const { req, gm } = await table();
+    const bad = (body: unknown) => req('POST', `/api/worlds/${WORLD}/invites`, body, gm);
+    expect((await bad({ role: 'owner' })).status).toBe(400);
+    expect((await bad({ role: 'player', expiresInHours: 0 })).status).toBe(400);
+    expect((await bad({ role: 'player', uses: 0 })).status).toBe(400);
+    expect((await bad({ role: 'player', uses: 1.5 })).status).toBe(400);
+  });
+
+  it('lets only the owner manage members, invites and the world', async () => {
+    const { req, gm, invite, join, changes } = await table();
+    const mara = await join('mara', (await invite({ role: 'player' })).token);
+    expect((await req('POST', `/api/worlds/${WORLD}/invites`, { role: 'player' }, mara.access)).status).toBe(403);
+    expect((await req('PUT', `/api/worlds/${WORLD}/members/${mara.id}`, { role: 'gm' }, mara.access)).status).toBe(403);
+    expect((await req('DELETE', `/api/worlds/${WORLD}`, undefined, mara.access)).status).toBe(403);
+
+    expect((await req('PUT', `/api/worlds/${WORLD}/members/${mara.id}`, { role: 'gm' }, gm)).json).toEqual({ userId: mara.id, role: 'gm' });
+    expect(changes).toEqual([[WORLD, mara.id]]);
+    const members = (await req('GET', `/api/worlds/${WORLD}/members`, undefined, mara.access)).json;
+    expect(members.map((m: { username: string; role: string }) => [m.username, m.role])).toEqual([['gamemaster', 'owner'], ['mara', 'gm']]);
+    const ownerId = members.find((m: { role: string }) => m.role === 'owner').userId;
+    expect((await req('PUT', `/api/worlds/${WORLD}/members/${ownerId}`, { role: 'player' }, gm)).status).toBe(409);
+    expect((await req('PUT', `/api/worlds/${WORLD}/members/${mara.id}`, { role: 'owner' }, gm)).status).toBe(400);
+  });
+
+  it('lets members leave, keeps the owner, and hides worlds from non-members', async () => {
+    const { req, gm, invite, join, changes } = await table();
+    const mara = await join('mara', (await invite({ role: 'player' })).token);
+    const ownerId = (await req('GET', '/api/me', undefined, gm)).json.id;
+    expect((await req('DELETE', `/api/worlds/${WORLD}/members/${ownerId}`, undefined, gm)).status).toBe(409);
+    expect((await req('DELETE', `/api/worlds/${WORLD}/members/${mara.id}`, undefined, mara.access)).status).toBe(204);
+    expect((await req('GET', `/api/worlds/${WORLD}/members`, undefined, mara.access)).status).toBe(404);
+    expect(changes).toEqual([[WORLD, mara.id]]);
+  });
+
+  it('deletes a world with its members and invites', async () => {
+    const { db, req, gm, invite, changes } = await table();
+    await invite({ role: 'player' });
+    expect((await req('DELETE', `/api/worlds/${WORLD}`, undefined, gm)).status).toBe(204);
+    expect(changes).toEqual([[WORLD, null]]);
+    expect(await db.all('SELECT * FROM members')).toEqual([]);
+    expect(await db.all('SELECT * FROM invites')).toEqual([]);
+  });
+});
+
+describe('concurrency', () => {
+  it('serialises concurrent requests on the single connection', async () => {
+    const { register, req } = await server();
+    const admin = (await register('admin')).json.accessToken;
+    await req('PUT', '/api/admin/settings', { openSignup: true }, admin);
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => register(`user${i}`)));
+    expect(results.map((r) => r.status)).toEqual(Array(20).fill(201));
+    const clash = await Promise.all([register('same'), register('same')]);
+    expect(clash.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+});
