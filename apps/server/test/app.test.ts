@@ -276,6 +276,15 @@ describe('review fixes', () => {
     expect((await req('POST', '/api/invites/accept', { token: fresh.token }, p.accessToken)).json).toEqual({ worldId: WORLD, role: 'viewer' });
   });
 
+  it('accepts only real UUIDs as world ids and tags a taken id for re-keying', async () => {
+    const { req, owner } = await owned();
+    expect((await req('POST', '/api/worlds', { id: '-'.repeat(36), name: 'X' }, owner)).status).toBe(400);
+    expect((await req('POST', '/api/worlds', { id: WORLD.toUpperCase(), name: 'X' }, owner)).status).toBe(400);
+    expect(await req('POST', '/api/worlds', { id: WORLD, name: 'X' }, owner)).toEqual({
+      status: 409, json: { error: 'This world is already on this server', code: 'world_id_taken' },
+    });
+  });
+
   it('consumes the invite at sign-up: a 1-use invite admits exactly one account', async () => {
     const { req, register, invite } = await owned();
     const { token } = await invite({ role: 'viewer', uses: 1 });

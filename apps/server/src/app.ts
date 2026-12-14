@@ -29,7 +29,7 @@ export interface ServerOptions {
 }
 
 const USERNAME = /^[a-z0-9_.-]{3,32}$/i;
-const WORLD_ID = /^[0-9a-f-]{36}$/;
+const WORLD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 1024;
 
@@ -241,7 +241,8 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       await db.run("INSERT INTO members (world_id, user_id, role) VALUES (?, ?, 'owner')", [id, c.get('user').id]);
       return true;
     });
-    return created ? c.json({ id, name, role: 'owner' }, 201) : fail(c, 409, 'This world is already on this server');
+    // the code lets the client give its local world a new id and try again
+    return created ? c.json({ id, name, role: 'owner' }, 201) : c.json({ error: 'This world is already on this server', code: 'world_id_taken' }, 409);
   });
 
   authed.delete('/worlds/:id', async (c) => {
