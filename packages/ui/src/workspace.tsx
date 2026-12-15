@@ -4,6 +4,7 @@ import * as C from '@worldstack/core';
 import type { Mirror, WorldStore } from '@worldstack/storage';
 import type { WorldSync } from '@worldstack/sync-client';
 import type { Run } from './index.js';
+import { BattleMapView } from './battlemap.js';
 import { Icon } from './icon.js';
 import { Page } from './page.js';
 import { Settings } from './settings.js';
@@ -38,6 +39,8 @@ export function Workspace(props: Props) {
   const [nav, toggleNav] = useState(layout === 'Normal');
   const [links, toggleLinks] = useState(true);
   const [selectedMap, setMap] = useState('');
+  const [battles, setBattles] = useState<C.BattleMap[]>([]);
+  const [battle, setBattle] = useState('');
   const [drawer, showDrawer] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -117,6 +120,32 @@ export function Workspace(props: Props) {
     if (previous && previous !== map?.id && !tabs.includes(previous)) world.releaseEntity(previous);
     previousMap.current = map?.id;
   }, [map?.id, tabs, world]);
+  // Battle maps are local rows, not Yjs docs, so the workspace holds the list and updates it after each write.
+  useEffect(() => {
+    let live = true;
+    run(async () => {
+      const list = await world.listBattleMaps();
+      if (live) setBattles(list);
+    });
+    return () => {
+      live = false;
+    };
+  }, [world]);
+  // GM screen only: players never get battle map controls, even for their own local copy.
+  const local = !restricted && world.health.ok && world.access === 'readwrite';
+  const active = battles.find((b) => b.id === battle);
+  function saveBattle(next: C.BattleMap) {
+    setBattles((list) => list.map((b) => (b.id === next.id ? next : b)));
+    run(() => world.saveBattleMap(next));
+  }
+  function removeBattle(target: C.BattleMap) {
+    if (!confirm(`Delete battle map "${target.name}"? This can't be undone.`)) return;
+    run(async () => {
+      await world.deleteBattleMap(target.id);
+      setBattles((list) => list.filter((b) => b.id !== target.id));
+      setBattle('');
+    });
+  }
   function matches(e: C.IndexEntry) {
     return !query || (manager ? hits.includes(e.id) : e.name.toLowerCase().includes(query.toLowerCase()));
   }
@@ -130,6 +159,7 @@ export function Workspace(props: Props) {
     document.startViewTransition(() => flushSync(change));
   }
   function selectMap(id: string) {
+    setBattle('');
     setMap(id);
     hideDrawer();
     if (layout !== 'Normal') toggleNav(false);
@@ -365,6 +395,30 @@ export function Workspace(props: Props) {
               </button>
             ))}
           {!maps.length && !query && <p>No maps yet</p>}
+          <div className="row section-label">
+            <small>Battle maps</small>
+            {local && (
+              <button title="New battle map" onClick={() => setPanel('New battle map')}>
+                <Icon name="plus" />
+              </button>
+            )}
+          </div>
+          {battles
+            .filter((b) => !query || b.name.toLowerCase().includes(query.toLowerCase()))
+            .map((b) => (
+              <button
+                key={b.id}
+                className={active?.id === b.id ? 'active' : ''}
+                onClick={() => {
+                  setBattle(b.id);
+                  hideDrawer();
+                  if (layout !== 'Normal') toggleNav(false);
+                }}
+              >
+                <Icon name="shield" />
+                {b.name}
+              </button>
+            ))}
           <div className="section-label">
             <small>Entities</small>
             <button
@@ -499,7 +553,9 @@ export function Workspace(props: Props) {
         >
           <Icon name={focus ? 'shrink' : 'expand'} />
         </button>
-        {map ? (
+        {active ? (
+          <BattleMapView key={active.id} ctx={ctx} map={active} save={saveBattle} remove={() => removeBattle(active)} />
+        ) : map ? (
           <>
             <Page key={map.id} entry={map} ctx={ctx} dismiss={dismiss} links={false} canvas />
             <button
@@ -690,6 +746,43 @@ export function Workspace(props: Props) {
               placeholder={panel === 'New map' ? 'Map name' : 'Entity name'}
             />
             <button className="primary">{panel === 'New map' ? 'Create map' : 'Create entity'}</button>
+          </form>
+        )}
+        {panel === 'New battle map' && local && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              const file = f.get('image');
+              run(async () => {
+                if (!(file instanceof File) || !/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 16 * 1024 * 1024)
+                  throw Error('Choose a PNG, JPEG or WebP up to 16 MiB');
+                const url = URL.createObjectURL(file);
+                try {
+                  const image = new Image();
+                  image.src = url;
+                  await image.decode();
+                } finally {
+                  URL.revokeObjectURL(url);
+                }
+                const hash = await world.putAsset(new Uint8Array(await file.arrayBuffer()), file.type.slice(6));
+                const created: C.BattleMap = {
+                  id: C.newId(), name: String(f.get('name')).trim(), image: hash, tags: [], grid: null, tokens: [],
+                };
+                await world.saveBattleMap(created);
+                setBattles((list) => [...list, created].sort((a, b) => a.name.localeCompare(b.name)));
+                setBattle(created.id);
+                setPanel('');
+              });
+            }}
+          >
+            <p>Kept on this computer only. Players never see battle maps.</p>
+            <input required autoFocus name="name" maxLength={200} placeholder="Battle map name" />
+            <label>
+              Image
+              <input required type="file" name="image" aria-label="Battle map image" accept="image/png,image/jpeg,image/webp" />
+            </label>
+            <button className="primary">Create battle map</button>
           </form>
         )}
         {panel === 'World' && (
