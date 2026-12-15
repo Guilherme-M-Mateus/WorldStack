@@ -17,15 +17,61 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const isText = (v: unknown, max = 1000): v is string => typeof v === 'string' && v.length <= max;
 const isStringList = (v: unknown, max = 10_000): v is string[] => Array.isArray(v) && v.length <= max && v.every((x) => isText(x));
 
-/** Roots a doc may contain; anything else was not written by WorldStack. */
+/** A single value in a map root (its JSON) may be at most this big. */
+const MAX_VALUE_JSON = 1_000_000;
+const MAX_RICH_TEXT_DEPTH = 32;
+const MAX_RICH_TEXT_NODES = 100_000;
+
+/** Whether a type holds list content that is still there (the app never writes list content into a map root). */
+function hasListContent(type: Y.AbstractType<any>): boolean {
+  for (let item = type._start; item; item = item.right) if (!item.deleted) return true;
+  return false;
+}
+const hasMapContent = (type: Y.AbstractType<any>) => [...type._map.values()].some((item) => !item.deleted);
+
+/** Rich text may only hold elements and text, nested at most 32 deep, at most 100 000 nodes. */
+function checkRichText(root: Y.XmlFragment, name: string): string[] {
+  if (hasMapContent(root)) return [`root "${name}" must be rich text`];
+  let nodes = 0;
+  const walk = (parent: Y.XmlFragment, depth: number): string | undefined => {
+    for (const child of parent.toArray()) {
+      if (++nodes > MAX_RICH_TEXT_NODES) return 'too much rich text';
+      if (child instanceof Y.XmlText) continue;
+      if (!(child instanceof Y.XmlElement)) return 'rich text may only hold elements and text';
+      if (depth > MAX_RICH_TEXT_DEPTH) return 'rich text nested too deeply';
+      const problem = walk(child, depth + 1);
+      if (problem) return problem;
+    }
+    return undefined;
+  };
+  const problem = walk(root, 1);
+  return problem ? [`${name}: ${problem}`] : [];
+}
+
+/** Roots a doc may contain; anything else was not written by WorldStack. Also checks each root's content shape. */
 function checkRoots(doc: Y.Doc, allowed: Record<string, 'map' | 'xml'>): string[] {
   const out: string[] = [];
   for (const [name, type] of doc.share) {
     const want = allowed[name];
-    if (!want) out.push(`unexpected root "${name}"`);
-    // roots created by a remote update arrive as AbstractType until first accessed with a getter
-    else if (want === 'map' && !(type instanceof Y.Map) && type.constructor !== Y.AbstractType) out.push(`root "${name}" must be a map`);
-    else if (want === 'xml' && !(type instanceof Y.XmlFragment) && type.constructor !== Y.AbstractType) out.push(`root "${name}" must be rich text`);
+    if (!want) {
+      out.push(`unexpected root "${name}"`);
+      continue;
+    }
+    // roots created by a remote update arrive as AbstractType until first accessed with a getter (which converts them)
+    const untyped = type.constructor === Y.AbstractType;
+    if (want === 'xml') {
+      if (!untyped && !(type instanceof Y.XmlFragment)) out.push(`root "${name}" must be rich text`);
+      else out.push(...checkRichText(doc.getXmlFragment(name), name));
+      continue;
+    }
+    if ((!untyped && !(type instanceof Y.Map)) || hasListContent(type)) {
+      out.push(`root "${name}" must be a map`);
+      continue;
+    }
+    for (const [key, v] of doc.getMap<unknown>(name)) {
+      const json = JSON.stringify(v instanceof Y.AbstractType ? v.toJSON() : v);
+      if (json !== undefined && json.length > MAX_VALUE_JSON) out.push(`${name} ${key}: value over 1 MB`);
+    }
   }
   return out;
 }

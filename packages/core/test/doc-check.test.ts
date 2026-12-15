@@ -11,6 +11,17 @@ const received = (doc: Y.Doc): Y.Doc => {
   Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
   return copy;
 };
+/** Applies to `doc` what a hand-made client wrote with its own getters (e.g. list content where the app keeps a map). */
+const foreign = (doc: Y.Doc, write: (raw: Y.Doc) => void) => {
+  const raw = new Y.Doc();
+  write(raw);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(raw));
+};
+const nested = (depth: number): Y.XmlElement => {
+  const el = new Y.XmlElement('blockquote');
+  if (depth > 1) el.insert(0, [nested(depth - 1)]);
+  return el;
+};
 const d = (day: number) => ({ day, precision: 'day' as const, circa: false });
 
 function realWorld() {
@@ -55,6 +66,8 @@ describe('checkIndexDoc', () => {
     }],
     ['a calendar stored under another id', (i: Y.Doc) => i.getMap('calendars').set('other', { ...CALENDAR_TEMPLATES[2]!, id: 'x' })],
     ['a garbage campaign date', (i: Y.Doc) => i.getMap('meta').set('campaignDate', '412')],
+    ['list content in a map root', (i: Y.Doc) => foreign(i, (raw) => raw.getArray('entities').push([1]))],
+    ['a value over 1 MB', (i: Y.Doc) => [...i.getMap<Y.Map<unknown>>('entities').values()][0]!.set('notes', 'x'.repeat(1_000_000))],
   ])('rejects %s', (_, corrupt) => {
     const { index } = realWorld();
     corrupt(index);
@@ -78,6 +91,16 @@ describe('checkEntityDoc', () => {
     expect(checkEntityDoc(new Y.Doc(), id)).toEqual([]);
   });
 
+  it('accepts rich text 32 deep, and list content that was deleted again', () => {
+    const { doc, id } = realWorld();
+    entityBody(doc).insert(0, [nested(32)]);
+    foreign(doc, (raw) => {
+      raw.getArray('meta').push(['x']);
+      raw.getArray('meta').delete(0, 1);
+    });
+    expect(checkEntityDoc(received(doc), id)).toEqual([]);
+  });
+
   it.each([
     ['another entity\'s meta', (doc: Y.Doc) => doc.getMap('meta').set('id', 'someone-else')],
     ['an unknown root', (doc: Y.Doc) => doc.getArray('junk').push([1])],
@@ -87,6 +110,13 @@ describe('checkEntityDoc', () => {
     ['a malformed timeline', (doc: Y.Doc) => doc.getMap('fields').set('f', { timeline: [{ from: 'x', value: 1 }] })],
     ['an oversized timeline', (doc: Y.Doc) => doc.getMap('fields').set('f', { timeline: Array.from({ length: 1001 }, () => ({ value: 1 })) })],
     ['a non-text attention note', (doc: Y.Doc) => doc.getMap('attention').set('f', { x: 1 })],
+    ['list content in a map root', (doc: Y.Doc) => foreign(doc, (raw) => raw.getArray('meta').push(['x', 1]))],
+    ['plain values in the body', (doc: Y.Doc) => foreign(doc, (raw) => raw.getArray('body').push(['not xml', 42, { evil: true }]))],
+    ['map content on the body', (doc: Y.Doc) => foreign(doc, (raw) => raw.getMap('body').set('a', 1))],
+    ['a map type inside the body', (doc: Y.Doc) => entityBody(doc).insert(0, [new Y.XmlHook('widget') as never])],
+    ['rich text nested over 32 deep', (doc: Y.Doc) => entityBody(doc).insert(0, [nested(33)])],
+    ['over 100 000 rich text nodes', (doc: Y.Doc) => entityBody(doc).insert(0, Array.from({ length: 100_001 }, () => new Y.XmlText('')))],
+    ['a field value over 1 MB', (doc: Y.Doc) => doc.getMap('fields').set('f', { nested: 'x'.repeat(1_000_000) })],
   ])('rejects %s', (_, corrupt) => {
     const { doc, id } = realWorld();
     corrupt(doc);
