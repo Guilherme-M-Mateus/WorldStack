@@ -311,6 +311,27 @@ describe('validating incoming updates', () => {
     expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.store.pendingStructs)).toBeNull();
   });
 
+  it('refuses pending structs in documents without structural checks (journal) too', async () => {
+    const t = await table();
+    const gm = t.s.connect(`${W}/journal`, t.gm.token);
+    await gm.ready();
+    gm.doc.getText('t').insert(0, 'Day 1. ');
+    await until(async () => (await t.s.serverDoc(`${W}/journal`, (d) => d.getText('t').toString())) === 'Day 1. ');
+    const mine = t.s.connect(`${W}/journal`, t.player.token);
+    await mine.ready();
+    const forged = new Y.Doc();
+    forged.clientID = gm.doc.clientID; // the player writes as the GM, one step past what the server has seen
+    Y.applyUpdate(forged, await t.s.serverDoc(`${W}/journal`, (d) => Y.encodeStateAsUpdate(d)));
+    forged.getText('t').insert(7, 'gap'); // never sent
+    const sv = Y.encodeStateVector(forged);
+    forged.getText('t').insert(10, 'PLANTED');
+    mine.provider.documentUpdateHandler(Y.encodeStateAsUpdate(forged, sv), null);
+    expect(await mine.rejected()).toContain('depends on changes');
+    gm.doc.getText('t').insert(7, 'Day 2.'); // the GM's next clock would have filled the gap
+    await until(async () => (await t.s.serverDoc(`${W}/journal`, (d) => d.getText('t').toString())) === 'Day 1. Day 2.');
+    expect(await t.s.serverDoc(`${W}/journal`, (d) => d.store.pendingStructs)).toBeNull();
+  });
+
   it('applies nothing queued behind a refused update', async () => {
     const t = await table();
     const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);

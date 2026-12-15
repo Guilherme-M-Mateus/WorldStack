@@ -12,6 +12,7 @@ import type { Role } from './app.js';
 import { tokenHash } from './auth.js';
 import { docAccess, parseDocName } from './docs.js';
 import type { Access, DocName } from './docs.js';
+import { leavesPending } from './pending.js';
 import { WorldDocs } from './world-docs.js';
 
 /**
@@ -294,6 +295,14 @@ export function createSync(opts: SyncOptions): Sync {
       connection.readOnly = access === 'read';
       if (connection.readOnly) return; // spend nothing on it
       if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) return reject(connection, 'update too large');
+      // every kind, including those without structural checks; O(update)
+      let pending: boolean;
+      try {
+        pending = leavesPending(document, payload);
+      } catch {
+        return reject(connection, 'malformed update');
+      }
+      if (pending) return reject(connection, 'update depends on changes the server does not have');
       const check =
         doc.kind === 'index' || doc.kind === 'gm-index'
           ? checkIndexDoc
