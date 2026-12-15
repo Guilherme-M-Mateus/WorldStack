@@ -50,7 +50,7 @@ async function table(opts: StartOptions = {}) {
     Y.applyUpdate(c.doc, Y.encodeStateAsUpdate(e.doc));
   }
   await until(async () => (await s.serverDoc(`${W}/entity/${corin.entry.id}`, (d) => d.getMap('meta').get('name'))) === 'Corin');
-  return { s, owner: { token: owner.accessToken as string, id: owner.user.id as string }, gm, player, viewer, aria: aria.entry.id, corin: corin.entry.id, titleField: character.fields[0]!.id, typeId: character.id };
+  return { s, ownerIndex: index, owner: { token: owner.accessToken as string, id: owner.user.id as string }, gm, player, viewer, aria: aria.entry.id, corin: corin.entry.id, titleField: character.fields[0]!.id, typeId: character.id };
 }
 
 describe('sync basics', () => {
@@ -269,6 +269,31 @@ describe('validating incoming updates', () => {
     await entity.ready();
     entity.doc.getMap('fields').set(t.titleField, 'Harbourmaster');
     await until(async () => (await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))) === 'Harbourmaster');
+  });
+});
+
+describe('failures', () => {
+  it('logs a failure to mirror an entity into the index instead of crashing', async () => {
+    let failIndex = false;
+    const t = await table({ platform: gatedPlatform((params) => (failIndex && params?.includes(`${W}/index`) ? Promise.reject(new Error('disk on fire')) : null)) });
+    const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
+    await entity.ready();
+    t.ownerIndex.provider.destroy();
+    await until(() => !t.s.sync.hocuspocus.documents.has(`${W}/index`));
+    failIndex = true;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      entity.doc.getMap('meta').set('name', 'Corin the Bold');
+      await until(() => logged.mock.calls.some((args) => String(args).includes('disk on fire')));
+      await settle();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      logged.mockRestore();
+    }
   });
 });
 

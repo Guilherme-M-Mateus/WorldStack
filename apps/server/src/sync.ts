@@ -233,18 +233,23 @@ export function createSync(opts: SyncOptions): Sync {
       }
     },
 
+    // Hocuspocus doesn't await onChange: a rejection here would be unhandled and end the process.
     async onChange({ documentName, document }) {
-      const doc = parseDocName(documentName);
-      if (doc?.kind !== 'entity') return;
-      // Players can't write the index, so the server mirrors an entity's name, type and existence into it.
-      const meta = document.getMap<unknown>('meta').toJSON();
-      if (typeof meta.id !== 'string') return; // not written yet
-      const loaded = hocuspocus.documents.get(`${doc.world}/index`);
-      const entry = loaded?.getMap<Y.Map<unknown>>('entities').get(doc.id!);
-      if (entry && entry.get('name') === meta.name && entry.get('typeId') === meta.typeId && sameJson(entry.get('exists'), meta.exists)) return;
-      await withIndex(doc.world, (index) => {
-        if (index.getMap('entities').has(doc.id!)) syncEntry(index, document);
-      });
+      try {
+        const doc = parseDocName(documentName);
+        if (doc?.kind !== 'entity') return;
+        // Players can't write the index, so the server mirrors an entity's name, type and existence into it.
+        const meta = document.getMap<unknown>('meta').toJSON();
+        if (typeof meta.id !== 'string') return; // not written yet
+        const loaded = hocuspocus.documents.get(`${doc.world}/index`);
+        const entry = loaded?.getMap<Y.Map<unknown>>('entities').get(doc.id!);
+        if (entry && entry.get('name') === meta.name && entry.get('typeId') === meta.typeId && sameJson(entry.get('exists'), meta.exists)) return;
+        await withIndex(doc.world, (index) => {
+          if (index.getMap('entities').has(doc.id!)) syncEntry(index, document);
+        });
+      } catch (e) {
+        console.error('Could not mirror an entity into the index', documentName, e);
+      }
     },
   };
 

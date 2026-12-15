@@ -29,10 +29,10 @@ export interface StartOptions {
 }
 
 /**
- * Wraps the platform so every read of a world document database first waits for `gate()` (when it returns a promise):
- * lets tests hold a document mid-load.
+ * Wraps the platform so every read of a world document database first waits for `gate(params)` (when it returns a
+ * promise): lets tests hold a document mid-load, or fail its load.
  */
-export function gatedPlatform(gate: () => Promise<void> | null | undefined, base: Platform = nodePlatform): Platform {
+export function gatedPlatform(gate: (params?: Parameters<Db['all']>[1]) => Promise<void> | null | undefined, base: Platform = nodePlatform): Platform {
   return {
     fs: base.fs,
     async openDb(path) {
@@ -43,7 +43,7 @@ export function gatedPlatform(gate: () => Promise<void> | null | undefined, base
         run: (sql, params) => db.run(sql, params),
         close: () => db.close(),
         async all<T>(sql: string, params?: Parameters<Db['all']>[1]) {
-          await gate();
+          await gate(params);
           return db.all<T>(sql, params);
         },
       };
