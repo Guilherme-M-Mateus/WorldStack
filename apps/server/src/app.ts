@@ -24,12 +24,33 @@ export interface ServerOptions {
   /** Base URL people open, used to build invite links. */
   publicUrl: string;
   now?: () => number;
-  /** Called after a member's role changes or they lose access, so live connections can be closed (plan 5b). */
-  onAccessChange?: (worldId: string, userId: string | null) => void;
+  /**
+   * Called after a member's role changes or they lose access, so live connections can be closed (plan 5b); with
+   * userId null the world was deleted, and the API waits for the hook (its documents are deleted).
+   */
+  onAccessChange?: (worldId: string, userId: string | null) => void | Promise<void>;
   /** Called after every session of a user ends (logout, or a stolen refresh token), so live connections can be closed (plan 5b). */
   onSessionsRevoked?: (userId: string) => void;
   /** Defaults to argon2id (auth.ts); tests can count calls. */
   hashPassword?: (password: string) => Promise<string>;
+  /** The queue every server-database step runs on; share it with the sync server so their steps never interleave. */
+  queue?: Queue;
+  /** Called after a member turns "GM can read my notes" on or off, so GMs reading them can be disconnected (plan 5b). */
+  onNotesShareChange?: (worldId: string, userId: string) => void;
+}
+
+/** The signed-in user an access token belongs to, if it is valid now. Run it on the server queue. */
+export function lookupAccessToken(db: Db, token: string, now: number): Promise<User | undefined> {
+  return lookupAccessTokenHash(db, tokenHash(token), now);
+}
+
+/** Same, by the token's hash (what the sync server keeps to re-check open connections). */
+export async function lookupAccessTokenHash(db: Db, hash: string, now: number): Promise<User | undefined> {
+  const [row] = await db.all<{ id: string; username: string; is_admin: number }>(
+    "SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.kind = 'access' AND s.expires > ?",
+    [hash, now],
+  );
+  return row && { id: row.id, username: row.username, isAdmin: row.is_admin === 1 };
 }
 
 const USERNAME = /^[a-z0-9_.-]{3,32}$/i;
@@ -62,7 +83,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const { db } = opts;
   const now = opts.now ?? Date.now;
   // One connection: every database step runs in order so transactions from concurrent requests never interleave.
-  const queue = new Queue();
+  const queue = opts.queue ?? new Queue();
   const run = <T>(fn: () => Promise<T>) => queue.run(fn);
   const tx = <T>(fn: () => Promise<T>) =>
     run(async () => {
@@ -82,15 +103,16 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
   const hash = opts.hashPassword ?? hashPassword;
   /** Hooks run after the change is committed: a failing hook is logged, never turned into a 500. */
-  const safely = (hook: () => void) => {
+  const safely = async (hook: () => void | Promise<void>) => {
     try {
-      hook();
+      await hook();
     } catch (e) {
       console.error(e);
     }
   };
   const accessChanged = (worldId: string, userId: string | null) => safely(() => opts.onAccessChange?.(worldId, userId));
   const sessionsRevoked = (userId: string) => safely(() => opts.onSessionsRevoked?.(userId));
+  const notesShareChanged = (worldId: string, userId: string) => safely(() => opts.onNotesShareChange?.(worldId, userId));
 
   /** `started`: when the sign-in this session continues happened (a refresh carries it forward). */
   async function issue(userId: string, started = now()) {
@@ -241,16 +263,9 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const authed = new Hono<Env>();
   authed.use(async (c, next) => {
     const m = /^Bearer (\S+)$/.exec(c.req.header('authorization') ?? '');
-    const row = m
-      ? await run(() =>
-          one<{ id: string; username: string; is_admin: number }>(
-            "SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.kind = 'access' AND s.expires > ?",
-            [tokenHash(m[1]!), now()],
-          ),
-        )
-      : undefined;
-    if (!row) return fail(c, 401, 'Sign in first');
-    c.set('user', userOf(row));
+    const user = m ? await run(() => lookupAccessToken(db, m[1]!, now())) : undefined;
+    if (!user) return fail(c, 401, 'Sign in first');
+    c.set('user', user);
     await next();
   });
 
@@ -303,7 +318,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       await requireRole(id, c.get('user').id, 'Only the owner can delete a world');
       await db.run('DELETE FROM worlds WHERE id = ?', [id]);
     });
-    accessChanged(id, null);
+    await accessChanged(id, null);
     return c.body(null, 204);
   });
 
@@ -312,7 +327,11 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     return c.json(
       await run(async () => {
         await requireRole(id, c.get('user').id);
-        return db.all('SELECT u.id AS userId, u.username, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.world_id = ? ORDER BY u.username', [id]);
+        const rows = await db.all<{ userId: string; username: string; role: Role; notesShared: number }>(
+          'SELECT u.id AS userId, u.username, m.role, m.notes_shared AS notesShared FROM members m JOIN users u ON u.id = m.user_id WHERE m.world_id = ? ORDER BY u.username',
+          [id],
+        );
+        return rows.map((r) => ({ ...r, notesShared: r.notesShared === 1 }));
       }),
     );
   });
@@ -405,6 +424,21 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     if (result === 'gone') return fail(c, 410, 'This invite has expired or been used up');
     if (result === 'member') return fail(c, 409, 'You are already in this world');
     return c.json(result);
+  });
+
+  /** A member's own settings in a world. */
+  authed.put('/worlds/:id/me', async (c) => {
+    const id = c.req.param('id');
+    const me = c.get('user').id;
+    const b = await body(c);
+    if (typeof b?.notesShared !== 'boolean') return fail(c, 400, 'notesShared must be true or false');
+    const notesShared = b.notesShared;
+    await tx(async () => {
+      await requireRole(id, me);
+      await db.run('UPDATE members SET notes_shared = ? WHERE world_id = ? AND user_id = ?', [notesShared ? 1 : 0, id, me]);
+    });
+    notesShareChanged(id, me);
+    return c.json({ notesShared });
   });
 
   app.route('/api', authed);

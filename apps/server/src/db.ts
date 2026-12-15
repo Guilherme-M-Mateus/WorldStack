@@ -1,7 +1,7 @@
 import type { Db } from '@worldstack/storage';
 
 /** Bump with a new step below whenever the server's SQLite layout changes. */
-export const SERVER_DB_VERSION = 1;
+export const SERVER_DB_VERSION = 2;
 
 const V1 = `
 CREATE TABLE users (
@@ -49,8 +49,11 @@ CREATE TABLE removed (
 );
 `;
 
+/** "GM can read my notes" (features spec §B), off by default. */
+const V2 = `ALTER TABLE members ADD COLUMN notes_shared INTEGER NOT NULL DEFAULT 0;`;
+
 /** STEPS[v] upgrades layout v to v + 1. */
-const STEPS = [V1];
+const STEPS = [V1, V2];
 
 /** Prepares the server database connection and brings its layout up to SERVER_DB_VERSION. */
 export async function migrateServer(db: Db): Promise<void> {
