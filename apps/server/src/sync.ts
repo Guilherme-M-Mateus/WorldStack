@@ -228,6 +228,7 @@ export function createSync(opts: SyncOptions): Sync {
   const lastLogged = new Map<string, number>();
   function reject(conn: Connection<SyncContext>, reason: string): void {
     conn.readOnly = true;
+    reason = reason.length > 500 ? `${reason.slice(0, 499)}…` : reason; // problems can be many and each carries client-chosen names
     conn.sendStateless(JSON.stringify({ type: 'rejected', reason }));
     conn.close({ code: 1000, reason: 'Update rejected' }); // the document only; the socket and its other documents stay
     const t = Date.now();

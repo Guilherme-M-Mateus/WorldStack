@@ -347,6 +347,16 @@ describe('validating incoming updates', () => {
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.store.pendingStructs)).toBeNull();
   });
 
+  it('caps the rejection reason at 500 characters', async () => {
+    const t = await table();
+    const gm = t.s.connect(`${W}/entity/${t.aria}`, t.gm.token);
+    await gm.ready();
+    gm.doc.getArray('x'.repeat(2000)).push([1]); // the reason names the unknown root
+    const reason = await gm.rejected();
+    expect(reason.length).toBe(500);
+    expect(reason.endsWith('…')).toBe(true);
+  });
+
   it('applies nothing queued behind a refused update', async () => {
     const t = await table();
     const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
