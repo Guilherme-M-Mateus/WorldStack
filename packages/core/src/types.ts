@@ -32,7 +32,7 @@ function readType(t: YMap): TypeDef {
   };
 }
 
-const OPTION_KEYS: Partial<Record<FieldKind, readonly string[]>> = { select: ['choices'], link: ['many', 'allowedTypes'] };
+export const OPTION_KEYS: Partial<Record<FieldKind, readonly string[]>> = { select: ['choices'], link: ['many', 'allowedTypes'] };
 
 /** Definitions may come from untrusted clients (sync server), so check shapes, not just TypeScript types. */
 function checkField(index: Y.Doc, kind: FieldKind, label: unknown, options: unknown): void {

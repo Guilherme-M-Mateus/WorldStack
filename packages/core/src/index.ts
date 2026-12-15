@@ -13,3 +13,4 @@ export * from './calendars.js';
 export * from './time.js';
 export * from './changes.js';
 export * from './blocks.js';
+export * from './doc-check.js';

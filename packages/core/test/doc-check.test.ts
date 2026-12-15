@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import {
+  CALENDAR_TEMPLATES, addCalendar, checkEntityDoc, checkIndexDoc, createEntity, entityBody, entityMeta,
+  installDefaultTemplates, initWorld, recordChange, setCampaignDate, setExistence, setField,
+} from '../src/index.js';
+
+/** What the server sees: a fresh doc rebuilt from the bytes a client sent. */
+const received = (doc: Y.Doc): Y.Doc => {
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+  return copy;
+};
+const d = (day: number) => ({ day, precision: 'day' as const, circa: false });
+
+function realWorld() {
+  const index = new Y.Doc();
+  initWorld(index, { name: 'Ashfall' });
+  const [character] = installDefaultTemplates(index);
+  addCalendar(index, CALENDAR_TEMPLATES[0]!);
+  setCampaignDate(index, d(400));
+  const { doc } = createEntity(index, character!.id, 'Aria');
+  setField(index, doc, character!.fields.find((f) => f.label === 'Title')!.id, 'Tide-Reader');
+  recordChange(index, doc, character!.fields.find((f) => f.label === 'Title')!.id, 'Queen', d(410));
+  setExistence(index, doc, { from: d(312) });
+  const p = new Y.XmlElement('paragraph');
+  p.insert(0, [new Y.XmlText('Heir of the drowned estates')]);
+  entityBody(doc).insert(0, [p]);
+  return { index, doc, id: entityMeta(doc).id };
+}
+
+describe('checkIndexDoc', () => {
+  it('accepts everything the app writes, and an empty doc', () => {
+    expect(checkIndexDoc(received(realWorld().index))).toEqual([]);
+    expect(checkIndexDoc(new Y.Doc())).toEqual([]);
+  });
+
+  it.each([
+    ['an unknown root', (i: Y.Doc) => i.getMap('junk').set('x', 1)],
+    ['a bad field kind', (i: Y.Doc) => {
+      const t = [...i.getMap<Y.Map<unknown>>('types').values()][0]!;
+      (t.get('fields') as Y.Array<Y.Map<unknown>>).get(0).set('kind', 'script');
+    }],
+    ['an option on the wrong kind', (i: Y.Doc) => {
+      const t = [...i.getMap<Y.Map<unknown>>('types').values()][0]!;
+      (t.get('fields') as Y.Array<Y.Map<unknown>>).get(0).set('options', { choices: ['x'] });
+    }],
+    ['a plain-value type', (i: Y.Doc) => i.getMap('types').set('t1', { name: 'x' })],
+    ['a numeric entity name', (i: Y.Doc) => [...i.getMap<Y.Map<unknown>>('entities').values()][0]!.set('name', 5)],
+    ['malformed owners', (i: Y.Doc) => [...i.getMap<Y.Map<unknown>>('entities').values()][0]!.set('owners', [1, 2])],
+    ['a garbage existence range', (i: Y.Doc) => [...i.getMap<Y.Map<unknown>>('entities').values()][0]!.set('exists', { from: 'soon' })],
+    ['an invalid calendar', (i: Y.Doc) => {
+      const [id] = [...i.getMap('calendars').keys()];
+      i.getMap('calendars').set(id!, { id, name: 'Broken', segments: [{ name: 'A', days: 0 }], weekdays: [], eras: [], moons: [], epoch: 0 });
+    }],
+    ['a calendar stored under another id', (i: Y.Doc) => i.getMap('calendars').set('other', { ...CALENDAR_TEMPLATES[2]!, id: 'x' })],
+    ['a garbage campaign date', (i: Y.Doc) => i.getMap('meta').set('campaignDate', '412')],
+  ])('rejects %s', (_, corrupt) => {
+    const { index } = realWorld();
+    corrupt(index);
+    expect(checkIndexDoc(received(index)).length).toBeGreaterThan(0);
+  });
+
+  it('tolerates allowedTypes naming a type that no longer exists (a concurrent removal)', () => {
+    const { index } = realWorld();
+    const t = [...index.getMap<Y.Map<unknown>>('types').values()].find((x) => x.get('name') === 'Character')!;
+    const faction = (t.get('fields') as Y.Array<Y.Map<unknown>>).toArray().find((f) => f.get('label') === 'Faction')!;
+    faction.set('options', { many: true, allowedTypes: ['gone'] });
+    expect(checkIndexDoc(received(index))).toEqual([]);
+  });
+});
+
+describe('checkEntityDoc', () => {
+  it('accepts everything the app writes, an empty doc, and values that only conflict with their field', () => {
+    const { doc, id } = realWorld();
+    doc.getMap('fields').set('some-field', 'text where a number belongs'); // flagged by attentionFields, not rejected
+    expect(checkEntityDoc(received(doc), id)).toEqual([]);
+    expect(checkEntityDoc(new Y.Doc(), id)).toEqual([]);
+  });
+
+  it.each([
+    ['another entity\'s meta', (doc: Y.Doc) => doc.getMap('meta').set('id', 'someone-else')],
+    ['an unknown root', (doc: Y.Doc) => doc.getArray('junk').push([1])],
+    ['a numeric name', (doc: Y.Doc) => doc.getMap('meta').set('name', 7)],
+    ['a garbage existence range', (doc: Y.Doc) => doc.getMap('meta').set('exists', { from: 1 })],
+    ['a nested Yjs type as a value', (doc: Y.Doc) => doc.getMap('fields').set('f', new Y.Map())],
+    ['a malformed timeline', (doc: Y.Doc) => doc.getMap('fields').set('f', { timeline: [{ from: 'x', value: 1 }] })],
+    ['an oversized timeline', (doc: Y.Doc) => doc.getMap('fields').set('f', { timeline: Array.from({ length: 1001 }, () => ({ value: 1 })) })],
+    ['a non-text attention note', (doc: Y.Doc) => doc.getMap('attention').set('f', { x: 1 })],
+  ])('rejects %s', (_, corrupt) => {
+    const { doc, id } = realWorld();
+    corrupt(doc);
+    expect(checkEntityDoc(received(doc), id).length).toBeGreaterThan(0);
+  });
+});
