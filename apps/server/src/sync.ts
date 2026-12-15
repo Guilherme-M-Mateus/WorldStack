@@ -90,9 +90,15 @@ export function createSync(opts: SyncOptions): Sync {
     }
   }
 
+  /** Reads the world index: the loaded document when there is one (no transaction needed to read), else through withIndex. */
+  async function readIndex<T>(world: string, fn: (index: Y.Doc) => T): Promise<T> {
+    const loaded = hocuspocus.documents.get(`${world}/index`);
+    return loaded ? fn(loaded) : withIndex(world, fn);
+  }
+
   /** An entity's entry in the public index, if it has one (entities only in the GM index are secret). */
   const entryOf = (world: string, entityId: string) =>
-    withIndex(world, (index) => {
+    readIndex(world, (index) => {
       const entry = index.getMap<unknown>('entities').get(entityId);
       if (!(entry instanceof Y.Map)) return undefined;
       const owners: unknown = entry.get('owners');

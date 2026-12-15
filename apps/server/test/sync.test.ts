@@ -174,6 +174,16 @@ describe('access by role', () => {
     await until(async () => (await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get('other'))) === 'Now mine');
   });
 
+  it('checks ownership against the loaded index without opening it again', async () => {
+    const t = await table(); // the owner keeps the index open
+    const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
+    await mine.ready();
+    const opened = vi.spyOn(t.s.sync.hocuspocus, 'openDirectConnection');
+    mine.doc.getMap('fields').set(t.titleField, 'Tide-Reader');
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get(t.titleField))) === 'Tide-Reader');
+    expect(opened.mock.calls.map(([name]) => name).filter((name) => name === `${W}/index`)).toEqual([]);
+  });
+
   it('stops a player editing a character the moment it is taken away', async () => {
     const t = await table();
     const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
