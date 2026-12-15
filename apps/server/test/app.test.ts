@@ -221,6 +221,23 @@ describe('worlds, members and invites', () => {
   });
 });
 
+describe('member settings', () => {
+  it('lets a member share their notes with GMs, shown in the member list, and validates input', async () => {
+    const { register, req } = await server();
+    const owner = (await register('gamemaster')).json.accessToken;
+    await req('POST', '/api/worlds', { id: WORLD, name: 'Ashfall' }, owner);
+    const invite = (await req('POST', `/api/worlds/${WORLD}/invites`, { role: 'player' }, owner)).json.token;
+    const mara = (await register('mara', { invite })).json.accessToken;
+    const shared = async () => (await req('GET', `/api/worlds/${WORLD}/members`, undefined, owner)).json.find((m: { username: string }) => m.username === 'mara').notesShared;
+    expect(await shared()).toBe(false);
+    expect((await req('PUT', `/api/worlds/${WORLD}/me`, { notesShared: true }, mara)).json).toEqual({ notesShared: true });
+    expect(await shared()).toBe(true);
+    expect((await req('PUT', `/api/worlds/${WORLD}/me`, { notesShared: 'yes' }, mara)).status).toBe(400);
+    const stranger = (await req('PUT', '/api/admin/settings', { openSignup: true }, owner)) && (await register('stranger')).json.accessToken;
+    expect((await req('PUT', `/api/worlds/${WORLD}/me`, { notesShared: true }, stranger)).status).toBe(404);
+  });
+});
+
 describe('concurrency', () => {
   it('serialises concurrent requests on the single connection', async () => {
     const { register, req } = await server();
