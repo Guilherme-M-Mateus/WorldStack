@@ -8,7 +8,7 @@ describe('migrateServer', () => {
     await migrateServer(db);
     await migrateServer(db);
     const tables = await db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
-    expect(tables.map((t) => t.name)).toEqual(['invites', 'members', 'removed', 'sessions', 'settings', 'users', 'worlds']);
+    expect(tables.map((t) => t.name)).toEqual(['assets', 'invites', 'members', 'removed', 'sessions', 'settings', 'users', 'worlds']);
     expect((await db.all<{ user_version: number }>('PRAGMA user_version'))[0]?.user_version).toBe(SERVER_DB_VERSION);
     expect((await db.all<{ foreign_keys: number }>('PRAGMA foreign_keys'))[0]?.foreign_keys).toBe(1);
   });

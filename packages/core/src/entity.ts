@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import { ValidationError, newId } from './schema.js';
-import type { IndexEntry } from './schema.js';
+import type { IndexEntry, TypeDef } from './schema.js';
 import { inRange, isRange, isTimeline, rangeIssues, resolver, timelineIssues, valueAt } from './time.js';
 import type { Bound, Range, Resolve } from './time.js';
 import { getType } from './types.js';
@@ -259,4 +259,16 @@ export function attentionFields(index: Y.Doc, doc: Y.Doc): Record<string, string
 /** Rich-text body (ProseMirror/TipTap via y-prosemirror). Mentions are `mention` elements with an `entityId` attribute. */
 export function entityBody(doc: Y.Doc): Y.XmlFragment {
   return doc.getXmlFragment('body');
+}
+
+/** Only typed image fields grant asset access. Include dated images just like other public facts. */
+export function imageHashes(doc: Y.Doc, type: TypeDef | undefined): Set<string> {
+  const hashes = new Set<string>();
+  for (const field of type?.fields ?? []) {
+    if (field.kind !== 'image' || field.gmOnly) continue;
+    const value = doc.getMap('fields').get(field.id);
+    const values = isTimeline(value) ? value.timeline.map(e => e.value) : [value];
+    for (const hash of values) if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) hashes.add(hash);
+  }
+  return hashes;
 }

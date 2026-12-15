@@ -49,6 +49,99 @@ export class WorldStore {
   readonly #indexer: Indexer;
   readonly #assets: Assets;
   #closed = false;
+  #revoked = false;
+  #closing = new AbortController();
+  get closing() { return this.#closing.signal; }
+  #listeners = new Set<(name: string, update?: Uint8Array) => void>();
+  #notify(name: string, update?: Uint8Array) {
+    for (const listener of this.#listeners) listener(name, update);
+  }
+
+  onReplicaChange(listener: (name: string, update?: Uint8Array) => void) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  async setRevoked(value: boolean) {
+    if (this.#revoked === value) return;
+    this.#revoked = value;
+    await this.queue.run(() => value
+      ? this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('revoked','1')")
+      : this.db.run("DELETE FROM meta WHERE key='revoked'"));
+  }
+
+  async syncBinding(): Promise<string | undefined> {
+    return this.queue.run(async () => (await this.db.all<{ value: string }>("SELECT value FROM meta WHERE key='sync'"))[0]?.value);
+  }
+
+  setSyncBinding(value: string | null) {
+    return this.queue.run(() => value === null
+      ? this.db.run("DELETE FROM meta WHERE key='sync'")
+      : this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('sync',?)", [value]));
+  }
+
+  isOpenDocument(name: string) {
+    return name === INDEX || (name.startsWith('entity/') && this.#docs.has(name.slice(7)));
+  }
+
+  /** A provider uses a separate replica so sync replies cannot include uncommitted edits. */
+  async loadReplica(name: string, doc: Y.Doc) {
+    this.#assertOpen();
+    await this.queue.idle();
+    if (this.store.unwritten) await this.flush();
+    await this.queue.run(() => this.store.load(name, doc));
+  }
+
+  async receiveReplica(name: string, update: Uint8Array) {
+    this.#assertWritable();
+    if (name === INDEX) {
+      Y.applyUpdate(this.index, update, this.store);
+      return;
+    }
+    const id = /^entity\/([^/]+)$/.exec(name)?.[1];
+    if (id && this.#loading.has(id)) await this.#loading.get(id)?.catch(() => {});
+    this.#assertWritable();
+    const open = id ? this.#docs.get(id) : undefined;
+    if (open) Y.applyUpdate(open.doc, update, this.store);
+    else {
+      this.store.append(name, update);
+      if (id && getEntry(this.index, id)) this.#indexer.schedule(id);
+    }
+  }
+
+  replicaNames() {
+    return this.queue.run(() => this.db.all<{ doc: string }>('SELECT DISTINCT doc FROM updates'));
+  }
+
+  async listAssets() {
+    const rows = await this.queue.run(() => this.db.all<{ hash: string; ext: string }>('SELECT hash,ext FROM assets'));
+    const files = new Set(await this.platform.fs.readdir(join(internal(this.dir), 'assets')));
+    return rows.filter(row => files.has(row.hash + '.' + row.ext));
+  }
+
+  async readAsset(hash: string) {
+    const path = await this.assetPath(hash);
+    if (!path) throw new StorageError('Missing asset');
+    return this.platform.fs.readFile(path);
+  }
+
+  static async fromIndex(dir: string, index: Y.Doc, platform: Platform) {
+    if (await platform.fs.exists(join(internal(dir), 'world.sqlite'))) throw new StorageError('World already exists');
+    if (worldAccess(index) === 'readonly') throw new StorageError('Unsupported world version');
+    const world = await WorldStore.#openDb(dir, platform, {});
+    try {
+      // No entity is available for search until its first update arrives.
+      await world.flush();
+      world.#unwatch();
+      Y.applyUpdate(world.index, Y.encodeStateAsUpdate(index));
+      world.#unwatch = watchTime(world.index, world.#indexer, () => world.#indexer.scheduleAll());
+      await world.flush();
+      return world;
+    } catch (error) {
+      await world.close().catch(() => {});
+      throw error;
+    }
+  }
   /** Stops watching the index for changes that move facts in time (see time-watch.ts). */
   #unwatch: () => void = () => {};
 
@@ -61,6 +154,24 @@ export class WorldStore {
     private readonly store: DocStore,
     private readonly detachIndex: () => void,
   ) {
+    store.onPersisted = (name, update) => this.#notify(name, update);
+    index.getMap('entities').observe(event => {
+      if (event.transaction.origin !== store) return;
+      for (const [id, change] of event.changes.keys) {
+        if (change.action !== 'delete') {
+          this.queue.push(async () => {
+            if ((await db.all('SELECT 1 FROM updates WHERE doc=? LIMIT 1', [entityDocName(id)])).length)
+              this.#indexer.schedule(id);
+          });
+          continue;
+        }
+        this.queue.push(async () => {
+          await db.run('DELETE FROM links WHERE src = ?', [id]);
+          await db.run('DELETE FROM anchors WHERE src = ?', [id]);
+          await db.run('DELETE FROM search WHERE id = ?', [id]);
+        });
+      }
+    });
     this.#indexer = new Indexer(db, queue, index, (id, fn) => this.#withDoc(id, fn));
     this.#assets = new Assets(join(internal(dir), 'assets'), platform.fs, db, queue);
   }
@@ -107,7 +218,9 @@ export class WorldStore {
       await copyAssets(fs, join(internal(sourceDir), 'assets'), join(internal(newDir), 'assets'));
       const world = await WorldStore.open(newDir, platform, { ...options, snapshotOnOpen: false });
       try {
+        await world.setRevoked(false);
         if (world.access === 'readonly') throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
+        await world.setSyncBinding(null);
         forkWorld(world.index, `${getWorldMeta(world.index).name} (restored)`);
       } catch (e) {
         await world.close().catch(() => {});
@@ -144,6 +257,7 @@ export class WorldStore {
       const readonly = index.getMap('meta').has('id') && worldAccess(index) === 'readonly';
       const detach = readonly ? () => {} : store.attach(INDEX, index);
       world = new WorldStore(dir, index, platform, db, queue, store, detach);
+      world.#revoked = !!(await db.all("SELECT 1 FROM meta WHERE key='revoked'")).length;
       if (!readonly) {
         world.#indexer.resumeFullReindex();
         world.#unwatch = watchTime(index, world.#indexer, () => world.#indexer.scheduleAll());
@@ -167,7 +281,7 @@ export class WorldStore {
   }
 
   get access(): 'readwrite' | 'readonly' {
-    return worldAccess(this.index);
+    return this.#revoked ? 'readonly' : worldAccess(this.index);
   }
 
   #assertOpen(): void {
@@ -176,6 +290,7 @@ export class WorldStore {
 
   #assertWritable(): void {
     this.#assertOpen();
+    if (this.#revoked) throw new StorageError('Access to this world was revoked');
     if (this.access === 'readonly') throw new StorageError('This world was saved by a newer WorldStack; update to edit it');
   }
 
@@ -214,6 +329,7 @@ export class WorldStore {
       this.#assertOpen();
     }
     this.#track(id, doc);
+    this.#notify(entityDocName(id));
     return doc;
   }
 
@@ -240,7 +356,7 @@ export class WorldStore {
   }
 
   #track(id: string, doc: Y.Doc): void {
-    if (this.access === 'readonly') {
+    if (worldAccess(this.index) === 'readonly') {
       this.#docs.set(id, { doc, detach: () => {} });
       return;
     }
@@ -248,7 +364,7 @@ export class WorldStore {
     const onUpdate = (_u: Uint8Array, origin: unknown) => {
       if (origin === FROM_STORAGE) return;
       // Synchronously, so the index update is persisted even if the world closes before the reindex runs.
-      syncEntry(this.index, doc);
+      if (origin !== this.store) syncEntry(this.index, doc);
       this.#indexer.schedule(id);
     };
     doc.on('update', onUpdate);
@@ -278,6 +394,7 @@ export class WorldStore {
     open.detach();
     open.doc.destroy();
     this.#docs.delete(id);
+    this.#notify(entityDocName(id));
   }
 
   /** Loads every entity doc of a type (e.g. for core's changeFieldKind). Corrupt docs are skipped and reported. */
@@ -385,7 +502,9 @@ export class WorldStore {
   /** Stores bytes once under their sha256 and returns the hash (the value image fields hold). */
   async putAsset(bytes: Uint8Array, extension: string): Promise<string> {
     this.#assertWritable();
-    return this.#assets.put(bytes, extension);
+    const hash = await this.#assets.put(bytes, extension);
+    this.#notify('assets');
+    return hash;
   }
 
   /** Absolute path of a stored asset, or undefined if this world doesn't have it. */
@@ -437,6 +556,7 @@ export class WorldStore {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#closing.abort();
     try {
       for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
       this.detachIndex();

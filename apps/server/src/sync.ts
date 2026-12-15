@@ -5,7 +5,7 @@ import { Hocuspocus } from '@hocuspocus/server';
 import type { Connection, Document, Extension } from '@hocuspocus/server';
 import crossws from 'crossws/adapters/node';
 import * as Y from 'yjs';
-import { checkEntityDoc, checkIndexDoc, syncEntry } from '@worldstack/core';
+import { checkEntityDoc, checkIndexDoc, getType, imageHashes, syncEntry } from '@worldstack/core';
 import type { Db, Platform, Queue } from '@worldstack/storage';
 import { lookupAccessTokenHash } from './app.js';
 import type { Role } from './app.js';
@@ -48,6 +48,8 @@ export interface SyncOptions {
 }
 
 export interface Sync {
+  extraDocs(world: string, user: string, role: Role): Promise<string[]>;
+  publicImage(world: string, entity: string, hash: string): Promise<boolean>;
   hocuspocus: Hocuspocus<SyncContext>;
   /** Serves sync on `path` of an existing HTTP server (the HTTP API keeps every other path). */
   attach(server: Server, path?: string): void;
@@ -111,7 +113,9 @@ export function createSync(opts: SyncOptions): Sync {
       const entry = index.getMap<unknown>('entities').get(entityId);
       if (!(entry instanceof Y.Map)) return undefined;
       const owners: unknown = entry.get('owners');
-      return { owners: Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [], typeId: entry.get('typeId') };
+      const typeId = entry.get('typeId');
+      const type = typeof typeId === 'string' ? getType(index, typeId) : undefined;
+      return { type, owners: Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [], typeId };
     });
   const seesPublicOnly = (role: Role) => role === 'player' || role === 'viewer';
 
@@ -324,6 +328,12 @@ export function createSync(opts: SyncOptions): Sync {
         // Structs or deletions that can't apply yet (a gap in some client's clock) would apply later, inside whoever's
         // update fills the gap, with that sender's rights and no check of their own: refuse them now.
         problems = after.store.pendingStructs || after.store.pendingDs ? ['update depends on changes the server does not have'] : (check?.(after) ?? []);
+        // Only a GM may publish a new image. A player must not grant access by supplying a hash.
+        if (access === 'own' && !problems.length) {
+          const before = imageHashes(document, entry?.type);
+          if ([...imageHashes(after, entry?.type)].some(hash => !before.has(hash)))
+            problems.push('Only a GM can publish an image');
+        }
         // the GM sets the type (in the index entry, even before the entity doc reaches the server)
         const typeAfter = after.getMap('meta').get('typeId');
         if (access === 'own' && typeAfter !== document.getMap('meta').get('typeId') && typeAfter !== entry?.typeId) {
@@ -464,6 +474,30 @@ export function createSync(opts: SyncOptions): Sync {
         if (!closing && new URL(req.url ?? '/', 'http://localhost').pathname === path) void peers.handleUpgrade(req, socket, head);
         else socket.destroy();
       });
+    },
+
+    async extraDocs(world, user, role) {
+      const result: string[] = [];
+      const shared = await run(() => opts.db.all<{ user_id: string }>(
+        'SELECT user_id FROM members WHERE world_id=? AND notes_shared=1', [world]));
+      for (const { doc: name } of await docs.names(world)) {
+        const doc = parseDocName(name);
+        if (!doc || doc.world !== world || doc.kind === 'index' || doc.kind === 'entity') continue;
+        if (docAccess(role, user, doc, { notesShared: shared.some(u => u.user_id === doc.id) }))
+          result.push(name.slice(world.length + 1));
+      }
+      return result;
+    },
+
+    async publicImage(world, entity, hash) {
+      if (!await entryOf(world, entity)) return false;
+      const conn = await hocuspocus.openDirectConnection(world + '/entity/' + entity);
+      try {
+        return await readIndex(world, index => {
+          const type = index.getMap<Y.Map<string>>('entities').get(entity)?.get('typeId');
+          return !!type && imageHashes(conn.document!, getType(index, type)).has(hash);
+        });
+      } finally { await conn.disconnect(); }
     },
 
     onAccessChange(worldId, userId) {

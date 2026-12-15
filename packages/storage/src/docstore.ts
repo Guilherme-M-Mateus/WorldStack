@@ -17,6 +17,9 @@ export class DocStore {
   /** Bytes of failed writes per doc name, not yet in the database. */
   readonly #unwritten = new Map<string, Uint8Array>();
 
+  /** Fires only after SQLite has accepted the update, including healed writes. */
+  onPersisted?: (name: string, update: Uint8Array) => void;
+
   constructor(private readonly db: Db, private readonly queue: Queue) {}
 
   /** Applies every stored (and not yet written) update for `name` to `doc`. Throws if the data cannot be decoded. */
@@ -60,6 +63,11 @@ export class DocStore {
       throw e;
     }
     this.#unwritten.delete(name);
+    this.onPersisted?.(name, data);
+  }
+
+  append(name: string, update: Uint8Array) {
+    this.queue.push(() => this.#write(name, update));
   }
 
   /** Writes the doc's full state as one row (used for docs created in memory). */

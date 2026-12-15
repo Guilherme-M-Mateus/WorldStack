@@ -29,6 +29,8 @@ export function createWorldStackServer(opts: WorldStackServerOptions): {
   const app = createApp({
     ...opts,
     queue,
+    publicImage: sync.publicImage,
+    extraDocs: sync.extraDocs,
     onAccessChange: (w, u) => sync.onAccessChange(w, u),
     onSessionsRevoked: (u) => sync.onSessionsRevoked(u),
     onNotesShareChange: (w, u) => sync.onNotesShareChange(w, u),
