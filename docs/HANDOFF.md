@@ -18,27 +18,18 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | 4 Dated facts (timelines, existence, anchors) | `packages/core`, `packages/storage` | merged |
 | 5a Server foundation (accounts, invites, roles) | `apps/server` | merged |
 | 5b Sync (Hocuspocus, access, validation) | `apps/server`, `packages/core` | merged in PR #6 |
-| **5c Sync client** | `packages/sync-client` (new) | 5c.1 prototype verified, implementation pending |
-| 5d Packaging (entry point, Docker, Caddy) | `apps/server` | not written |
+| 5c Sync client | `packages/sync-client`, storage, server | implemented |
+| **5d Packaging (entry point, Docker, Caddy)** | `apps/server` | **next** |
 | 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | not written |
 | 7 Markdown mirror · 8 AI · 9 Table features (secrets UI, sessions, journal) | | not written |
 
-Tests at this point: core 307, storage 89, server 104 (`pnpm typecheck && pnpm test` from the root).
+Tests at this point: core 307, storage 89, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
 
-## Plan 5c — sync client (next)
+## Plan 5c — sync client
 
-[5c.1 sessions](superpowers/specs/2026-12-15-sync-client-sessions-design.md). The [verified plan](superpowers/plans/2026-12-15-plan-5c1-sessions.md) reproduces the prototype on local branch `codex/5c1-session-prototype` (15 new tests). Next, implement and review the plan. Each window signs in independently. Uncertain rotation requires sign-in again while local editing continues.
+See [sessions](superpowers/specs/2026-12-15-sync-client-sessions-design.md) and [replication](superpowers/specs/2026-12-15-sync-client-replication-design.md). Each window signs in independently. Plan 6 supplies the OS keychain adapter and editor permissions. Surface rejection reasons and never automatically reattach a rejected cache. The 16 MiB binary asset route and WebSocket upgrades must work through the reverse proxy. Players can receive future dated values. Real spoilers belong in GM secrets.
 
-Full scope:
-- `packages/sync-client`: attach Hocuspocus providers to a local `WorldStore`'s docs over **one** socket per server per desktop window; map local doc names (`index`, `entity/<id>`) to server names (`<world>/index`, `<world>/entity/<id>`, …).
-- Access-token refresh (tokens rotate; a reused refresh token outside a 30 s grace window revokes every session) and reconnects.
-- **Put online:** `POST /api/worlds { id, name }` then upload all docs; on 409 `code: "world_id_taken"` re-key the world (new id) and retry. **Make local copy:** download into a new world with a new id (`forkWorld`).
-- **Assets over HTTP** — new server routes (trust boundary: needs a security review). Assets are content-addressed by sha256.
-- On a stateless `{"type":"rejected","reason"}` from the server: **stop and tell the user; never auto-reattach** (the server closes that document; reattaching would loop).
-- Register's invite response is nested: `joined: { worldId, role }`.
-- Players only *see* the world up to the campaign date (UI rule; future values do reach their devices — real spoilers go in GM secrets).
-
-## Plan 5d — packaging (after 5c)
+## Plan 5d — packaging (next)
 
 Entry point + env config (`PUBLIC_URL`, `DATA_DIR`, port), build (TS sources use `.js` import specifiers; there is no build step yet), Dockerfile, `docker-compose.yml` with Caddy (TLS, **per-IP rate limiting**), **`ADMIN_SETUP_TOKEN`** so a stranger can't claim admin on a fresh server, container smoke test. Docker is installed on this machine. If the listener uses HTTP/2, re-check the server's "JSON only when a body is present" rule.
 
