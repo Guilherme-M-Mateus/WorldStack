@@ -17,8 +17,8 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | 3 Calendars and dates | `packages/core` | merged |
 | 4 Dated facts (timelines, existence, anchors) | `packages/core`, `packages/storage` | merged |
 | 5a Server foundation (accounts, invites, roles) | `apps/server` | merged |
-| 5b Sync (Hocuspocus, access, validation) | `apps/server`, `packages/core` | PR open on `feat/plan-5b-sync` — merge when CI is green |
-| **5c Sync client** | `packages/sync-client` (new) | **next — not written** |
+| 5b Sync (Hocuspocus, access, validation) | `apps/server`, `packages/core` | merged in PR #6 |
+| **5c Sync client** | `packages/sync-client` (new) | session design recorded, implementation pending |
 | 5d Packaging (entry point, Docker, Caddy) | `apps/server` | not written |
 | 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | not written |
 | 7 Markdown mirror · 8 AI · 9 Table features (secrets UI, sessions, journal) | | not written |
@@ -27,8 +27,10 @@ Tests at this point: core 307, storage 89, server 104 (`pnpm typecheck && pnpm t
 
 ## Plan 5c — sync client (next)
 
-Scope agreed so far (details to design):
-- `packages/sync-client`: attach Hocuspocus providers to a local `WorldStore`'s docs over **one** socket per server; map local doc names (`index`, `entity/<id>`) to server names (`<world>/index`, `<world>/entity/<id>`, …).
+Start with [5c.1 sessions](superpowers/specs/2026-12-15-sync-client-sessions-design.md). Each window signs in independently. Uncertain rotation requires sign-in again while local editing continues.
+
+Full scope:
+- `packages/sync-client`: attach Hocuspocus providers to a local `WorldStore`'s docs over **one** socket per server per desktop window; map local doc names (`index`, `entity/<id>`) to server names (`<world>/index`, `<world>/entity/<id>`, …).
 - Access-token refresh (tokens rotate; a reused refresh token outside a 30 s grace window revokes every session) and reconnects.
 - **Put online:** `POST /api/worlds { id, name }` then upload all docs; on 409 `code: "world_id_taken"` re-key the world (new id) and retry. **Make local copy:** download into a new world with a new id (`forkWorld`).
 - **Assets over HTTP** — new server routes (trust boundary: needs a security review). Assets are content-addressed by sha256.
