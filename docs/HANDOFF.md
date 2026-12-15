@@ -18,7 +18,7 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | 4 Dated facts (timelines, existence, anchors) | `packages/core`, `packages/storage` | merged |
 | 5a Server foundation (accounts, invites, roles) | `apps/server` | merged |
 | 5b Sync (Hocuspocus, access, validation) | `apps/server`, `packages/core` | merged in PR #6 |
-| **5c Sync client** | `packages/sync-client` (new) | session design recorded, implementation pending |
+| **5c Sync client** | `packages/sync-client` (new) | 5c.1 prototype verified, implementation pending |
 | 5d Packaging (entry point, Docker, Caddy) | `apps/server` | not written |
 | 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | not written |
 | 7 Markdown mirror · 8 AI · 9 Table features (secrets UI, sessions, journal) | | not written |
@@ -27,7 +27,7 @@ Tests at this point: core 307, storage 89, server 104 (`pnpm typecheck && pnpm t
 
 ## Plan 5c — sync client (next)
 
-Start with [5c.1 sessions](superpowers/specs/2026-12-15-sync-client-sessions-design.md). Each window signs in independently. Uncertain rotation requires sign-in again while local editing continues.
+[5c.1 sessions](superpowers/specs/2026-12-15-sync-client-sessions-design.md). The [verified plan](superpowers/plans/2026-12-15-plan-5c1-sessions.md) reproduces the prototype on local branch `codex/5c1-session-prototype` (15 new tests). Next, implement and review the plan. Each window signs in independently. Uncertain rotation requires sign-in again while local editing continues.
 
 Full scope:
 - `packages/sync-client`: attach Hocuspocus providers to a local `WorldStore`'s docs over **one** socket per server per desktop window; map local doc names (`index`, `entity/<id>`) to server names (`<world>/index`, `<world>/entity/<id>`, …).
