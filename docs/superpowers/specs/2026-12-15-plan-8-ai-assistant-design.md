@@ -140,3 +140,15 @@ The 8a world summary, the open entity, and the current session's prep once Plan 
 - `rateEncounter` against worked examples from the chosen SRD table; seed sampling with a fixed random seed; history trimming.
 - Desktop end to end: configure the fake provider, generate an NPC, Keep it, confirm a secret entity exists.
 - A manual eval script (not in CI) generates 20 NPCs and 20 encounters for a sample world and reports name and monster repetition. Run it after prompt changes.
+
+## Changes made while planning (2026-12-15)
+
+The implementation plans ([8a](../plans/2026-12-15-plan-8a-ai-core.md), [8b](../plans/2026-12-15-plan-8b-rules-knowledge-base.md), [8c](../plans/2026-12-15-plan-8c-table-assistant.md)) refine this design:
+
+- **Build order** is now 8a → 8b → 10 → 8c; Plan 10 (battle maps) stores maps on this computer only.
+- **Proposals are stored locally**, not in the index doc: the index is readable by players, so AI drafts there would leak. They can move to the GM index once Plan 9 adds GM documents to local storage.
+- **Proposals use the Markdown mirror format** and its three-way merge, so a stale proposal merges with edits made since.
+- **No `temperature` on Anthropic requests** (API version `2026-10-21` rejects it). Task classes map to `effort`; variety comes from code-drawn seeds. Default model `claude-opus-5-5`.
+- **Quick-ask** is the assistant panel opened with Ctrl+Space, with **Ask** and **Create** buttons.
+- **Kept NPCs are public in synced worlds** until Plan 9 adds secrets (Keep asks first). Encounters are kept as battle-map copies, not entities.
+- **Not yet planned:** the manual repetition eval (20 NPCs and 20 encounters, reporting repeated names and monsters). Write it after 8c, once real output exists to measure.
