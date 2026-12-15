@@ -133,11 +133,20 @@ describe('checkEntityDoc', () => {
     ['a 500 KB text format', (doc: Y.Doc) => firstText(doc).format(0, 1, { note: 'y'.repeat(500_000) })],
     ['a javascript: link', (doc: Y.Doc) => firstText(doc).format(0, 4, { link: { href: '  JavaScript:alert(1)' } })],
     ['a data: link attribute', (doc: Y.Doc) => (entityBody(doc).get(0) as Y.XmlElement).setAttribute('href', 'data:text/html,<script>')],
+    ['a tab-split java\\tscript: link', (doc: Y.Doc) => firstText(doc).format(0, 4, { link: { href: 'java\tscript:alert(1)' } })],
+    ['a javascript\\n: link', (doc: Y.Doc) => firstText(doc).format(0, 4, { link: { href: 'javascript\n:alert(1)' } })],
+    ['a control-prefixed link', (doc: Y.Doc) => (entityBody(doc).get(0) as Y.XmlElement).setAttribute('href', '\u0001javascript:alert(1)')],
     ['a vbscript: link', (doc: Y.Doc) => firstText(doc).format(0, 4, { link: { href: 'vbscript:x' } })],
     ['a field value over 1 MB', (doc: Y.Doc) => doc.getMap('fields').set('f', { nested: 'x'.repeat(1_000_000) })],
   ])('rejects %s', (_, corrupt) => {
     const { doc, id } = realWorld();
     corrupt(doc);
     expect(checkEntityDoc(received(doc), id).length).toBeGreaterThan(0);
+  });
+
+  it('accepts non-URL text that merely looks like a scheme', () => {
+    const { doc, id } = realWorld();
+    firstText(doc).format(0, 4, { mention: { label: 'Data: the Archive' }, code: { language: 'data: yaml' } });
+    expect(checkEntityDoc(received(doc), id)).toEqual([]);
   });
 });
