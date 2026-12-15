@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useReducer, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import * as C from '@worldstack/core';
-import type { WorldStore } from '@worldstack/storage';
+import type { Mirror, WorldStore } from '@worldstack/storage';
 import type { WorldSync } from '@worldstack/sync-client';
 import type { Run } from './index.js';
 import { Icon } from './icon.js';
@@ -17,6 +17,7 @@ interface Props {
   themeMenu: ReactNode;
   account: string | undefined;
   error: string;
+  mirror: Mirror | undefined;
 }
 export interface Context extends Props {
   now: C.WorldDate | undefined;
@@ -426,6 +427,15 @@ export function Workspace(props: Props) {
           ) : (
             'Local world'
           )}
+          {props.mirror?.problems.size ? (
+            <span
+              role="status"
+              title={[...props.mirror.problems].map(([path, problems]) => `${path}: ${problems.join('; ')}`).join('\n')}
+            >
+              {' '}
+              · {props.mirror.problems.size} Markdown {props.mirror.problems.size === 1 ? 'file' : 'files'} not imported
+            </span>
+          ) : null}
           <span className="space" />
           {saved}
           <button

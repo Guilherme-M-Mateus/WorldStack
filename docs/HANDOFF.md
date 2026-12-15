@@ -23,7 +23,7 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | [local implementation](../apps/desktop/README.md) |
 | **6.5a Interactive maps (in progress)** | [Features §C](superpowers/specs/2026-12-14-worldstack-features-design.md#c-maps-phase-2) | Public image bases and linked pins, see [desktop usage](../apps/desktop/README.md#interactive-maps) |
 | **6.5b Procedural terrain** | [Features §D](superpowers/specs/2026-12-14-worldstack-features-design.md#d-terrain-generator-phase-2) | design only |
-| 7 Markdown mirror | Include map sidecars from §C | not written |
+| **7 Markdown mirror** | [Plan 7](superpowers/plans/2026-12-15-plan-7-markdown-mirror.md): `packages/core` (markdown, mirror), `packages/storage` (Mirror, layout v3), `packages/ui` | implemented; unit tests and desktop e2e (browser and native) pass. Types YAML is written only; `:::secret` waits for Plan 9 |
 | 8 AI | | not written |
 | 9 Table features | Secrets UI, sessions, journal | not written |
 
@@ -33,7 +33,7 @@ Map bases and pins live in the public entity document’s Yjs `map` root. Image 
 
 The agreed order as of 2026-12-15 brings Phase 2 forward between Plans 6 and 7. Start with the map editor so generated terrain can use the same base layer, scale, grid and entity links. Keep existing plan numbers for the remaining work.
 
-Tests at this point: core 307, storage 89, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
+Tests at this point: core 342, storage 101, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
 
 ## Plan 5c — sync client
 

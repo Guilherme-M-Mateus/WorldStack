@@ -40,6 +40,10 @@ Choose **Add map** or the **+** beside Maps, name the map and upload a PNG, JPEG
 
 Images and pins are public to world members. Use only images suitable for all players. The first map in an existing world upgrades it to schema 2. Update the sync server and clients together before creating a map. Older clients open newer schemas read-only.
 
+## Markdown mirror
+
+An open world is written out as Markdown next to its `.worldstack` folder: `<Type>/<Name>.md` for each entity, `Map/<Name>.map.json` for map pins, and `_types/<Type>.yaml` for reference. Edits to those files are imported when the window regains focus and every 5 seconds. A new `.md` file in a type folder creates an entity. Deleting a file moves its entity to the trash. Renaming a file renames the entity. A file that can't be imported stays as you wrote it, and the footer shows "N Markdown files not imported" (hover for the reasons). The format is in [Plan 7](../../docs/superpowers/plans/2026-12-15-plan-7-markdown-mirror.md#file-format).
+
 ## Verification
 
 ```sh

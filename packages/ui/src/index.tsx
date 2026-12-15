@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { WorldStore, type Platform } from '@worldstack/storage';
+import { WorldStore, type Mirror, type Platform } from '@worldstack/storage';
 import * as C from '@worldstack/core';
 import {
   Session,
@@ -32,6 +32,9 @@ export function App({ platform, choose, onClose, keychain, send }: Shell) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [theme, setTheme] = useState(localStorage.theme ?? 'system');
+  const [mirror, setMirror] = useState<Mirror>();
+  const liveSync = useRef(sync);
+  liveSync.current = sync;
   const pending = useRef(new Set<Promise<unknown>>());
   const run: Run = (work) => {
     setError('');
@@ -52,6 +55,7 @@ export function App({ platform, choose, onClose, keychain, send }: Shell) {
   async function close() {
     if (!world) return;
     await world.flush();
+    await mirror?.stop(); // before the world closes: a write may be in progress
     sync?.stop();
     await world.close();
     setWorld(undefined);
@@ -86,6 +90,28 @@ export function App({ platform, choose, onClose, keychain, send }: Shell) {
       media.removeEventListener('change', apply);
     };
   }, [theme]);
+  // the Markdown mirror (plan 7): files follow the world, and edits to them come back on focus and every 5 s
+  useEffect(() => {
+    if (!world) return;
+    const m = world.mirror({
+      canWrite: (id) => {
+        const s = liveSync.current;
+        return world.access === 'readwrite' && (!s || s.canWrite(id ? 'entity/' + id : 'index'));
+      },
+      onError: (e) => setError(String(e)),
+    });
+    setMirror(m);
+    const scan = () => void m.scan().catch((e: unknown) => setError(String(e)));
+    void m.start().catch((e: unknown) => setError(String(e)));
+    const timer = setInterval(scan, 5000);
+    addEventListener('focus', scan);
+    return () => {
+      clearInterval(timer);
+      removeEventListener('focus', scan);
+      void m.stop();
+      setMirror(undefined);
+    };
+  }, [world]);
   async function open(dir: string) {
     const store = await WorldStore.open(dir, platform, { snapshotOnOpen: false });
     try {
@@ -140,7 +166,7 @@ export function App({ platform, choose, onClose, keychain, send }: Shell) {
         {world ? (
           <Workspace
             account={session?.origin}
-            {...{ world, sync, run, themeMenu, error }}
+            {...{ world, sync, run, themeMenu, error, mirror }}
             close={() => run(() => exclusive(close))}
             publish={
               session && !sync

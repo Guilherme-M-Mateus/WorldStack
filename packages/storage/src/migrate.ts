@@ -5,7 +5,7 @@ import type { Db } from './ports.js';
 export const REINDEX_PENDING = 'reindex_pending';
 
 /** Bump with a new step below whenever the SQLite layout changes. */
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 const V1 = `
 CREATE TABLE updates (id INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL, data BLOB NOT NULL);
@@ -29,8 +29,13 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT INTO meta (key, value) VALUES ('${REINDEX_PENDING}', '1');
 `;
 
+/** What the Markdown mirror last wrote to each file (path relative to the world folder), so edits can be told apart. */
+const V3 = `
+CREATE TABLE mirror (path TEXT PRIMARY KEY, entity TEXT NOT NULL, text TEXT NOT NULL);
+`;
+
 /** STEPS[v] upgrades layout v to v + 1. */
-const STEPS = [V1, V2];
+const STEPS = [V1, V2, V3];
 
 /** Holding the file lock is what makes the second open fail; engines report it as "database is locked" (SQLITE_BUSY). */
 const isLocked = (e: unknown) => /database is locked|SQLITE_BUSY/i.test(e instanceof Error ? e.message : String(e));

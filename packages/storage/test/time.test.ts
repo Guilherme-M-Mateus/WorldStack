@@ -34,6 +34,7 @@ async function rewindToV1(dir: string) {
   const db = await nodePlatform.openDb(dbPath(dir));
   await db.exec('DROP TABLE anchors');
   await db.exec('DROP TABLE IF EXISTS meta');
+  await db.exec('DROP TABLE IF EXISTS mirror');
   await db.exec('PRAGMA user_version = 1');
   await db.close();
 }
