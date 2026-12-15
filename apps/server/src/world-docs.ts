@@ -15,11 +15,14 @@ interface Open {
  */
 export class WorldDocs {
   readonly #open = new Map<string, Promise<Open>>();
+  /** Worlds deleted since start: never opened (re-created) again unless `worldExists` says the world is back. */
+  readonly #deleted = new Set<string>();
 
   constructor(
     private readonly dataDir: string,
     private readonly platform: Platform,
     private readonly onError: (e: unknown) => void = (e) => console.error(e),
+    private readonly worldExists: (world: string) => Promise<boolean> = async () => false,
   ) {}
 
   #dir(world: string): string {
@@ -30,6 +33,11 @@ export class WorldDocs {
     let open = this.#open.get(world);
     if (!open) {
       open = (async () => {
+        if (this.#deleted.has(world)) {
+          // late writers of a deleted world must not create it again; a world put online again under its id may
+          if (!(await this.worldExists(world))) throw new Error('This world was deleted');
+          this.#deleted.delete(world);
+        }
         await this.platform.fs.mkdir(this.#dir(world));
         const db = await this.platform.openDb(join(this.#dir(world), 'docs.sqlite'));
         try {
@@ -65,12 +73,12 @@ export class WorldDocs {
 
   /** Closes and deletes everything stored for `world`. Callers must unload its documents first. */
   async deleteWorld(world: string): Promise<void> {
-    const open = this.#open.get(world);
+    this.#deleted.add(world);
+    const open = await this.#open.get(world)?.catch(() => undefined);
     this.#open.delete(world);
     if (open) {
-      const { db, queue } = await open;
-      await queue.idle();
-      await queue.run(() => db.close());
+      await open.queue.idle();
+      await open.queue.run(() => open.db.close());
     }
     await this.platform.fs.remove(this.#dir(world));
   }

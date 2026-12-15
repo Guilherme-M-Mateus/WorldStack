@@ -12,7 +12,7 @@ async function server() {
   const changes: [string, string | null][] = [];
   const revoked: string[] = [];
   const app = createApp({
-    db, publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => changes.push([w, u]), onSessionsRevoked: (u) => revoked.push(u),
+    db, publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => { changes.push([w, u]); }, onSessionsRevoked: (u) => revoked.push(u),
   });
   const req = async (method: string, path: string, body?: unknown, token?: string) => {
     const res = await app.request(path, {

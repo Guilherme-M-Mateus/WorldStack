@@ -48,8 +48,8 @@ export interface Sync {
   hocuspocus: Hocuspocus<SyncContext>;
   /** Serves sync on `path` of an existing HTTP server (the HTTP API keeps every other path). */
   attach(server: Server, path?: string): void;
-  /** Wire to the HTTP API's hooks: they close connections that lost access, and delete a deleted world's docs. */
-  onAccessChange(worldId: string, userId: string | null): void;
+  /** Wire to the HTTP API's hooks: they close connections that lost access, and delete a deleted world's docs (awaitable). */
+  onAccessChange(worldId: string, userId: string | null): void | Promise<void>;
   onSessionsRevoked(userId: string): void;
   onNotesShareChange(worldId: string, userId: string): void;
   /** Waits for every stored write of a world (tests, shutdown). */
@@ -65,7 +65,9 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.
  * incoming update on a copy before it is applied.
  */
 export function createSync(opts: SyncOptions): Sync {
-  const docs = new WorldDocs(opts.dataDir, opts.platform);
+  const docs = new WorldDocs(opts.dataDir, opts.platform, undefined, async (world) =>
+    Boolean(await run(() => one('SELECT id FROM worlds WHERE id = ?', [world]))),
+  );
   const detach = new Map<string, () => void>();
   const run = <T>(fn: () => Promise<T>) => opts.queue.run(fn);
   const now = opts.now ?? Date.now;
@@ -268,10 +270,13 @@ export function createSync(opts: SyncOptions): Sync {
     drop(conns);
   }
 
-  /** Closes the sockets of these connections (see closeWhere). */
+  /** Closes these connections at once (they stop counting for their document) and their sockets (see closeWhere). */
   function drop(conns: Iterable<Connection<SyncContext>>): void {
     const sockets = new Set<{ close(code?: number, reason?: string): void }>();
-    for (const conn of conns) sockets.add(conn.webSocket);
+    for (const conn of conns) {
+      conn.close(ResetConnection);
+      sockets.add(conn.webSocket);
+    }
     for (const socket of sockets) socket.close(ResetConnection.code, ResetConnection.reason);
   }
 
@@ -310,8 +315,8 @@ export function createSync(opts: SyncOptions): Sync {
     },
 
     onAccessChange(worldId, userId) {
-      if (userId === null) void deleteWorld(worldId).catch((e) => console.error(e));
-      else closeWhere((name, ctx) => name.startsWith(`${worldId}/`) && ctx.userId === userId);
+      if (userId === null) return deleteWorld(worldId).catch((e) => console.error(e));
+      closeWhere((name, ctx) => name.startsWith(`${worldId}/`) && ctx.userId === userId);
     },
 
     onSessionsRevoked(userId) {

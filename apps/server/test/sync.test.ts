@@ -405,6 +405,30 @@ describe('losing access', () => {
     await until(() => index.failed !== undefined);
   });
 
+  it('deletes a world while clients write to it, with nothing written back afterwards', async () => {
+    const t = await table();
+    const docs = [`${W}/journal`, `${W}/entity/${t.corin}`].map((name) => t.s.connect(name, t.gm.token));
+    for (const d of docs) await d.ready();
+    let n = 0;
+    const writing = setInterval(() => docs[0]!.doc.getMap('m').set(`k${n++}`, n), 5);
+    try {
+      await settle(100);
+      expect((await t.s.api('DELETE', `/api/worlds/${W}`, undefined, t.owner.token)).status).toBe(204);
+      expect(await readdir(join(t.s.dir, 'worlds'))).toEqual([]); // deleted by the time the API answers
+      expect([...t.s.sync.hocuspocus.documents.keys()]).toEqual([]);
+      await settle(500);
+      expect(await readdir(join(t.s.dir, 'worlds'))).toEqual([]);
+    } finally {
+      clearInterval(writing);
+    }
+    // the id can be put online again, as a fresh world
+    await t.s.api('POST', '/api/worlds', { id: W, name: 'Again' }, t.owner.token);
+    const index = t.s.connect(`${W}/index`, t.owner.token);
+    await index.ready();
+    expect(index.doc.getMap('entities').size).toBe(0);
+    expect(await readdir(join(t.s.dir, 'worlds'))).toEqual([W]);
+  });
+
   it('deletes a world\'s documents and closes its connections when the owner deletes it', async () => {
     const t = await table();
     const index = t.s.connect(`${W}/index`, t.gm.token);

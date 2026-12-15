@@ -24,8 +24,11 @@ export interface ServerOptions {
   /** Base URL people open, used to build invite links. */
   publicUrl: string;
   now?: () => number;
-  /** Called after a member's role changes or they lose access, so live connections can be closed (plan 5b). */
-  onAccessChange?: (worldId: string, userId: string | null) => void;
+  /**
+   * Called after a member's role changes or they lose access, so live connections can be closed (plan 5b); with
+   * userId null the world was deleted, and the API waits for the hook (its documents are deleted).
+   */
+  onAccessChange?: (worldId: string, userId: string | null) => void | Promise<void>;
   /** Called after every session of a user ends (logout, or a stolen refresh token), so live connections can be closed (plan 5b). */
   onSessionsRevoked?: (userId: string) => void;
   /** Defaults to argon2id (auth.ts); tests can count calls. */
@@ -100,9 +103,9 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
   const hash = opts.hashPassword ?? hashPassword;
   /** Hooks run after the change is committed: a failing hook is logged, never turned into a 500. */
-  const safely = (hook: () => void) => {
+  const safely = async (hook: () => void | Promise<void>) => {
     try {
-      hook();
+      await hook();
     } catch (e) {
       console.error(e);
     }
@@ -315,7 +318,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
       await requireRole(id, c.get('user').id, 'Only the owner can delete a world');
       await db.run('DELETE FROM worlds WHERE id = ?', [id]);
     });
-    accessChanged(id, null);
+    await accessChanged(id, null);
     return c.body(null, 204);
   });
 
