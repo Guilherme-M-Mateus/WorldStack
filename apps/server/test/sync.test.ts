@@ -332,6 +332,21 @@ describe('validating incoming updates', () => {
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.store.pendingStructs)).toBeNull();
   });
 
+  it('refuses a journal update that builds on another client\'s text the server has not seen', async () => {
+    const t = await table();
+    const mine = t.s.connect(`${W}/journal`, t.player.token);
+    await mine.ready();
+    const a = new Y.Doc(); // someone else's client, never synced with the server
+    a.getText('t').insert(0, 'secret');
+    const b = new Y.Doc();
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+    const sv = Y.encodeStateVector(b);
+    b.getText('t').insert(3, 'X'); // its origin is an item of a's
+    mine.provider.documentUpdateHandler(Y.encodeStateAsUpdate(b, sv), null);
+    expect(await mine.rejected()).toContain('depends on changes');
+    expect(await t.s.serverDoc(`${W}/journal`, (d) => d.store.pendingStructs)).toBeNull();
+  });
+
   it('applies nothing queued behind a refused update', async () => {
     const t = await table();
     const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);

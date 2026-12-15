@@ -12,7 +12,6 @@ import type { Role } from './app.js';
 import { tokenHash } from './auth.js';
 import { docAccess, parseDocName } from './docs.js';
 import type { Access, DocName } from './docs.js';
-import { leavesPending } from './pending.js';
 import { WorldDocs } from './world-docs.js';
 
 /**
@@ -295,24 +294,14 @@ export function createSync(opts: SyncOptions): Sync {
       connection.readOnly = access === 'read';
       if (connection.readOnly) return; // spend nothing on it
       if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) return reject(connection, 'update too large');
-      // every kind, including those without structural checks; O(update)
-      let pending: boolean;
-      try {
-        pending = leavesPending(document, payload);
-      } catch {
-        return reject(connection, 'malformed update');
-      }
-      if (pending) return reject(connection, 'update depends on changes the server does not have');
       const check =
         doc.kind === 'index' || doc.kind === 'gm-index'
           ? checkIndexDoc
           : doc.kind === 'entity' || doc.kind === 'entity-gm'
             ? (d: Y.Doc) => checkEntityDoc(d, doc.id!)
             : undefined; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped below
-      if (check) {
-        await throttle(connection); // before reading ownership, so the wait can't make that stale
-        stillOpen();
-      }
+      await throttle(connection); // before reading ownership, so the wait can't make that stale
+      stillOpen();
       const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
       stillOpen();
       if (access === 'own') {
@@ -321,7 +310,7 @@ export function createSync(opts: SyncOptions): Sync {
         if (connection.readOnly) return;
       }
       if (wouldOverflow(document, payload)) return reject(connection, 'document too large');
-      if (!check) return;
+      // every kind gets a validation copy, structural checks or not
       // shortcut: validates the whole document after the update, O(document) per update; fine for world-sized docs
       const after = new Y.Doc();
       let problems: string[];
@@ -330,7 +319,7 @@ export function createSync(opts: SyncOptions): Sync {
         Y.applyUpdate(after, payload);
         // Structs or deletions that can't apply yet (a gap in some client's clock) would apply later, inside whoever's
         // update fills the gap, with that sender's rights and no check of their own: refuse them now.
-        problems = after.store.pendingStructs || after.store.pendingDs ? ['update depends on changes the server does not have'] : check(after);
+        problems = after.store.pendingStructs || after.store.pendingDs ? ['update depends on changes the server does not have'] : (check?.(after) ?? []);
         // the GM sets the type (in the index entry, even before the entity doc reaches the server)
         const typeAfter = after.getMap('meta').get('typeId');
         if (access === 'own' && typeAfter !== document.getMap('meta').get('typeId') && typeAfter !== entry?.typeId) {
