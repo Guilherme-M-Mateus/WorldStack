@@ -311,6 +311,27 @@ describe('validating incoming updates', () => {
     expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.store.pendingStructs)).toBeNull();
   });
 
+  it('applies nothing queued behind a refused update', async () => {
+    const t = await table();
+    const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
+    await mine.ready();
+    const state = await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => Y.encodeStateAsUpdate(d));
+    const edit = (write: (doc: Y.Doc) => void) => {
+      const doc = new Y.Doc(); // its own client, so each update stands on its own
+      Y.applyUpdate(doc, state);
+      const sv = Y.encodeStateVector(doc);
+      write(doc);
+      return Y.encodeStateAsUpdate(doc, sv);
+    };
+    const refused = edit((d) => d.getMap('meta').set('typeId', 'bogus-type'));
+    const behind = edit((d) => d.getMap('fields').set('other', 'sneaked in'));
+    mine.provider.documentUpdateHandler(refused, null);
+    mine.provider.documentUpdateHandler(behind, null); // sent at once: queued on the connection behind the refused one
+    await mine.rejected();
+    await settle();
+    expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get('other'))).toBeUndefined();
+  });
+
   it('accepts ordinary GM edits', async () => {
     const t = await table();
     const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);

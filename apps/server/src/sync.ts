@@ -229,7 +229,14 @@ export function createSync(opts: SyncOptions): Sync {
     },
 
     async beforeSync({ type, payload, document, context, connection }) {
+      // Hocuspocus keeps handling what was queued on a connection after it closed; throwing ends that (and clears the
+      // queue). Checked again after every await.
+      const stillOpen = () => {
+        if (!document.hasConnection(connection)) throw new Error('Connection closed');
+      };
+      stillOpen();
       if (!(await checkedOnce(connection))) throw new Error('Access changed'); // already closed; nothing may be sent back
+      stillOpen();
       if (type === 0) return; // sync step 1 carries a state vector, not a change
       const { doc, access, userId } = context;
       // Unwanted updates are dropped through readOnly (set for each update) and reject(), not thrown: Hocuspocus would
@@ -238,6 +245,7 @@ export function createSync(opts: SyncOptions): Sync {
       if (connection.readOnly) return; // spend nothing on it
       if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) return reject(connection, 'update too large');
       const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
+      stillOpen();
       if (access === 'own') {
         // non-owners read along: Hocuspocus drops (or acks) what a read-only connection sends
         connection.readOnly = !entry?.owners.includes(userId);
