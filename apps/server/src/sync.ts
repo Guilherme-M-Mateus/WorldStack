@@ -59,6 +59,10 @@ export interface Sync {
   close(): Promise<void>;
 }
 
+/** Validated updates per second each connection may cost, and how many it may send at once before waiting. */
+const VALIDATIONS_PER_SECOND = 30;
+const VALIDATION_BURST = 100;
+
 /** A client's presence state (awareness: cursor, selection, …) may be at most this big as JSON. */
 const MAX_PRESENCE_BYTES = 16 * 1024;
 
@@ -198,6 +202,22 @@ export function createSync(opts: SyncOptions): Sync {
   }
 
   /**
+   * Waits until this connection may cost another validation (token bucket). Messages are handled in order per
+   * connection, so waiting here slows only that client. Always yields to the event loop first, so other clients and
+   * HTTP requests get a turn between validations even within a burst.
+   */
+  const buckets = new WeakMap<Connection<SyncContext>, { tokens: number; at: number }>();
+  async function throttle(conn: Connection<SyncContext>): Promise<void> {
+    const t = Date.now();
+    const bucket = buckets.get(conn) ?? { tokens: VALIDATION_BURST, at: t };
+    bucket.tokens = Math.min(VALIDATION_BURST, bucket.tokens + ((t - bucket.at) * VALIDATIONS_PER_SECOND) / 1000) - 1;
+    bucket.at = t;
+    buckets.set(conn, bucket);
+    const wait = bucket.tokens < 0 ? (-bucket.tokens * 1000) / VALIDATIONS_PER_SECOND : 0;
+    await new Promise((r) => (wait ? setTimeout(r, wait) : setImmediate(r)));
+  }
+
+  /**
    * Drops the update being handled, tells the client why (stateless `{"type":"rejected","reason"}`) and closes that
    * document connection: the client's later updates build on the dropped one and could never apply. Logged at most
    * once a minute per user, so a hostile client can't flood the logs by reconnecting.
@@ -274,6 +294,16 @@ export function createSync(opts: SyncOptions): Sync {
       connection.readOnly = access === 'read';
       if (connection.readOnly) return; // spend nothing on it
       if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) return reject(connection, 'update too large');
+      const check =
+        doc.kind === 'index' || doc.kind === 'gm-index'
+          ? checkIndexDoc
+          : doc.kind === 'entity' || doc.kind === 'entity-gm'
+            ? (d: Y.Doc) => checkEntityDoc(d, doc.id!)
+            : undefined; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped below
+      if (check) {
+        await throttle(connection); // before reading ownership, so the wait can't make that stale
+        stillOpen();
+      }
       const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
       stillOpen();
       if (access === 'own') {
@@ -282,12 +312,6 @@ export function createSync(opts: SyncOptions): Sync {
         if (connection.readOnly) return;
       }
       if (wouldOverflow(document, payload)) return reject(connection, 'document too large');
-      const check =
-        doc.kind === 'index' || doc.kind === 'gm-index'
-          ? checkIndexDoc
-          : doc.kind === 'entity' || doc.kind === 'entity-gm'
-            ? (d: Y.Doc) => checkEntityDoc(d, doc.id!)
-            : undefined; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped above
       if (!check) return;
       // shortcut: validates the whole document after the update, O(document) per update; fine for world-sized docs
       const after = new Y.Doc();

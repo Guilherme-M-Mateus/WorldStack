@@ -484,6 +484,24 @@ describe('limits', () => {
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('k0'))).toBe(true);
   }, 20_000);
 
+  it('keeps a flood of updates from one client from stalling everyone else', async () => {
+    const t = await table();
+    const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
+    await entity.ready();
+    for (let i = 0; i < 6; i++) {
+      entity.doc.getMap('fields').set(`big${i}`, 'x'.repeat(900_000)); // a big document makes each validation costly
+      await until(async () => t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').has(`big${i}`)), 5000);
+    }
+    for (let i = 0; i < 300; i++) entity.doc.getMap('fields').set('n', i);
+    let worst = 0;
+    for (let i = 0; i < 10; i++) {
+      const start = performance.now();
+      await t.s.api('GET', '/api/server');
+      worst = Math.max(worst, performance.now() - start);
+    }
+    expect(worst).toBeLessThan(150);
+  }, 30_000);
+
   it('refuses an oversized frame without crashing', async () => {
     const t = await table();
     const socket = new WebSocket(t.s.syncUrl);
