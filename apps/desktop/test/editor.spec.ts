@@ -315,6 +315,43 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect
       .poll(() => portrait.evaluate((img: HTMLImageElement) => img.naturalWidth))
       .toBeGreaterThan(1);
+    await page.getByTitle('New battle map').click();
+    await fill('Battle map name', 'Dockside');
+    await page.getByLabel('Battle map image').setInputFiles('src-tauri/icons/icon.png');
+    await click('Create battle map');
+    await expect(page.locator('.battle image')).toBeAttached();
+    await page.getByLabel('Grid', { exact: true }).selectOption('hex');
+    await expect(page.locator('.battle path.grid')).toHaveAttribute('d', /Z/);
+    const tokens = page.locator('.battle g.token');
+    const box = (await page.locator('.battle .map-view').boundingBox())!;
+    for (const [label, dx] of [['Goblin', -0.15], ['Orc', 0.15]] as const) {
+      await fill('Token label', label);
+      await click('Place token');
+      await page.mouse.click(box.x + box.width * (0.5 + dx), box.y + box.height * 0.4);
+    }
+    await expect(tokens).toHaveCount(2);
+    // Clicking the background while not placing adds nothing; dragging a token moves it without panning the map.
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.6);
+    const pane = page.locator('.battle .leaflet-map-pane');
+    const panned = await pane.getAttribute('style');
+    const was = await tokens.first().getAttribute('transform');
+    const grab = (await tokens.first().boundingBox())!;
+    await page.mouse.move(grab.x + grab.width / 2, grab.y + grab.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grab.x + grab.width / 2, grab.y + grab.height * 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(tokens.first()).not.toHaveAttribute('transform', was!);
+    expect(await pane.getAttribute('style')).toBe(panned);
+    await expect(tokens).toHaveCount(2);
+    const moved = await tokens.evaluateAll((all) => all.map((g) => g.getAttribute('transform')));
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    await expect(tokens).toHaveCount(2);
+    expect(await tokens.evaluateAll((all) => all.map((g) => g.getAttribute('transform')))).toEqual(moved);
+    page.once('dialog', (dialog) => dialog.accept());
+    await click('Delete battle map');
+    await expect(page.locator('nav')).not.toContainText('Dockside');
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {
