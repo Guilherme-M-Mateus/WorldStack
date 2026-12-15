@@ -12,6 +12,8 @@
 
 ## Where this plan sits
 
+> Historical numbering. The [current roadmap](../../HANDOFF.md) places interactive maps (§C) and terrain generation (§D) after the desktop editor and before the Markdown mirror (Plan 7).
+
 Phase 1 ("Core table") is split into plans that each end in working, tested software:
 
 | Plan | Delivers |

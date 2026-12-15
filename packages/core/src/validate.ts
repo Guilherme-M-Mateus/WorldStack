@@ -22,6 +22,15 @@ export function validateFieldValue(field: FieldDef, value: unknown): string | nu
 }
 
 function validatePlain(field: FieldDef, value: unknown): string | null {
+  if (field.options.many && (field.kind === 'image' || field.kind === 'select')) {
+    if (!isStringArray(value) || new Set(value).size !== value.length) return 'must be a list of unique values';
+    const single = { ...field, options: { ...field.options, many: false } };
+    for (const item of value) {
+      const error = validatePlain(single, item);
+      if (error) return error;
+    }
+    return null;
+  }
   switch (field.kind) {
     case 'text':
       return typeof value === 'string' ? null : 'must be text';

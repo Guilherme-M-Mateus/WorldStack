@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@worldstack/core": "workspace:*",
+    "yaml": "^2.9.1",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

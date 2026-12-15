@@ -1,3 +1,4 @@
+export * from './maps.js';
 export * from './schema.js';
 export * from './world.js';
 export * from './validate.js';
@@ -14,3 +15,5 @@ export * from './time.js';
 export * from './changes.js';
 export * from './blocks.js';
 export * from './doc-check.js';
+export * from './markdown.js';
+export * from './mirror.js';

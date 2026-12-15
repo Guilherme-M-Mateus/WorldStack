@@ -12,12 +12,15 @@ WorldStack is a world bible, **not a virtual tabletop**: no initiative trackers,
 
 ## Build phases
 
-Each phase ships as a usable release.
+**Build order revised 2026-12-15.** After the desktop editor (Plan 6), build interactive maps (§C, Plan 6.5a), then procedural terrain (§D, Plan 6.5b). Resume the core table with the Markdown mirror (Plan 7), AI (Plan 8) and table features (Plan 9). Connections and Share & flavor follow.
+
+Each phase ships as a usable release. Phase numbers remain stable for cross-references. The rows below follow the [implementation roadmap](../../HANDOFF.md).
 
 | Phase | Contents |
 |---|---|
-| **1. Core table** | Foundation (entities, types, sync, Markdown mirror, AI assistant), **in-world time: calendars, dated facts, the time slider (§T)**, roles & secrets with per-player reveals (§A), sessions, run mode, party journal, player characters, private notes (§B) |
-| **2. Maps** | Maps (§C), then the terrain generator (§D) |
+| **1. Core table · Plans 1–6** | Entities, types, storage, sync, role enforcement, desktop editor and in-world time (§T) |
+| **2. Maps · Plans 6.5a–6.5b** | Interactive maps (§C), then the terrain generator (§D) |
+| **1. Core table · Plans 7–9** | Markdown mirror including map sidecars, AI assistant, secrets and per-player reveals (§A), sessions, run mode, party journal, player characters and private notes (§B) |
 | **3. Connections** | Timeline view, family trees, relationship graph (§E) — calendars and dated facts already exist from §T |
 | **4. Share & flavor** | Publish player wiki, languages, names (§F) |
 

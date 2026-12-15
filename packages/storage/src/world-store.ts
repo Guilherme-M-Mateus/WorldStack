@@ -8,6 +8,8 @@ import { DocStore, FROM_STORAGE } from './docstore.js';
 import { Indexer } from './indexer.js';
 import type { CausedChange, SearchHit } from './indexer.js';
 import { migrate } from './migrate.js';
+import { Mirror } from './mirror.js';
+import type { MirrorOptions, MirrorRow } from './mirror.js';
 import { EntityLoadError, StorageError, join } from './ports.js';
 import type { Db, Platform } from './ports.js';
 import { Queue } from './queue.js';
@@ -221,6 +223,8 @@ export class WorldStore {
         await world.setRevoked(false);
         if (world.access === 'readonly') throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
         await world.setSyncBinding(null);
+        // the new folder has none of the old files; without this the mirror would read them as deleted
+        await world.queue.run(() => world.db.run('DELETE FROM mirror'));
         forkWorld(world.index, `${getWorldMeta(world.index).name} (restored)`);
       } catch (e) {
         await world.close().catch(() => {});
@@ -292,6 +296,26 @@ export class WorldStore {
     this.#assertOpen();
     if (this.#revoked) throw new StorageError('Access to this world was revoked');
     if (this.access === 'readonly') throw new StorageError('This world was saved by a newer WorldStack; update to edit it');
+  }
+
+  /** Reads an entity without keeping it loaded; `fn` must not edit it (edits to an unloaded doc are not saved). */
+  async withEntity<T>(id: string, fn: (doc: Y.Doc) => T): Promise<T> {
+    this.#assertOpen();
+    let out: T;
+    await this.queue.run(() => this.#withDoc(id, async (doc) => {
+      out = fn(doc);
+    }));
+    return out!;
+  }
+
+  /** The Markdown mirror of this world's folder (plan 7). Call `start()` on it, and `stop()` before closing the world. */
+  mirror(options: MirrorOptions = {}): Mirror {
+    this.#assertOpen();
+    return new Mirror(this, this.platform.fs, {
+      rows: () => this.queue.run(() => this.db.all<MirrorRow>('SELECT path, entity, text FROM mirror')),
+      put: (r) => this.queue.run(() => this.db.run('INSERT OR REPLACE INTO mirror (path, entity, text) VALUES (?, ?, ?)', [r.path, r.entity, r.text])),
+      remove: (path) => this.queue.run(() => this.db.run('DELETE FROM mirror WHERE path = ?', [path])),
+    }, options);
   }
 
   /** Loads (or returns the already-loaded) entity doc. Throws EntityLoadError if its data is corrupt. */
