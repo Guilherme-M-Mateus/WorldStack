@@ -161,7 +161,7 @@ describe('access by role', () => {
     const writing = t.s.connect(`${W}/entity/${t.corin}`, t.player.token);
     await writing.ready();
     writing.doc.getMap('fields').set(t.titleField, 'Fool');
-    await settle();
+    await flushed(writing, gm);
     expect(await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))).toBe('Harbourmaster');
     expect(reading.provider.isAuthenticated && writing.provider.isAuthenticated).toBe(true);
 
@@ -219,14 +219,16 @@ describe('access by role', () => {
         meta.set('typeId', typeId);
         meta.set('name', 'Newcomer');
       });
-      await settle();
-      mine.provider.destroy();
+      return mine;
     };
-    await write('some-other-type');
+    const observer = t.s.connect(`${W}/entity/${id}`, t.gm.token);
+    await observer.ready();
+    const bogus = await write('some-other-type');
+    await flushed(bogus, observer);
     expect(await t.s.serverDoc(`${W}/entity/${id}`, (d) => d.getMap('meta').get('typeId'))).toBeUndefined();
     expect(await t.s.serverDoc(`${W}/index`, (d) => d.getMap<Y.Map<unknown>>('entities').get(id)!.get('typeId'))).toBe(t.typeId);
     await write(t.typeId);
-    expect(await t.s.serverDoc(`${W}/entity/${id}`, (d) => d.getMap('meta').get('typeId'))).toBe(t.typeId);
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${id}`, (d) => d.getMap('meta').get('typeId'))) === t.typeId);
   });
 
   it('mirrors a player\'s rename of their character into the index', async () => {
@@ -248,6 +250,19 @@ describe('access by role', () => {
     expect(await t.s.connect(`${W}/notes/${t.viewer.id}`, t.viewer.token).denied()).toBeTruthy();
   });
 });
+
+type Client = ReturnType<Server['connect']>;
+/**
+ * Resolves once the server has handled everything `client` sent so far: a connection's messages are handled in
+ * order and the provider sends document updates before presence, so seeing its presence mark relayed to `observer`
+ * (on the same document) means its earlier updates were applied or dropped. Event-based, unlike a fixed sleep.
+ */
+async function flushed(client: Client, observer: Client): Promise<void> {
+  const mark = String(Math.random());
+  client.provider.flushPendingUpdates();
+  client.provider.setAwarenessField('flushed', mark);
+  await until(() => observer.provider.awareness!.getStates().get(client.doc.clientID)?.flushed === mark, 10_000);
+}
 
 const entityMetaName = (doc: Y.Doc) => {
   try {
@@ -328,9 +343,12 @@ describe('presence', () => {
     viewer.provider.setAwarenessField('user', { id: t.owner.id, name: 'owner (GM)' });
     await until(() => seen().length === 1);
     expect(seen()[0]!.user).toEqual({ id: t.viewer.id });
+    const cursors: unknown[] = [];
+    gm.provider.awareness!.on('change', () => cursors.push(seen()[0]?.cursor));
     viewer.provider.setAwarenessField('cursor', 'y'.repeat(20_000));
-    await settle();
-    expect(seen()[0]!.cursor).toBeUndefined();
+    viewer.provider.setAwarenessField('cursor', 'small'); // sent after the big one: once it arrives, the big one was handled
+    await until(() => seen()[0]?.cursor === 'small');
+    expect(cursors.filter((c) => typeof c === 'string' && c.length > 100)).toEqual([]);
   });
 });
 
@@ -364,11 +382,19 @@ describe('logging', () => {
     const t = await table();
     const index = t.s.connect(`${W}/index`, t.gm.token);
     await index.ready();
+    const observer = t.s.connect(`${W}/index`, t.owner.token);
+    await observer.ready();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      for (let i = 0; i < 50; i++) index.doc.getMap('junk').set('x', i);
-      await settle();
+      for (let i = 0; i < 50; i++) {
+        // each from its own client, so every one is rejected on its own merits, and sent as its own message
+        const raw = new Y.Doc();
+        raw.getMap('junk').set('x', i);
+        Y.applyUpdate(index.doc, Y.encodeStateAsUpdate(raw));
+        index.provider.flushPendingUpdates();
+      }
+      await flushed(index, observer);
       const lines = [...errors.mock.calls, ...warnings.mock.calls].filter((args) => args.map(String).join(' ').includes('Rejected'));
       expect(lines).toHaveLength(1);
       expect(await t.s.serverDoc(`${W}/index`, (d) => [...d.share.keys()].includes('junk'))).toBe(false);
@@ -384,10 +410,12 @@ describe('limits', () => {
     const t = await table();
     const index = t.s.connect(`${W}/index`, t.viewer.token);
     await index.ready();
-    await settle();
     vi.mocked(checkIndexDoc).mockClear();
-    for (let i = 0; i < 20; i++) index.doc.getMap('meta').set('name', `spam ${i}`);
-    await settle();
+    for (let i = 0; i < 20; i++) {
+      index.doc.getMap('meta').set('name', `spam ${i}`);
+      index.provider.flushPendingUpdates();
+    }
+    await flushed(index, t.ownerIndex);
     expect(checkIndexDoc).not.toHaveBeenCalled();
   });
 
@@ -398,16 +426,21 @@ describe('limits', () => {
     await t.s.connect(`${W}/journal`, t.gm.token, edits).ready();
     await until(async () => t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('offline')), 5000);
 
+    const observer = t.s.connect(`${W}/journal`, t.owner.token);
+    await observer.ready();
     const live = t.s.connect(`${W}/journal`, t.gm.token);
     await live.ready();
     live.doc.getMap('m').set('live', 'x'.repeat(3_000_000)); // an incremental update over 2 MB
-    await settle();
+    await flushed(live, observer);
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('live'))).toBe(false);
 
     const filler = t.s.connect(`${W}/journal`, t.gm.token);
     await filler.ready();
-    for (let i = 0; i < 18; i++) filler.doc.getMap('m').set(`k${i}`, 'x'.repeat(1_900_000));
-    await settle(2000);
+    for (let i = 0; i < 18; i++) {
+      filler.doc.getMap('m').set(`k${i}`, 'x'.repeat(1_900_000));
+      filler.provider.flushPendingUpdates(); // one message each, so each is under the 2 MB update limit
+    }
+    await flushed(filler, observer);
     const size = await t.s.serverDoc(`${W}/journal`, (d) => Y.encodeStateAsUpdate(d).length);
     expect(size).toBeLessThanOrEqual(MAX_DOC_BYTES);
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('k0'))).toBe(true);
@@ -445,7 +478,7 @@ describe('losing access', () => {
     const t = await table({ platform: gatedPlatform(() => gate) });
     gate = new Promise((r) => (release = r));
     const gmIndex = t.s.connect(`${W}/gm-index`, t.gm.token); // authenticates, then its load waits at the gate
-    await settle();
+    await until(() => t.s.sync.hocuspocus.loadingDocuments.has(`${W}/gm-index`));
     await t.s.api('PUT', `/api/worlds/${W}/members/${t.gm.id}`, { role: 'viewer' }, t.owner.token);
     release();
     gate = null;
