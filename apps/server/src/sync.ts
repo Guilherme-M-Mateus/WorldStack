@@ -52,6 +52,8 @@ export interface Sync {
   onAccessChange(worldId: string, userId: string | null): void | Promise<void>;
   onSessionsRevoked(userId: string): void;
   onNotesShareChange(worldId: string, userId: string): void;
+  /** Re-checks every open connection now, closing those that lost access (also runs every `revalidateMs`). */
+  revalidate(): Promise<void>;
   /** Waits for every stored write of a world (tests, shutdown). */
   flush(worldId: string): Promise<void>;
   close(): Promise<void>;
@@ -106,8 +108,21 @@ export function createSync(opts: SyncOptions): Sync {
     });
   const seesPublicOnly = (role: Role) => role === 'player' || role === 'viewer';
 
-  /** What the holder of the access token with this hash may do with `doc` right now; null if nothing. */
-  async function authorize(hash: string, doc: DocName): Promise<SyncContext | null> {
+  /** Ids of the entities in a world's public index; `cache` shares one read of each index across a sweep. */
+  function publicIds(world: string, cache: Map<string, Promise<Set<string>>>): Promise<Set<string>> {
+    let ids = cache.get(world);
+    if (!ids) {
+      ids = readIndex(world, (index) => new Set([...index.getMap<unknown>('entities')].filter(([, e]) => e instanceof Y.Map).map(([id]) => id)));
+      cache.set(world, ids);
+    }
+    return ids;
+  }
+
+  /**
+   * What the holder of the access token with this hash may do with `doc` right now; null if nothing. A sweep passes
+   * `indexes` so each world's index is read once for all its connections.
+   */
+  async function authorize(hash: string, doc: DocName, indexes?: Map<string, Promise<Set<string>>>): Promise<SyncContext | null> {
     const user = await run(() => lookupAccessTokenHash(opts.db, hash, now()));
     if (!user) return null;
     const member = await run(() => one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [doc.world, user.id]));
@@ -117,12 +132,16 @@ export function createSync(opts: SyncOptions): Sync {
         ? (await run(() => one<{ notes_shared: number }>('SELECT notes_shared FROM members WHERE world_id = ? AND user_id = ?', [doc.world, doc.id!])))?.notes_shared === 1
         : false;
     const access = docAccess(member.role, user.id, doc, { notesShared });
-    if (access && doc.kind === 'entity' && seesPublicOnly(member.role) && !(await entryOf(doc.world, doc.id!))) return null;
+    if (access && doc.kind === 'entity' && seesPublicOnly(member.role)) {
+      const listed = indexes ? (await publicIds(doc.world, indexes)).has(doc.id!) : Boolean(await entryOf(doc.world, doc.id!));
+      if (!listed) return null;
+    }
     return access && { userId: user.id, role: member.role, doc, access, tokenHash: hash };
   }
 
   /** Whether an open connection still has the access it was opened with (a failed check counts as no). */
-  const stillAllowed = async (ctx: SyncContext) => (await authorize(ctx.tokenHash, ctx.doc).catch(() => null))?.access === ctx.access;
+  const stillAllowed = async (ctx: SyncContext, indexes?: Map<string, Promise<Set<string>>>) =>
+    (await authorize(ctx.tokenHash, ctx.doc, indexes).catch(() => null))?.access === ctx.access;
 
   /**
    * A connection's first re-check, once it is set up. Rights can change after onAuthenticate while the document is
@@ -148,9 +167,10 @@ export function createSync(opts: SyncOptions): Sync {
     sweeping = true;
     try {
       const failed: Connection<SyncContext>[] = [];
+      const indexes = new Map<string, Promise<Set<string>>>();
       for (const document of [...hocuspocus.documents.values()]) {
         for (const conn of document.connections.keys() as Iterable<Connection<SyncContext>>) {
-          if (conn.context && !(await stillAllowed(conn.context))) failed.push(conn);
+          if (conn.context && !(await stillAllowed(conn.context, indexes))) failed.push(conn);
         }
       }
       drop(failed);
@@ -424,6 +444,7 @@ export function createSync(opts: SyncOptions): Sync {
       closeWhere((name, ctx) => name === `${worldId}/notes/${userId}` && ctx.userId !== userId);
     },
 
+    revalidate: revalidateAll,
     flush: (worldId) => docs.flush(worldId),
 
     async close() {

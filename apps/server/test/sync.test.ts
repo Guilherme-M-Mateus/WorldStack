@@ -555,6 +555,18 @@ describe('losing access', () => {
     await until(() => index.failed !== undefined);
   });
 
+  it('reads each world\'s index once per re-check sweep, not once per connection', async () => {
+    const t = await table();
+    const readers = [t.player, t.viewer, t.player, t.viewer].map((who) => t.s.connect(`${W}/entity/${t.aria}`, who.token));
+    for (const r of readers) await r.ready();
+    t.ownerIndex.provider.destroy();
+    await until(() => !t.s.sync.hocuspocus.documents.has(`${W}/index`)); // not loaded: each read opens it
+    const opened = vi.spyOn(t.s.sync.hocuspocus, 'openDirectConnection');
+    await t.s.sync.revalidate();
+    expect(opened.mock.calls.filter(([name]) => name === `${W}/index`)).toHaveLength(1);
+    for (const r of readers) expect(r.failed).toBeUndefined();
+  });
+
   it('shares private notes with GMs only while the player allows it', async () => {
     const t = await table();
     const notes = `${W}/notes/${t.player.id}`;
