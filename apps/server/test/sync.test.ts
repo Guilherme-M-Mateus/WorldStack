@@ -221,10 +221,8 @@ describe('access by role', () => {
       });
       return mine;
     };
-    const observer = t.s.connect(`${W}/entity/${id}`, t.gm.token);
-    await observer.ready();
     const bogus = await write('some-other-type');
-    await flushed(bogus, observer);
+    expect(await bogus.rejected()).toContain("can't change an entity's type");
     expect(await t.s.serverDoc(`${W}/entity/${id}`, (d) => d.getMap('meta').get('typeId'))).toBeUndefined();
     expect(await t.s.serverDoc(`${W}/index`, (d) => d.getMap<Y.Map<unknown>>('entities').get(id)!.get('typeId'))).toBe(t.typeId);
     await write(t.typeId);
@@ -306,7 +304,7 @@ describe('validating incoming updates', () => {
     const deletions = Y.encodeStateAsUpdate(forged, Y.encodeStateVector(forged)).slice(1); // the update's delete set
     const update = new Uint8Array([...full.slice(0, full.length - deletions.length), 0]); // structs only, no deletions
     mine.provider.documentUpdateHandler(update, null);
-    await flushed(mine, gm);
+    expect(await mine.rejected()).toContain('depends on changes');
     gm.doc.getMap('fields').set(t.titleField, 'GM edit'); // the GM's next clock fills the gap
     await until(async () => (await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get(t.titleField))) === 'GM edit');
     expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('meta').get('typeId'))).toBe(t.typeId);
@@ -403,23 +401,19 @@ describe('failures', () => {
 });
 
 describe('logging', () => {
-  it('logs rejected updates at most once a minute per connection', async () => {
+  it('tells the client why its update was refused, closes that document, and logs at most once a minute per user', async () => {
     const t = await table();
-    const index = t.s.connect(`${W}/index`, t.gm.token);
-    await index.ready();
-    const observer = t.s.connect(`${W}/index`, t.owner.token);
-    await observer.ready();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      for (let i = 0; i < 50; i++) {
-        // each from its own client, so every one is rejected on its own merits, and sent as its own message
-        const raw = new Y.Doc();
-        raw.getMap('junk').set('x', i);
-        Y.applyUpdate(index.doc, Y.encodeStateAsUpdate(raw));
-        index.provider.flushPendingUpdates();
+      for (let i = 0; i < 5; i++) {
+        const index = t.s.connect(`${W}/index`, t.gm.token);
+        await index.ready();
+        index.doc.getMap('junk').set('x', i);
+        expect(await index.rejected()).toContain('unexpected root "junk"');
+        const open = [...t.s.sync.hocuspocus.documents.get(`${W}/index`)!.connections.keys()].map((c) => c.context.userId);
+        expect(open).not.toContain(t.gm.id); // the document connection is closed (the socket stays)
       }
-      await flushed(index, observer);
       const lines = [...errors.mock.calls, ...warnings.mock.calls].filter((args) => args.map(String).join(' ').includes('Rejected'));
       expect(lines).toHaveLength(1);
       expect(await t.s.serverDoc(`${W}/index`, (d) => [...d.share.keys()].includes('junk'))).toBe(false);
@@ -451,12 +445,10 @@ describe('limits', () => {
     await t.s.connect(`${W}/journal`, t.gm.token, edits).ready();
     await until(async () => t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('offline')), 5000);
 
-    const observer = t.s.connect(`${W}/journal`, t.owner.token);
-    await observer.ready();
     const live = t.s.connect(`${W}/journal`, t.gm.token);
     await live.ready();
     live.doc.getMap('m').set('live', 'x'.repeat(3_000_000)); // an incremental update over 2 MB
-    await flushed(live, observer);
+    expect(await live.rejected()).toBe('update too large');
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('live'))).toBe(false);
 
     const filler = t.s.connect(`${W}/journal`, t.gm.token);
@@ -465,7 +457,7 @@ describe('limits', () => {
       filler.doc.getMap('m').set(`k${i}`, 'x'.repeat(1_900_000));
       filler.provider.flushPendingUpdates(); // one message each, so each is under the 2 MB update limit
     }
-    await flushed(filler, observer);
+    expect(await filler.rejected()).toBe('document too large');
     const size = await t.s.serverDoc(`${W}/journal`, (d) => Y.encodeStateAsUpdate(d).length);
     expect(size).toBeLessThanOrEqual(MAX_DOC_BYTES);
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('k0'))).toBe(true);

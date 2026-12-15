@@ -81,6 +81,8 @@ export async function startServer(opts: StartOptions = {}) {
   function connect(name: string, token: string, doc = new Y.Doc()) {
     let failed: string | undefined;
     let synced = false;
+    /** Reasons the server gave for refusing this client's updates (it closes the document after each). */
+    const rejections: string[] = [];
     const provider = new HocuspocusProvider({
       url: `ws://${base}/sync`,
       name,
@@ -92,11 +94,17 @@ export async function startServer(opts: StartOptions = {}) {
       onAuthenticationFailed: ({ reason }) => {
         failed = reason || 'denied';
       },
+      onStateless: ({ payload }) => {
+        const message = JSON.parse(payload) as { type?: string; reason?: string };
+        if (message.type === 'rejected') rejections.push(message.reason ?? '');
+      },
     });
     providers.push(provider);
     return {
       doc,
       provider,
+      rejections,
+      rejected: () => until(() => rejections.length > 0).then(() => rejections[0]!),
       get failed() {
         return failed;
       },

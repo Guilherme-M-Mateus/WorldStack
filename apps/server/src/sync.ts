@@ -177,13 +177,20 @@ export function createSync(opts: SyncOptions): Sync {
     return false;
   }
 
-  /** Drops the update being handled and logs it, at most once a minute per connection (hostile clients can't flood logs). */
-  const lastLogged = new WeakMap<Connection<SyncContext>, number>();
+  /**
+   * Drops the update being handled, tells the client why (stateless `{"type":"rejected","reason"}`) and closes that
+   * document connection: the client's later updates build on the dropped one and could never apply. Logged at most
+   * once a minute per user, so a hostile client can't flood the logs by reconnecting.
+   */
+  const lastLogged = new Map<string, number>();
   function reject(conn: Connection<SyncContext>, reason: string): void {
     conn.readOnly = true;
+    conn.sendStateless(JSON.stringify({ type: 'rejected', reason }));
+    conn.close({ code: 1000, reason: 'Update rejected' }); // the document only; the socket and its other documents stay
     const t = Date.now();
-    if (t - (lastLogged.get(conn) ?? -Infinity) < 60_000) return;
-    lastLogged.set(conn, t);
+    if (t - (lastLogged.get(conn.context.userId) ?? -Infinity) < 60_000) return;
+    lastLogged.set(conn.context.userId, t);
+    for (const [user, at] of lastLogged) if (t - at >= 60_000) lastLogged.delete(user); // keeps the map small
     console.warn(`Rejected an update to ${conn.document.name} from user ${conn.context.userId}: ${reason}`);
   }
 
@@ -225,8 +232,8 @@ export function createSync(opts: SyncOptions): Sync {
       if (!(await checkedOnce(connection))) throw new Error('Access changed'); // already closed; nothing may be sent back
       if (type === 0) return; // sync step 1 carries a state vector, not a change
       const { doc, access, userId } = context;
-      // Unwanted updates are dropped through readOnly (set for each update), not thrown: Hocuspocus would log every
-      // throw and close the document connection.
+      // Unwanted updates are dropped through readOnly (set for each update) and reject(), not thrown: Hocuspocus would
+      // log every throw.
       connection.readOnly = access === 'read';
       if (connection.readOnly) return; // spend nothing on it
       if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) return reject(connection, 'update too large');
