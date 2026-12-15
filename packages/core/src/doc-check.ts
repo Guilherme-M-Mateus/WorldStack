@@ -29,17 +29,51 @@ function hasListContent(type: Y.AbstractType<any>): boolean {
 }
 const hasMapContent = (type: Y.AbstractType<any>) => [...type._map.values()].some((item) => !item.deleted);
 
-/** Rich text may only hold elements and text, nested at most 32 deep, at most 100 000 nodes. */
+/** An attribute or text format value (its JSON) may be at most this big. */
+const MAX_ATTRIBUTE_JSON = 16 * 1024;
+const SCRIPT_URL = /^(javascript|data|vbscript):/i;
+
+/** Problem with an element attribute or text format value: Yjs types, over 16 KB, or a script/data URL anywhere in it. */
+function checkAttribute(value: unknown): string | undefined {
+  if (value instanceof Y.AbstractType) return 'rich text attributes must be plain data';
+  const json = JSON.stringify(value);
+  if (json !== undefined && json.length > MAX_ATTRIBUTE_JSON) return 'a rich text attribute is over 16 KB';
+  const hasScriptUrl = (v: unknown): boolean =>
+    typeof v === 'string' ? SCRIPT_URL.test(v.trim()) : typeof v === 'object' && v !== null && Object.values(v).some(hasScriptUrl);
+  return hasScriptUrl(value) ? 'rich text links may not be javascript:, data: or vbscript: URLs' : undefined;
+}
+
+/**
+ * Rich text may only hold elements and text (text holds only strings: no embeds), with plain, small, script-free
+ * attributes and formats; nested at most 32 deep, at most 100 000 nodes (elements, texts and text runs).
+ */
 function checkRichText(root: Y.XmlFragment, name: string): string[] {
   if (hasMapContent(root)) return [`root "${name}" must be rich text`];
   let nodes = 0;
+  const attributes = (values: Iterable<unknown>) => {
+    for (const v of values) {
+      const problem = checkAttribute(v);
+      if (problem) return problem;
+    }
+    return undefined;
+  };
   const walk = (parent: Y.XmlFragment, depth: number): string | undefined => {
     for (const child of parent.toArray()) {
       if (++nodes > MAX_RICH_TEXT_NODES) return 'too much rich text';
-      if (child instanceof Y.XmlText) continue;
+      if (child instanceof Y.XmlText) {
+        const problem = attributes(Object.values(child.getAttributes()));
+        if (problem) return problem;
+        for (const run of child.toDelta() as { insert: unknown; attributes?: Record<string, unknown> }[]) {
+          if (++nodes > MAX_RICH_TEXT_NODES) return 'too much rich text';
+          if (typeof run.insert !== 'string') return 'rich text may only hold text, not embeds';
+          const formatProblem = attributes(Object.values(run.attributes ?? {}));
+          if (formatProblem) return formatProblem;
+        }
+        continue;
+      }
       if (!(child instanceof Y.XmlElement)) return 'rich text may only hold elements and text';
       if (depth > MAX_RICH_TEXT_DEPTH) return 'rich text nested too deeply';
-      const problem = walk(child, depth + 1);
+      const problem = attributes(Object.values(child.getAttributes())) ?? walk(child, depth + 1);
       if (problem) return problem;
     }
     return undefined;

@@ -22,6 +22,8 @@ const nested = (depth: number): Y.XmlElement => {
   if (depth > 1) el.insert(0, [nested(depth - 1)]);
   return el;
 };
+/** The first paragraph's text of an entity body (realWorld writes one). */
+const firstText = (doc: Y.Doc) => (entityBody(doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
 const d = (day: number) => ({ day, precision: 'day' as const, circa: false });
 
 function realWorld() {
@@ -93,6 +95,7 @@ describe('checkEntityDoc', () => {
 
   it('accepts rich text 32 deep, and list content that was deleted again', () => {
     const { doc, id } = realWorld();
+    firstText(doc).format(0, 4, { bold: true, link: { href: 'https://example.com/heir' } });
     entityBody(doc).insert(0, [nested(32)]);
     foreign(doc, (raw) => {
       raw.getArray('meta').push(['x']);
@@ -116,6 +119,21 @@ describe('checkEntityDoc', () => {
     ['a map type inside the body', (doc: Y.Doc) => entityBody(doc).insert(0, [new Y.XmlHook('widget') as never])],
     ['rich text nested over 32 deep', (doc: Y.Doc) => entityBody(doc).insert(0, [nested(33)])],
     ['over 100 000 rich text nodes', (doc: Y.Doc) => entityBody(doc).insert(0, Array.from({ length: 100_001 }, () => new Y.XmlText('')))],
+    ['a 500 KB embed in rich text', (doc: Y.Doc) => firstText(doc).insertEmbed(0, { evil: 'x'.repeat(500_000) })],
+    ['text nested 200 deep through embeds', (doc: Y.Doc) => {
+      let inner = new Y.XmlText();
+      firstText(doc).insertEmbed(0, inner);
+      for (let i = 0; i < 200; i++) {
+        const next = new Y.XmlText();
+        inner.insertEmbed(0, next);
+        inner = next;
+      }
+    }],
+    ['a 500 KB element attribute', (doc: Y.Doc) => (entityBody(doc).get(0) as Y.XmlElement).setAttribute('onclick', 'y'.repeat(500_000))],
+    ['a 500 KB text format', (doc: Y.Doc) => firstText(doc).format(0, 1, { note: 'y'.repeat(500_000) })],
+    ['a javascript: link', (doc: Y.Doc) => firstText(doc).format(0, 4, { link: { href: '  JavaScript:alert(1)' } })],
+    ['a data: link attribute', (doc: Y.Doc) => (entityBody(doc).get(0) as Y.XmlElement).setAttribute('href', 'data:text/html,<script>')],
+    ['a vbscript: link', (doc: Y.Doc) => firstText(doc).format(0, 4, { link: { href: 'vbscript:x' } })],
     ['a field value over 1 MB', (doc: Y.Doc) => doc.getMap('fields').set('f', { nested: 'x'.repeat(1_000_000) })],
   ])('rejects %s', (_, corrupt) => {
     const { doc, id } = realWorld();
