@@ -77,9 +77,8 @@ export async function startServer(opts: StartOptions = {}) {
     return { status: res.status, json: text ? JSON.parse(text) : undefined };
   }
 
-  /** Connects a client doc; resolves once synced, or rejects if authentication fails. */
-  function connect(name: string, token: string) {
-    const doc = new Y.Doc();
+  /** Connects a client doc (pass one to sync edits made before connecting); `ready` resolves once synced, or rejects if authentication fails. */
+  function connect(name: string, token: string, doc = new Y.Doc()) {
     let failed: string | undefined;
     let synced = false;
     const provider = new HocuspocusProvider({
@@ -130,5 +129,5 @@ export async function startServer(opts: StartOptions = {}) {
     if (removeData) await rm(dir, { recursive: true, force: true });
   }
 
-  return { dir, api, connect, serverDoc, stop, sync: ws.sync };
+  return { dir, api, connect, serverDoc, stop, sync: ws.sync, syncUrl: `ws://${base}/sync` };
 }

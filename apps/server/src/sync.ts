@@ -14,8 +14,13 @@ import { docAccess, parseDocName } from './docs.js';
 import type { Access, DocName } from './docs.js';
 import { WorldDocs } from './world-docs.js';
 
-/** Bigger single updates are refused (a whole world imported at once should go through the HTTP API, plan 5c). */
+/**
+ * Bigger incremental updates are refused (a whole world imported at once should go through the HTTP API, plan 5c).
+ * The initial sync (sync step 2, carrying a client's offline edits) may be as big as a whole document.
+ */
 export const MAX_UPDATE_BYTES = 2 * 1024 * 1024;
+/** No document grows past this (its encoded state); websocket frames are capped just above it. */
+export const MAX_DOC_BYTES = 32 * 1024 * 1024;
 
 /** What onAuthenticate establishes for a connection to one document. */
 export interface SyncContext {
@@ -145,6 +150,20 @@ export function createSync(opts: SyncOptions): Sync {
   const sweep = setInterval(() => void revalidateAll().catch((e) => console.error(e)), opts.revalidateMs ?? 60_000);
   sweep.unref();
 
+  /**
+   * Whether `update` could take `document` past MAX_DOC_BYTES. Keeps an upper bound of its size (last encoded size plus
+   * the updates accepted since) and only re-encodes the document when the bound nears the cap.
+   * shortcut: server-side writes (index mirroring) aren't counted, and near the cap every update re-encodes; fine at this cap.
+   */
+  const sizes = new WeakMap<Document, number>();
+  function wouldOverflow(document: Document, update: Uint8Array): boolean {
+    let size = sizes.get(document);
+    if (size === undefined || size + update.length > MAX_DOC_BYTES) size = Y.encodeStateAsUpdate(document).length;
+    if (size + update.length > MAX_DOC_BYTES) return true;
+    sizes.set(document, size + update.length);
+    return false;
+  }
+
   const extension: Extension<SyncContext> = {
     async onAuthenticate({ token, documentName, connectionConfig }) {
       const doc = parseDocName(documentName);
@@ -180,25 +199,29 @@ export function createSync(opts: SyncOptions): Sync {
     async beforeSync({ type, payload, document, context, connection }) {
       if (!(await checkedOnce(connection))) throw new Error('Access changed'); // already closed; nothing may be sent back
       if (type === 0) return; // sync step 1 carries a state vector, not a change
-      if (payload.length > MAX_UPDATE_BYTES) throw new Error('Update too large');
       const { doc, access, userId } = context;
+      if (access === 'read') return; // Hocuspocus drops it: spend nothing on it
+      if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) throw new Error('Update too large');
       const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
       if (access === 'own') {
         // non-owners read along: Hocuspocus drops (or acks) what a read-only connection sends
         connection.readOnly = !entry?.owners.includes(userId);
         if (connection.readOnly) return;
       }
+      if (wouldOverflow(document, payload)) throw new Error('Document too large');
+      const check =
+        doc.kind === 'index' || doc.kind === 'gm-index'
+          ? checkIndexDoc
+          : doc.kind === 'entity' || doc.kind === 'entity-gm'
+            ? (d: Y.Doc) => checkEntityDoc(d, doc.id!)
+            : undefined; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped above
+      if (!check) return;
       // shortcut: validates the whole document after the update, O(document) per update; fine for world-sized docs
       const after = new Y.Doc();
       try {
         Y.applyUpdate(after, Y.encodeStateAsUpdate(document));
         Y.applyUpdate(after, payload);
-        const problems =
-          doc.kind === 'index' || doc.kind === 'gm-index'
-            ? checkIndexDoc(after)
-            : doc.kind === 'entity' || doc.kind === 'entity-gm'
-              ? checkEntityDoc(after, doc.id!)
-              : []; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped above
+        const problems = check(after);
         // the GM sets the type (in the index entry, even before the entity doc reaches the server)
         const typeAfter = after.getMap('meta').get('typeId');
         if (access === 'own' && typeAfter !== document.getMap('meta').get('typeId') && typeAfter !== entry?.typeId) {
@@ -259,6 +282,7 @@ export function createSync(opts: SyncOptions): Sync {
     attach(server, path = '/sync') {
       const clients = new WeakMap<object, ReturnType<typeof hocuspocus.handleConnection>>();
       const peers = crossws({
+        serverOptions: { maxPayload: MAX_DOC_BYTES + 64 * 1024 }, // bigger frames are refused before they are buffered
         hooks: {
           open(peer) {
             clients.set(peer, hocuspocus.handleConnection(peer.websocket as never, peer.request));

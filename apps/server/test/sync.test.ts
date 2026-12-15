@@ -1,11 +1,17 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { addType, createEntity, entityMeta, initWorld } from '@worldstack/core';
-import { ACCESS_TTL_MS } from '../src/index.js';
+import { addType, checkIndexDoc, createEntity, entityMeta, initWorld } from '@worldstack/core';
+import { ACCESS_TTL_MS, MAX_DOC_BYTES } from '../src/index.js';
 import { PASSWORD, gatedPlatform, startServer, until } from './sync-harness.js';
 import type { StartOptions } from './sync-harness.js';
+
+// counts validation runs; the real checks still run
+vi.mock('@worldstack/core', async (importOriginal) => {
+  const core = await importOriginal<typeof import('@worldstack/core')>();
+  return { ...core, checkIndexDoc: vi.fn(core.checkIndexDoc) };
+});
 
 const W = '01a27457-f324-753e-acab-59317b345dd6';
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
@@ -263,6 +269,52 @@ describe('validating incoming updates', () => {
     await entity.ready();
     entity.doc.getMap('fields').set(t.titleField, 'Harbourmaster');
     await until(async () => (await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))) === 'Harbourmaster');
+  });
+});
+
+describe('limits', () => {
+  it('spends no validation on updates from read-only connections', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.viewer.token);
+    await index.ready();
+    await settle();
+    vi.mocked(checkIndexDoc).mockClear();
+    for (let i = 0; i < 20; i++) index.doc.getMap('meta').set('name', `spam ${i}`);
+    await settle();
+    expect(checkIndexDoc).not.toHaveBeenCalled();
+  });
+
+  it('accepts a big initial sync (offline edits) but caps incremental updates and the document size', async () => {
+    const t = await table();
+    const edits = new Y.Doc();
+    edits.getMap('m').set('offline', 'x'.repeat(3_000_000)); // written before connecting: sent in sync step 2
+    await t.s.connect(`${W}/journal`, t.gm.token, edits).ready();
+    await until(async () => t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('offline')), 5000);
+
+    const live = t.s.connect(`${W}/journal`, t.gm.token);
+    await live.ready();
+    live.doc.getMap('m').set('live', 'x'.repeat(3_000_000)); // an incremental update over 2 MB
+    await settle();
+    expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('live'))).toBe(false);
+
+    const filler = t.s.connect(`${W}/journal`, t.gm.token);
+    await filler.ready();
+    for (let i = 0; i < 18; i++) filler.doc.getMap('m').set(`k${i}`, 'x'.repeat(1_900_000));
+    await settle(2000);
+    const size = await t.s.serverDoc(`${W}/journal`, (d) => Y.encodeStateAsUpdate(d).length);
+    expect(size).toBeLessThanOrEqual(MAX_DOC_BYTES);
+    expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').has('k0'))).toBe(true);
+  }, 20_000);
+
+  it('refuses an oversized frame without crashing', async () => {
+    const t = await table();
+    const socket = new WebSocket(t.s.syncUrl);
+    await new Promise((r) => socket.addEventListener('open', r));
+    const closed = new Promise<number>((r) => socket.addEventListener('close', (e) => r(e.code)));
+    socket.send(new Uint8Array(MAX_DOC_BYTES + 128 * 1024));
+    expect(await closed).toBe(1009); // message too big
+    expect((await t.s.api('GET', '/api/server')).status).toBe(200);
+    await t.s.connect(`${W}/index`, t.gm.token).ready();
   });
 });
 
