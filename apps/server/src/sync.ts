@@ -348,7 +348,7 @@ export function createSync(opts: SyncOptions): Sync {
   /**
    * Unloads the matching documents, including ones still loading; callers close their connections first. Hocuspocus
    * keeps a document while its debounced store is pending or running (a no-op here: DocStore persists every update),
-   * so stores are run now and the unload retried until the documents are gone.
+   * so stores are run now and the unload retried until the documents are gone; after 5 s they are dropped anyway.
    */
   async function unloadWhere(match: (name: string) => boolean): Promise<void> {
     const giveUp = Date.now() + 5000;
@@ -356,7 +356,19 @@ export function createSync(opts: SyncOptions): Sync {
       const loading = [...hocuspocus.loadingDocuments].filter(([name]) => match(name)).map(([, load]) => load);
       const loaded = [...hocuspocus.documents.values()].filter((document) => match(document.name));
       if (!loading.length && !loaded.length) return;
-      if (Date.now() > giveUp) return console.error('Documents still in use, left loaded:', loaded.map((d) => d.name));
+      if (Date.now() > giveUp) {
+        // still in use (e.g. a stuck direct connection): drop them anyway, so a world id put online again is never
+        // served these from memory
+        console.error('Documents still in use after 5 s, dropped from memory:', loaded.map((d) => d.name));
+        for (const document of loaded) {
+          hocuspocus.closeConnections(document.name);
+          hocuspocus.documents.delete(document.name);
+          detach.get(document.name)?.();
+          detach.delete(document.name);
+          document.destroy();
+        }
+        return;
+      }
       await Promise.allSettled(loading);
       hocuspocus.flushPendingStores();
       for (const document of loaded) await hocuspocus.unloadDocument(document);

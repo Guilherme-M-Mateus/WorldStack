@@ -598,6 +598,28 @@ describe('losing access', () => {
     expect(await readdir(join(t.s.dir, 'worlds'))).toEqual([W]);
   });
 
+  it('drops a deleted world\'s documents from memory even when they won\'t unload', async () => {
+    const t = await table();
+    const journal = t.s.connect(`${W}/journal`, t.gm.token);
+    await journal.ready();
+    journal.doc.getMap('m').set('old', 'from the deleted world');
+    await until(async () => (await t.s.serverDoc(`${W}/journal`, (d) => d.getMap('m').get('old'))) === 'from the deleted world');
+    const stuck = await t.s.sync.hocuspocus.openDirectConnection(`${W}/journal`); // keeps the document in use
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await t.s.api('DELETE', `/api/worlds/${W}`, undefined, t.owner.token);
+      expect(logged.mock.calls.some((args) => String(args).includes(`${W}/journal`))).toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
+    expect([...t.s.sync.hocuspocus.documents.keys()]).toEqual([]);
+    await t.s.api('POST', '/api/worlds', { id: W, name: 'Again' }, t.owner.token);
+    const again = t.s.connect(`${W}/journal`, t.owner.token);
+    await again.ready();
+    expect(again.doc.getMap('m').get('old')).toBeUndefined();
+    await stuck.disconnect().catch(() => {});
+  }, 15_000);
+
   it('deletes a world\'s documents and closes its connections when the owner deletes it', async () => {
     const t = await table();
     const index = t.s.connect(`${W}/index`, t.gm.token);
