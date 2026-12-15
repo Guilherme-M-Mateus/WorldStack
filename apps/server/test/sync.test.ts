@@ -93,6 +93,32 @@ describe('access by role', () => {
     expect(await t.s.serverDoc(`${W}/known/${t.player.id}`, (d) => d.getMap('x').get('forged'))).toBeUndefined();
   });
 
+  it('keeps entities that are not in the public index (secret ones) away from players and viewers', async () => {
+    const t = await table();
+    const secret = '11111111-2222-4333-8444-555555555555';
+    const gm = t.s.connect(`${W}/entity/${secret}`, t.gm.token);
+    await gm.ready();
+    gm.doc.transact(() => {
+      const meta = gm.doc.getMap('meta');
+      meta.set('id', secret);
+      meta.set('typeId', 'character');
+      meta.set('name', 'The traitor');
+    });
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${secret}`, (d) => d.getMap('meta').get('name'))) === 'The traitor');
+    for (const who of [t.player, t.viewer]) expect(await t.s.connect(`${W}/entity/${secret}`, who.token).denied()).toBeTruthy();
+  });
+
+  it('disconnects players and viewers from an entity that leaves the public index', async () => {
+    const t = await table();
+    const reading = [t.player, t.viewer].map((who) => t.s.connect(`${W}/entity/${t.aria}`, who.token));
+    for (const r of reading) await r.ready();
+    const index = t.s.connect(`${W}/index`, t.gm.token);
+    await index.ready();
+    await until(() => index.doc.getMap('entities').size === 2);
+    index.doc.getMap('entities').delete(t.aria);
+    for (const r of reading) await until(() => r.failed !== undefined);
+  });
+
   it('lets players read the index but not change it', async () => {
     const t = await table();
     const index = t.s.connect(`${W}/index`, t.player.token);

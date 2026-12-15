@@ -80,11 +80,16 @@ export function createSync(opts: SyncOptions): Sync {
     }
   }
 
-  const ownersOf = (world: string, entityId: string) =>
+  /** An entity's entry in the public index, if it has one (entities only in the GM index are secret). */
+  const entryOf = (world: string, entityId: string) =>
     withIndex(world, (index) => {
-      const owners = index.getMap<Y.Map<unknown>>('entities').get(entityId)?.get('owners');
-      return Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [];
+      const entry = index.getMap<unknown>('entities').get(entityId);
+      if (!(entry instanceof Y.Map)) return undefined;
+      const owners: unknown = entry.get('owners');
+      return { owners: Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [] };
     });
+  const ownersOf = async (world: string, entityId: string) => (await entryOf(world, entityId))?.owners ?? [];
+  const seesPublicOnly = (role: Role) => role === 'player' || role === 'viewer';
 
   /** What the holder of the access token with this hash may do with `doc` right now; null if nothing. */
   async function authorize(hash: string, doc: DocName): Promise<SyncContext | null> {
@@ -97,6 +102,7 @@ export function createSync(opts: SyncOptions): Sync {
         ? (await run(() => one<{ notes_shared: number }>('SELECT notes_shared FROM members WHERE world_id = ? AND user_id = ?', [doc.world, doc.id!])))?.notes_shared === 1
         : false;
     const access = docAccess(member.role, user.id, doc, { notesShared });
+    if (access && doc.kind === 'entity' && seesPublicOnly(member.role) && !(await entryOf(doc.world, doc.id!))) return null;
     return access && { userId: user.id, role: member.role, doc, access, tokenHash: hash };
   }
 
@@ -157,6 +163,14 @@ export function createSync(opts: SyncOptions): Sync {
       const doc = parseDocName(documentName);
       if (!doc) throw new Error('Unknown document');
       detach.set(documentName, await docs.load(doc.world, documentName, document));
+      if (doc.kind === 'index') {
+        // an entity leaving the public index (deleted, or made secret) closes what players and viewers had open of it
+        document.getMap('entities').observe((event) => {
+          for (const [id, change] of event.changes.keys) {
+            if (change.action === 'delete') closeWhere((name, ctx) => name === `${doc.world}/entity/${id}` && seesPublicOnly(ctx.role));
+          }
+        });
+      }
     },
 
     async afterUnloadDocument({ documentName }) {
