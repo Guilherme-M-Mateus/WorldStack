@@ -250,7 +250,9 @@ export function createSync(opts: SyncOptions): Sync {
       try {
         Y.applyUpdate(after, Y.encodeStateAsUpdate(document));
         Y.applyUpdate(after, payload);
-        problems = check(after);
+        // Structs or deletions that can't apply yet (a gap in some client's clock) would apply later, inside whoever's
+        // update fills the gap, with that sender's rights and no check of their own: refuse them now.
+        problems = after.store.pendingStructs || after.store.pendingDs ? ['update depends on changes the server does not have'] : check(after);
         // the GM sets the type (in the index entry, even before the entity doc reaches the server)
         const typeAfter = after.getMap('meta').get('typeId');
         if (access === 'own' && typeAfter !== document.getMap('meta').get('typeId') && typeAfter !== entry?.typeId) {

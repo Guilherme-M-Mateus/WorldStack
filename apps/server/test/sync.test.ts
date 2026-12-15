@@ -288,6 +288,31 @@ describe('validating incoming updates', () => {
     expect(await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('meta').get('id'))).toBe(t.corin);
   });
 
+  it('refuses updates that would wait for someone else\'s changes (pending structs) to apply unchecked later', async () => {
+    const t = await table();
+    const gm = t.s.connect(`${W}/entity/${t.aria}`, t.gm.token);
+    await gm.ready();
+    const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
+    await mine.ready();
+    // the player crafts a change under the GM's client id, one clock past what the server has seen from it
+    const state = await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => Y.encodeStateAsUpdate(d));
+    const forged = new Y.Doc();
+    forged.clientID = gm.doc.clientID;
+    Y.applyUpdate(forged, state);
+    forged.getMap('attention').set('x', 'gap'); // never sent: leaves a gap
+    const sv = Y.encodeStateVector(forged);
+    forged.getMap('meta').set('typeId', 'bogus-type');
+    const full = Y.encodeStateAsUpdate(forged, sv);
+    const deletions = Y.encodeStateAsUpdate(forged, Y.encodeStateVector(forged)).slice(1); // the update's delete set
+    const update = new Uint8Array([...full.slice(0, full.length - deletions.length), 0]); // structs only, no deletions
+    mine.provider.documentUpdateHandler(update, null);
+    await flushed(mine, gm);
+    gm.doc.getMap('fields').set(t.titleField, 'GM edit'); // the GM's next clock fills the gap
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get(t.titleField))) === 'GM edit');
+    expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('meta').get('typeId'))).toBe(t.typeId);
+    expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.store.pendingStructs)).toBeNull();
+  });
+
   it('accepts ordinary GM edits', async () => {
     const t = await table();
     const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
