@@ -57,6 +57,9 @@ export interface Sync {
   close(): Promise<void>;
 }
 
+/** A client's presence state (awareness: cursor, selection, …) may be at most this big as JSON. */
+const MAX_PRESENCE_BYTES = 16 * 1024;
+
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /**
@@ -232,6 +235,15 @@ export function createSync(opts: SyncOptions): Sync {
         if (problems.length) throw new Error(`Rejected: ${problems.join('; ')}`);
       } finally {
         after.destroy();
+      }
+    },
+
+    /** Presence names the user the server signed in (clients can't pose as someone else) and stays small. */
+    async beforeHandleAwareness({ states, context }) {
+      if (!context) return; // the server's own
+      for (const [clientId, state] of states) {
+        if (JSON.stringify(state).length > MAX_PRESENCE_BYTES) states.delete(clientId);
+        else state.user = { id: context.userId };
       }
     },
 

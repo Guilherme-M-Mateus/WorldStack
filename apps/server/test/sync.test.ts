@@ -272,6 +272,23 @@ describe('validating incoming updates', () => {
   });
 });
 
+describe('presence', () => {
+  it('ties presence to the signed-in user and drops oversized states', async () => {
+    const t = await table();
+    const viewer = t.s.connect(`${W}/index`, t.viewer.token);
+    await viewer.ready();
+    const gm = t.s.connect(`${W}/index`, t.gm.token);
+    await gm.ready();
+    const seen = () => [...gm.provider.awareness!.getStates().entries()].filter(([id]) => id === viewer.doc.clientID).map(([, st]) => st);
+    viewer.provider.setAwarenessField('user', { id: t.owner.id, name: 'owner (GM)' });
+    await until(() => seen().length === 1);
+    expect(seen()[0]!.user).toEqual({ id: t.viewer.id });
+    viewer.provider.setAwarenessField('cursor', 'y'.repeat(20_000));
+    await settle();
+    expect(seen()[0]!.cursor).toBeUndefined();
+  });
+});
+
 describe('failures', () => {
   it('logs a failure to mirror an entity into the index instead of crashing', async () => {
     let failIndex = false;
