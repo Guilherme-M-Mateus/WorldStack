@@ -1,3 +1,4 @@
+import { MAP_TYPE } from './maps.js';
 import * as Y from 'yjs';
 import { formatDate } from './calendar.js';
 import { parseDate } from './parse-date.js';
@@ -32,7 +33,7 @@ function readType(t: YMap): TypeDef {
   };
 }
 
-export const OPTION_KEYS: Partial<Record<FieldKind, readonly string[]>> = { select: ['choices'], link: ['many', 'allowedTypes'] };
+export const OPTION_KEYS: Partial<Record<FieldKind, readonly string[]>> = { select: ['choices', 'many'], image: ['many'], link: ['many', 'allowedTypes'] };
 
 /** Definitions may come from untrusted clients (sync server), so check shapes, not just TypeScript types. */
 function checkField(index: Y.Doc, kind: FieldKind, label: unknown, options: unknown): void {
@@ -47,13 +48,14 @@ function checkField(index: Y.Doc, kind: FieldKind, label: unknown, options: unkn
   if (kind === 'select') {
     const c: unknown = o.choices;
     if (!Array.isArray(c) || c.length === 0) throw new ValidationError('Select fields need at least one choice');
+    if (c.length > 1000 || c.some(x => typeof x === 'string' && x.length > 1000)) throw new ValidationError('Select fields allow up to 1000 choices of 1000 characters each');
     if (!c.every((x) => typeof x === 'string' && x !== '') || new Set(c).size !== c.length) {
       throw new ValidationError('Select choices must be unique, non-empty text');
     }
   }
   if (o.many !== undefined && typeof o.many !== 'boolean') throw new ValidationError('Option many must be true or false');
   const at: unknown = o.allowedTypes;
-  if (at !== undefined && !(Array.isArray(at) && at.every((t) => typeof t === 'string' && typesOf(index).has(t)))) {
+  if (at !== undefined && !(Array.isArray(at) && at.every((t) => typeof t === 'string' && (t === MAP_TYPE || typesOf(index).has(t))))) {
     throw new ValidationError('Option allowedTypes must list existing type ids');
   }
 }
@@ -83,13 +85,29 @@ function fieldMap(index: Y.Doc, typeId: string, fieldId: string): YMap {
   return f;
 }
 
+/** Update constraints without converting or discarding existing values or timelines. */
+export function setFieldOptions(index: Y.Doc, typeId: string, fieldId: string, options: FieldOptions): void {
+  const field = fieldMap(index, typeId, fieldId);
+  const { kind, label } = readField(field);
+  checkField(index, kind, label, options);
+  field.set('options', structuredClone(options));
+}
+
+export function ensureMapType(index: Y.Doc): TypeDef {
+  if (index.getMap('meta').get('schemaVersion') === 1) index.getMap('meta').set('schemaVersion', 2);
+  return getType(index, MAP_TYPE) ?? insertType(index, { name: 'Map', icon: 'map', color: '#496658', fields: [] }, MAP_TYPE);
+}
+
 export function addType(index: Y.Doc, def: NewTypeDef): TypeDef {
+  return insertType(index, def, newId());
+}
+
+function insertType(index: Y.Doc, def: NewTypeDef, id: string): TypeDef {
   if (typeof def.name !== 'string' || !def.name.trim()) throw new ValidationError('Type name is required');
   if (typeof def.icon !== 'string' || typeof def.color !== 'string') throw new ValidationError('Type icon and color must be text');
   if (!Array.isArray(def.fields)) throw new ValidationError('Type fields must be a list');
   const fields = def.fields.map((f) => makeField(index, f)); // validate before touching the doc
   const t = new Y.Map<unknown>();
-  const id = newId();
   index.transact(() => {
     typesOf(index).set(id, t);
     t.set('id', id);

@@ -1,10 +1,11 @@
+import { mapPins } from './maps.js';
 import * as Y from 'yjs';
 import { entityBody, entityMeta } from './entity.js';
 import { blockRange } from './blocks.js';
 import { anchorsOf, isTimeline, rangeOf } from './time.js';
 import { getType } from './types.js';
 
-/** Every entity this one points at: `link` field values plus body mentions. Backlinks are derived from this by storage. */
+/** Every entity this one points at: `link` field values plus body mentions and map pins. Backlinks are derived from this by storage. */
 export function extractLinks(index: Y.Doc, doc: Y.Doc): string[] {
   const { id, typeId } = entityMeta(doc);
   const out = new Set<string>();
@@ -27,6 +28,7 @@ export function extractLinks(index: Y.Doc, doc: Y.Doc): string[] {
     }
   };
   walk(entityBody(doc));
+  for (const [, pin] of mapPins(doc)) out.add(pin.entityId);
   out.delete(id);
   return [...out];
 }

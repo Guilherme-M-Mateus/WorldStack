@@ -1,6 +1,7 @@
+import { MAP_TYPE, isMapBase } from './maps.js';
 import * as Y from 'yjs';
 import { ValidationError, newId } from './schema.js';
-import type { IndexEntry, TypeDef } from './schema.js';
+import type { FieldDef, IndexEntry, TypeDef } from './schema.js';
 import { inRange, isRange, isTimeline, rangeIssues, resolver, timelineIssues, valueAt } from './time.js';
 import type { Bound, Range, Resolve } from './time.js';
 import { getType } from './types.js';
@@ -164,6 +165,21 @@ export function existsAt(entry: IndexEntry, day: number, resolve: Resolve): bool
   return inRange(entry.exists, day, resolve);
 }
 
+function linkIssue(index: Y.Doc, field: FieldDef, value: unknown): string | undefined {
+  if (field.kind !== 'link') return;
+  const targets = isTimeline(value) ? value.timeline.flatMap((e) => e.value as string[]) : value;
+  if (Array.isArray(targets)) {
+    const allowed = field.options.allowedTypes ?? [];
+    for (const target of targets as string[]) {
+      const t = getEntry(index, target);
+      if (!t) return `unknown entity ${target}`;
+      if (allowed.length && !allowed.includes(t.typeId)) {
+        return `${t.name} is not an allowed type`;
+      }
+    }
+  }
+}
+
 /**
  * Sets a field's value (null clears it; so does an empty timeline). The value is copied first and the copy is what
  * gets validated and stored, so getters or prototypes can't show validation one thing and storage another.
@@ -181,17 +197,8 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, input: unkno
   if (isTimeline(value) && value.timeline.length === 0) value = null;
   const err = validateFieldValue(field, value);
   if (err) throw new ValidationError(`${field.label} ${err}`);
-  const targets = isTimeline(value) ? value.timeline.flatMap((e) => e.value as string[]) : value;
-  if (field.kind === 'link' && Array.isArray(targets)) {
-    const allowed = field.options.allowedTypes ?? [];
-    for (const target of targets as string[]) {
-      const t = getEntry(index, target);
-      if (!t) throw new ValidationError(`${field.label}: unknown entity ${target}`);
-      if (allowed.length && !allowed.includes(t.typeId)) {
-        throw new ValidationError(`${field.label}: ${t.name} is not an allowed type`);
-      }
-    }
-  }
+  const issue = linkIssue(index, field, value);
+  if (issue) throw new ValidationError(`${field.label}: ${issue}`);
   doc.transact(() => {
     const values = doc.getMap<unknown>('fields');
     if (value === null) values.delete(fieldId);
@@ -246,7 +253,11 @@ export function attentionFields(index: Y.Doc, doc: Y.Doc): Record<string, string
     const v = values[f.id];
     if (!(f.id in values)) continue;
     if (validateFieldValue(f, v) !== null) out[f.id] = `Value does not match field kind ${f.kind}`;
-    else if (isTimeline(v)) {
+    else if (f.options.allowedTypes?.length) {
+      const issue = linkIssue(index, f, v);
+      if (issue) out[f.id] = issue;
+    }
+    if (!out[f.id] && isTimeline(v)) {
       const issues = timelineIssues(v, resolve);
       if (issues.length) out[f.id] = `Timeline: ${issues.join('; ')}`;
     }
@@ -264,11 +275,19 @@ export function entityBody(doc: Y.Doc): Y.XmlFragment {
 /** Only typed image fields grant asset access. Include dated images just like other public facts. */
 export function imageHashes(doc: Y.Doc, type: TypeDef | undefined): Set<string> {
   const hashes = new Set<string>();
+  if (type?.id === MAP_TYPE && doc.share.has('map')) {
+    const base = doc.getMap('map').get('base');
+    if (isMapBase(base)) hashes.add(base.hash);
+  }
   for (const field of type?.fields ?? []) {
     if (field.kind !== 'image' || field.gmOnly) continue;
     const value = doc.getMap('fields').get(field.id);
     const values = isTimeline(value) ? value.timeline.map(e => e.value) : [value];
-    for (const hash of values) if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) hashes.add(hash);
+    for (const item of values) {
+      const images = field.options.many ? item : [item];
+      if (!Array.isArray(images)) continue;
+      for (const hash of images) if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) hashes.add(hash);
+    }
   }
   return hashes;
 }

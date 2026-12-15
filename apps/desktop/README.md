@@ -1,0 +1,56 @@
+# WorldStack desktop
+
+Run these commands from the repository root with Node 24+, pnpm, Rust and the Tauri 2 system dependencies. Linux needs WebKitGTK 4.1, GTK 3, D-Bus development files and a desktop file portal. Server sign-in needs an unlocked OS credential store (Secret Service on Linux).
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @worldstack/desktop desktop
+```
+
+Choose **Create a world**, enter a name and select a directory. Worlds live in a hidden `.worldstack` directory. Opening a writable world makes a recovery snapshot. Close it with the W button. To restore, choose the source folder from **Recover a snapshot** and select a different destination.
+
+Use Ctrl/Cmd K to search and Ctrl/Cmd 1–3 to change layout. Shift-click a navigator entry to compare two pages. Narrow windows switch to Compact. The date slider pins a private viewing date. **Return to campaign** resets it. **Advance Campaign 1 Day** advances the shared campaign from its current date. **Set Campaign Date** applies a pinned date or opens the date editor. Click the date to preview a date, edit weekdays and months, or add a calendar. Ordinary field edits correct the displayed value. Choose **Mark Change on Timeline** before entering a new historical value.
+
+For sync, sign in before opening a local world and choose **Settings → Put online**. Use **Refresh** in the server section to list worlds and create single-use invitations. Use the same username to resume the window's saved session. Disconnect retains the session in the OS keychain. Sign out everywhere revokes all sessions. A downloaded world needs a verified role before it can be edited. A running session can keep editing offline. A rejected cache stays detached.
+
+## Character and location fields
+
+New worlds with starter types include the six 5e ability scores, current, maximum and temporary HP, Inventory links to Items and Relationships links to Characters. To add a shared status, open **Types → Character**, enter it under Status and choose **Add choice**.
+
+Use **Class** to select one or more 5e classes. Add homebrew choices under **Types → Character**. **Gallery** accepts multiple images up to 16 MiB each and leaves the portrait unchanged. Removing an image detaches it from the gallery. To add a gallery to another type, create an image field with **Multiple images** enabled. Update sync servers and clients together before using these multi-value fields.
+
+A Location has one Ruler (Character or Faction) and can link to multiple Maps. Click a linked map to open it. Place a pin separately to mark the location on the image.
+
+Under **Types**, expand **Allowed types** below a link field to choose its targets. Leave all unchecked to allow any type. The starter fields use these defaults.
+
+| Target types | Link fields |
+| --- | --- |
+| Faction | Character → Faction |
+| Location | Character → Home, Location → Region, Faction → Headquarters, Item → Location, Event → Location |
+| Character | Faction → Leader, Character → Relationships |
+| Character or Faction | Location → Ruler, Item → Owner, Event → Participants |
+| Item | Character → Inventory |
+| Map | Location → Maps |
+
+For existing starter worlds, open **Types**, select the type to update and choose **Update … defaults**. This matches standard names, restores missing default fields and choices, and reapplies link restrictions. Renamed fields remain separate. Existing values are kept and incompatible links show a warning.
+
+## Interactive maps
+
+Choose **Add map** or the **+** beside Maps, name the map and upload a PNG, JPEG or WebP up to 16 MiB. Choose an existing entity under **Place public pin**, then click the image. Select a map in the sidebar. Click a pin or an entity name to open the details panel. Click the map name on the canvas to edit its page. Use the expand buttons for a fullscreen view of the map or panel and Escape to return. Drag to pan, scroll to zoom and use **Fit map** to reset the view. Pins use the first public single-image field with a picture at the viewed date, then the first public gallery image, then the type icon. Changing dates keeps unchanged portraits in place. Drag a pin to reposition it. Right-click a pin to remove it without deleting the entity. Right-click an entity, tab or map for options including **Move to trash**. Restore deleted entries from **Settings → Trash**.
+
+Images and pins are public to world members. Use only images suitable for all players. The first map in an existing world upgrades it to schema 2. Update the sync server and clients together before creating a map. Older clients open newer schemas read-only.
+
+## Verification
+
+```sh
+pnpm typecheck
+pnpm test
+pnpm --filter @worldstack/desktop exec playwright install chromium
+pnpm --filter @worldstack/desktop e2e
+GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 NATIVE=1 xvfb-run -a pnpm --filter @worldstack/desktop e2e
+pnpm --filter @worldstack/desktop bundle --debug --bundles deb
+```
+
+Set `CHROMIUM` to an existing Chromium executable to skip the browser install. The browser test injects the Node storage adapter into an isolated page. The native test uses real SQLite and the Tauri webview with temporary directories and a substitute credential store. It starts a disposable loopback server and exercises registration, upload, invitation, download and a live role downgrade. Native tests need a display and can also run without Xvfb on a graphical desktop.
+
+Advanced calendar rules use the core calendar JSON format. When a passage is hidden the body is read-only to protect it during edits. The desktop currently uses one world per process. Native menus, automatic updates, presence, general server administration and deep links are outside this build.

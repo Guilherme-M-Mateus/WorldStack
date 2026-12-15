@@ -3,3 +3,8 @@ node_modules/
 
 .env
 apps/server/dist/
+
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/test-results/

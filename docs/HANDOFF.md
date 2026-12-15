@@ -20,8 +20,18 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | 5b Sync (Hocuspocus, access, validation) | `apps/server`, `packages/core` | merged in PR #6 |
 | 5c Sync client | `packages/sync-client`, storage, server | merged in PR #7 |
 | **5d Packaging (entry point, Docker, Caddy)** | `apps/server` | implemented |
-| 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | not written |
-| 7 Markdown mirror · 8 AI · 9 Table features (secrets UI, sessions, journal) | | not written |
+| 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | [local implementation](../apps/desktop/README.md) |
+| **6.5a Interactive maps (in progress)** | [Features §C](superpowers/specs/2026-12-14-worldstack-features-design.md#c-maps-phase-2) | Public image bases and linked pins, see [desktop usage](../apps/desktop/README.md#interactive-maps) |
+| **6.5b Procedural terrain** | [Features §D](superpowers/specs/2026-12-14-worldstack-features-design.md#d-terrain-generator-phase-2) | design only |
+| 7 Markdown mirror | Include map sidecars from §C | not written |
+| 8 AI | | not written |
+| 9 Table features | Secrets UI, sessions, journal | not written |
+
+The desktop includes the [Character and Location updates](../apps/desktop/README.md#character-and-location-fields), including multiclass characters, galleries, stats, HP, inventory, relationships, custom statuses, ruler restrictions and map links. Existing worlds opt in per type. Map pins resolve public portraits and gallery images at the viewing date.
+
+Map bases and pins live in the public entity document’s Yjs `map` root. Image hashes use the existing server and client image permissions. Keep secrets out of that root. Protected layers need a separately authorized GM document and recipient-specific reveals before they can ship. Next for 6.5a are large-image tiling, scale and grids, then the remaining layers and nested navigation. Sidecars belong to Plan 7.
+
+The agreed order as of 2026-12-15 brings Phase 2 forward between Plans 6 and 7. Start with the map editor so generated terrain can use the same base layer, scale, grid and entity links. Keep existing plan numbers for the remaining work.
 
 Tests at this point: core 307, storage 89, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
 

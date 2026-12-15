@@ -1,3 +1,4 @@
+import { MAP_TYPE, isMapBase, isMapPin } from './maps.js';
 import * as Y from 'yjs';
 import { validateCalendar } from './calendar.js';
 import { isWorldDate } from './dates.js';
@@ -182,7 +183,7 @@ export function checkIndexDoc(index: Y.Doc): string[] {
 
 /** An entity doc. `id` is the entity id the doc is stored under; the doc must describe that entity. */
 export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
-  const out = checkRoots(doc, { meta: 'map', fields: 'map', attention: 'map', body: 'xml' });
+  const out = checkRoots(doc, { meta: 'map', fields: 'map', attention: 'map', map: 'map', body: 'xml' });
   if (out.length) return out;
   const meta = doc.getMap<unknown>('meta').toJSON();
   // an empty doc is fine: a client may connect before it has written anything
@@ -190,6 +191,12 @@ export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
     if (meta.id !== id) out.push('meta.id must match the document');
     if (!isText(meta.typeId, 100) || !isText(meta.name)) out.push('meta.typeId and meta.name must be text');
     if (meta.exists !== undefined && !isRange(meta.exists)) out.push('meta.exists must be a date range');
+  }
+  if (doc.share.has('map')) {
+    for (const [key, value] of doc.getMap('map')) {
+      if (meta.typeId !== MAP_TYPE || (key === 'base' ? !isMapBase(value) : !/^pin:[a-f0-9-]{36}$/.test(key) || !isMapPin(value)))
+        out.push('Invalid public map feature');
+    }
   }
   for (const [fieldId, v] of doc.getMap<unknown>('fields')) {
     if (v instanceof Y.AbstractType) out.push(`field ${fieldId}: values must be plain data`);

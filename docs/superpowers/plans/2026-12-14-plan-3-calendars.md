@@ -22,7 +22,9 @@ In-world time (§T) is split into two plans, and the later plans move down by on
 | 4. Dated facts | value timelines, existence ranges, event anchors, dated body blocks, values and search "as of" a date |
 | 5. Server + `sync-client` | (was plan 3) |
 | 6. `ui` + desktop shell | (was plan 4) — built with the time slider |
-| 7. Markdown mirror · 8. `ai` · 9. Table features | (were 5–7) |
+| 6.5a. Interactive maps | Features §C |
+| 6.5b. Procedural terrain | Features §D, built on the map editor |
+| 7. Markdown mirror · 8. `ai` · 9. Table features | Resume after terrain generation. See the [current roadmap](../../HANDOFF.md). |
 
 **Prerequisite:** start from `main` after PR #2 (storage) is merged; `@worldstack/core` then has 80 passing tests.
 

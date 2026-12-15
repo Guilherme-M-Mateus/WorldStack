@@ -1,0 +1,324 @@
+import { test, expect } from '@playwright/test';
+import { nodePlatform } from '@worldstack/storage/node';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+
+test('create, link, date, snapshot and reopen', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'worldstack-'));
+  let failing = false;
+  let dir = join(root, 'world');
+  let db!: Awaited<ReturnType<typeof nodePlatform.openDb>>;
+  type Request = { key: string } & (
+    | { op: 'writeFile'; args: [number[]] }
+    | { op: 'all' | 'run'; args: [string, Array<string | number | null | number[]>] }
+    | { op: 'copyFile' | 'rename' | 'exec'; args: [string] }
+    | {
+        op: Exclude<keyof typeof nodePlatform.fs, 'copyFile' | 'rename' | 'writeFile'> | 'open' | 'close';
+        args: [];
+      }
+  );
+  const errors: string[] = [];
+  page.on('pageerror', (e) => {
+    errors.push(e.message);
+    console.error(e.message);
+  });
+  await page.exposeFunction('testChoose', () => dir);
+  await page.exposeFunction('testStorage', async ({ op, key, args }: Request) => {
+    const validate = (path: string) => {
+      if (!resolve(path).startsWith(root + sep)) throw Error('Outside test directory');
+    };
+    validate(key);
+    if (op === 'copyFile' || op === 'rename') validate(args[0]);
+    if (failing && op === 'run' && args[0].includes('INSERT INTO updates')) throw Error('Disk full');
+    if (op === 'open') {
+      db = await nodePlatform.openDb(key);
+      return;
+    }
+    if (op === 'close') return db.close();
+    if (op === 'exec') return db.exec(args[0]);
+    if (op === 'all' || op === 'run') {
+      const result = await db[op](
+        args[0],
+        args[1].map((x) => (Array.isArray(x) ? new Uint8Array(x) : x)),
+      );
+      return JSON.parse(JSON.stringify(result ?? null, (_, v) => (v instanceof Uint8Array ? [...v] : v)));
+    }
+    if (op === 'writeFile') return nodePlatform.fs.writeFile(key, new Uint8Array(args[0]));
+    if (op === 'copyFile' || op === 'rename') return nodePlatform.fs[op](key, args[0]);
+    const result = await nodePlatform.fs[op](key);
+    return result instanceof Uint8Array ? [...result] : result;
+  });
+  try {
+    await page.goto('/');
+    const click = (s: string) => page.getByText(s, { exact: true }).first().click({ timeout: 3000 });
+    const fill = (s: string, v: string) => page.getByPlaceholder(s).fill(v, { timeout: 3000 });
+    await click('Create a world');
+    await fill('World name', 'The Marches');
+    await page.getByLabel('Include starter types').uncheck();
+    await click('Choose folder and create');
+    await expect(page.getByText('Add map')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('empty.png'), animations: 'disabled' });
+    await click('Account');
+    await expect(page.getByRole('dialog')).toContainText('Working locally');
+    await click('Close');
+    await click('Types');
+    await fill('Type name', 'City');
+    await click('Add type');
+    await fill('Field name', 'Ally');
+    await page.getByLabel('Field kind').selectOption('link');
+    await click('Add field');
+    await fill('Field name', 'Motto');
+    await click('Add field');
+    await fill('Field name', 'Portrait');
+    await page.getByLabel('Field kind').selectOption('image');
+    await click('Add field');
+    await click('Close');
+    for (const name of ['North', 'South']) {
+      await click('New entity');
+      await fill('Entity name', name);
+      await click('Create entity');
+      await expect(page.getByLabel('Entity title')).toHaveValue(name);
+    }
+    await page.getByTitle('Sort entities by name').click();
+    await expect(page.locator('nav details button')).toHaveText(['North', 'South']);
+    await page.getByLabel('Ally', { exact: true }).selectOption({ label: 'North' });
+    await page.getByLabel('Portrait', { exact: true }).setInputFiles('src-tauri/icons/icon.png');
+    await expect(page.locator('aside img')).toBeVisible();
+    await page.locator('.tiptap').fill('A port on the great river.');
+    await page.getByLabel('Mention entity').selectOption({ label: 'North' });
+    await expect(page.locator('.mention')).toHaveText('North');
+    await page.getByLabel('Motto', { exact: true }).fill('Before');
+    await page.getByLabel('Motto', { exact: true }).press('Enter');
+    await page.getByLabel('Viewing date').press('ArrowRight');
+    await page.getByLabel('Mark Change on Timeline for Motto').click();
+    await page.getByLabel('Motto', { exact: true }).fill('After');
+    await page.getByLabel('Motto', { exact: true }).press('Enter');
+    await page.getByLabel('Return to campaign').click();
+    await expect(page.getByLabel('Motto', { exact: true })).toHaveValue('Before');
+    await click('Settings');
+    await click('Take snapshot');
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await click('South');
+    await expect(page.locator('.links')).toContainText('North');
+    await expect(page.locator('.tiptap')).toContainText('great river');
+    await page.getByLabel('Viewing date').press('ArrowRight');
+    await expect(page.getByLabel('Motto', { exact: true })).toHaveValue('After');
+    await expect(page.locator('.mention')).toHaveText('North');
+    await expect(page.locator('aside img')).toBeVisible();
+    await page.getByLabel('Search').fill('great river');
+    await expect(page.locator('nav details')).toContainText('South');
+    await expect(page.locator('nav details')).not.toContainText('North');
+    await page.getByLabel('Search').clear();
+    await page.screenshot({ path: test.info().outputPath('light.png'), animations: 'disabled' });
+    failing = true;
+    await page.locator('.tiptap').fill('Still here after a failed save');
+    await expect(page.getByText(/Save failed/)).toBeVisible();
+    failing = false;
+    await click('Retry save');
+    await expect(page.getByText(/Save failed/)).toHaveCount(0);
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await click('South');
+    await expect(page.locator('.tiptap')).toContainText('Still here after a failed save');
+    await click('Move to trash');
+    await expect(page.locator('nav')).not.toContainText('South');
+    await click('Settings');
+    await click('Trash');
+    await click('Restore');
+    await expect(page.getByLabel('Entity title')).toHaveValue('South');
+    await click('Settings');
+    await page.getByLabel('Theme').selectOption('dark');
+    await click('Close');
+    await page.screenshot({ path: test.info().outputPath('dark.png') });
+    await click('New entity');
+    await page.getByLabel('Type', { exact: true }).selectOption({ label: 'Map' });
+    await fill('Entity name', 'Marches atlas');
+    await click('Create entity');
+    await page.getByLabel('Map image').setInputFiles('src-tauri/icons/icon.png');
+    await expect(page.locator('.map-view .leaflet-image-layer')).toBeVisible();
+    await page.getByLabel('Place public pin').selectOption({ label: 'North' });
+    await page.locator('.map-view').click();
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await page.locator('nav').getByText('Marches atlas').click();
+    await expect(page.locator('.drawer')).toHaveCount(0);
+    await expect(page.locator('.map-view .leaflet-image-layer')).toBeVisible();
+    const marker = page.getByLabel('Open North');
+    const before = (await marker.boundingBox())!;
+    await page.mouse.move(before.x + 20, before.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(before.x + 90, before.y + 65, { steps: 10 });
+    await page.mouse.up();
+    await expect.poll(async () => (await marker.boundingBox())?.x).toBeGreaterThan(before.x + 55);
+    await expect(page.locator('.drawer')).toHaveCount(0);
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await expect.poll(async () => (await marker.boundingBox())?.x).toBeGreaterThan(before.x + 55);
+    await page.getByLabel('Place public pin').selectOption({ label: 'South' });
+    await page.locator('.map-view').click();
+    await expect(page.locator('.atlas-pin img')).toBeVisible();
+    const portrait = page.locator('.atlas-pin img');
+    const original = await portrait.elementHandle();
+    const portraitUrl = await portrait.getAttribute('src');
+    const slider = page.getByLabel('Viewing date');
+    for (const key of ['ArrowRight', 'PageUp', 'ArrowLeft', 'Home', 'End']) {
+      await slider.press(key);
+      expect(await original!.evaluate((img) => img.isConnected)).toBe(true);
+      await expect(portrait).toHaveAttribute('src', portraitUrl!);
+    }
+    await page.getByLabel('Return to campaign').click();
+    const start = (await portrait.boundingBox())!;
+    const clip = { x: Math.floor(start.x) - 177, y: Math.floor(start.y) - 12, width: 110, height: 58 };
+    const clean = await page.screenshot({ clip });
+    await page.mouse.move(start.x + 15, start.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(start.x - 235, start.y + 15, { steps: 24 });
+    await page.mouse.up();
+    await expect.poll(async () => (await portrait.boundingBox())!.x).toBeLessThan(start.x - 220);
+    expect(await original!.evaluate((img) => img.isConnected)).toBe(true);
+    expect(await page.screenshot({ clip })).toEqual(clean);
+    await page.screenshot({ path: test.info().outputPath('pins.png') });
+    await page.getByLabel('Open South').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Remove pin' }).click();
+    await expect(page.getByLabel('Open South')).toHaveCount(0);
+    await page.getByTitle('New map').click();
+    await fill('Map name', 'Harbour');
+    await click('Create map');
+    await expect(page.getByLabel('Map image')).toBeVisible();
+    await page.locator('nav').getByText('Marches atlas').click();
+    await expect.poll(async () => (await marker.boundingBox())?.x).toBeGreaterThan(before.x + 55);
+    await page.getByLabel('Open North').click();
+    await expect(page.getByLabel('Entity title').last()).toHaveValue('North');
+    await expect(page.locator('.map-view .leaflet-image-layer')).toBeVisible();
+    await page.getByTitle('Fullscreen entity').click();
+    await page.getByTitle('Restore panel').click();
+    await page.getByTitle('Close panel').click();
+    await page.locator('.pins summary').click();
+    await page.getByLabel('Remove pin for North').click();
+    await expect(page.getByLabel('Open North')).toHaveCount(0);
+    await page.locator('nav').getByText('Harbour').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+    await expect(page.locator('nav')).not.toContainText('Harbour');
+    await click('Advance Campaign 1 Day');
+    await expect(page.getByLabel('Viewing date')).toHaveValue('1');
+    await page.getByLabel('Viewing date').press('ArrowRight');
+    await click('Set Campaign Date');
+    await expect(page.getByLabel('Return to campaign')).toBeDisabled();
+    await page.getByTitle('Open calendar').click();
+    await click('Edit calendar rules');
+    await page.getByLabel('Month 1', { exact: true }).fill('Dawn');
+    await page.screenshot({ path: test.info().outputPath('calendar.png') });
+    await click('Save calendar');
+    await expect(page.getByTitle('Open calendar')).toContainText('Dawn');
+    await click('Close');
+    await page.getByTitle('Hide navigator').click();
+    await expect(page.getByLabel('Search')).toBeHidden();
+    await page.getByTitle('Fullscreen map').click();
+    await expect(page.locator('nav')).toBeHidden();
+    await page.getByTitle('Exit fullscreen').click();
+    await page.setViewportSize({ width: 700, height: 750 });
+    await page.getByTitle('Navigator').click();
+    await click('North');
+    await expect(page.locator('.Compact .tabs')).toContainText('North');
+    await page.getByTitle('Close world').click();
+    await click('Recover a snapshot');
+    await click('Choose source folder');
+    await expect(page.getByText(/Restore .* to new folder/).first()).toBeVisible();
+    dir = join(root, 'restored');
+    await page
+      .getByText(/Restore .* to new folder/)
+      .first()
+      .click();
+    await page.getByTitle('Navigator').click();
+    await expect(page.locator('nav')).toContainText('South');
+    await page.getByTitle('Close world').click();
+    await expect(page.getByText('Local worlds')).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    dir = join(root, 'starter');
+    await click('Create a world');
+    await fill('World name', 'Starter');
+    await page.getByLabel('Include starter types').check();
+    await click('Choose folder and create');
+    await click('Types');
+    await fill('New Status choice', 'Petrified');
+    await page.getByPlaceholder('New Status choice').locator('..').getByText('Add choice').click();
+    await click('Close');
+    for (const [type, name] of [
+      ['Character', 'Aria'],
+      ['Faction', 'Guild'],
+      ['Item', 'Crown'],
+      ['Location', 'Port'],
+    ] as const) {
+      await click('New entity');
+      await page.getByLabel('Type', { exact: true }).selectOption({ label: type });
+      await fill('Entity name', name);
+      await click('Create entity');
+      await expect(page.getByLabel('Entity title')).toHaveValue(name);
+      if (type === 'Character') {
+        await click('Choose Class');
+        await page.getByLabel('Bard', { exact: true }).check();
+        await page.getByLabel('Wizard', { exact: true }).check();
+        await expect(page.getByText('Bard, Wizard', { exact: true })).toBeVisible();
+        await page.getByLabel('Portrait', { exact: true }).setInputFiles('src-tauri/icons/icon.png');
+        await expect(page.locator('aside img')).toHaveCount(1);
+        await page.getByLabel('Gallery', { exact: true }).setInputFiles('src-tauri/icons/icon.png');
+        await expect(page.locator('aside img')).toHaveCount(2);
+        await page.getByLabel('Remove Gallery image 1').click();
+        await expect(page.locator('aside img')).toHaveCount(1);
+        await page.getByLabel('Status', { exact: true }).selectOption('Petrified');
+        await expect(page.getByLabel('Status', { exact: true })).toHaveValue('Petrified');
+        await slider.press('ArrowRight');
+        await page.getByLabel('Mark Change on Timeline for Portrait').click();
+        await page.getByLabel('Portrait', { exact: true }).setInputFiles({
+          name: 'later.gif',
+          mimeType: 'image/gif',
+          buffer: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'),
+        });
+        await expect(page.locator('aside img')).toHaveJSProperty('naturalWidth', 1);
+        await page.getByLabel('Return to campaign').click();
+      }
+    }
+    const options = (label: string) => page.getByLabel(label, { exact: true }).locator('option');
+    await expect(options('Ruler')).toHaveText(['No link', 'Aria', 'Guild']);
+    await page.locator('nav').getByText('Aria', { exact: true }).click();
+    await expect(options('Faction')).toHaveText(['Add faction…', 'Guild']);
+    await expect(options('Home')).toHaveText(['No link', 'Port']);
+    await click('Types');
+    await page
+      .locator('.link-types')
+      .filter({ has: page.getByLabel('Faction allows Location') })
+      .locator('summary')
+      .click();
+    await page.getByLabel('Faction allows Location').check();
+    await click('Close');
+    await expect(options('Faction')).toHaveText(['Add faction…', 'Guild', 'Port']);
+    await click('Types');
+    page.once('dialog', (dialog) => dialog.accept());
+    await click('Update Character defaults');
+    await click('Close');
+    await expect(options('Faction')).toHaveText(['Add faction…', 'Guild']);
+    await page.getByTitle('New map').click();
+    await fill('Map name', 'Starter map');
+    await click('Create map');
+    await page.getByLabel('Map image').setInputFiles('src-tauri/icons/icon.png');
+    await expect(page.locator('.leaflet-image-layer')).toBeVisible();
+    await page.getByLabel('Place public pin').selectOption({ label: 'Aria' });
+    await page.locator('.map-view').click();
+    await expect
+      .poll(() => portrait.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(1);
+    await slider.press('ArrowRight');
+    await expect(portrait).toHaveJSProperty('naturalWidth', 1);
+    await slider.press('ArrowLeft');
+    await expect
+      .poll(() => portrait.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(1);
+    await page.getByTitle('Close world').click();
+    expect(errors).toEqual([]);
+  } finally {
+    await db?.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});

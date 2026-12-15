@@ -2,7 +2,7 @@ import { v7 } from 'uuid';
 import type { Range } from './time.js';
 
 /** Bump when the on-disk/Yjs layout changes; newer worlds open read-only in older apps. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type FieldKind = 'text' | 'number' | 'date' | 'boolean' | 'select' | 'link' | 'image' | 'list';
 
@@ -14,7 +14,7 @@ export const FIELD_KINDS: readonly FieldKind[] = ['text', 'number', 'date', 'boo
 export interface FieldOptions {
   /** select: allowed values */
   choices?: string[];
-  /** link: allow more than one target */
+  /** link, select or image: allow multiple values */
   many?: boolean;
   /** link: restrict targets to these type ids */
   allowedTypes?: string[];

@@ -12,6 +12,8 @@
 
 ## Decisions made in this plan
 
+> Historical numbering. The [current roadmap](../../HANDOFF.md) places interactive maps (§C) and terrain generation (§D) after the desktop editor and before the Markdown mirror (Plan 7).
+
 - **Ports instead of a SQLite package.** The desktop UI runs in a Tauri webview, which cannot open SQLite files directly. Writing storage against `Db`/`Fs` keeps it TypeScript-only (the foundation's "TypeScript everywhere") and testable in Node with zero extra dependencies. **Plan 4 must check** that the Tauri SQL plugin's bundled SQLite has FTS5 enabled; if not, it needs a SQLite build that does.
 - **The Markdown mirror is not here.** The folder's readable `.md` files are plan 5; this plan owns only `.worldstack/`.
 - **Two small `core` additions** (Task 1): `restoreEntry` (trash needs to re-add an index entry; `syncEntry` must never resurrect entries someone deleted) and `forkWorld` (a restored snapshot gets a new world id).
