@@ -341,6 +341,26 @@ describe('failures', () => {
   });
 });
 
+describe('logging', () => {
+  it('logs rejected updates at most once a minute per connection', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.gm.token);
+    await index.ready();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 50; i++) index.doc.getMap('junk').set('x', i);
+      await settle();
+      const lines = [...errors.mock.calls, ...warnings.mock.calls].filter((args) => args.map(String).join(' ').includes('Rejected'));
+      expect(lines).toHaveLength(1);
+      expect(await t.s.serverDoc(`${W}/index`, (d) => [...d.share.keys()].includes('junk'))).toBe(false);
+    } finally {
+      errors.mockRestore();
+      warnings.mockRestore();
+    }
+  });
+});
+
 describe('limits', () => {
   it('spends no validation on updates from read-only connections', async () => {
     const t = await table();

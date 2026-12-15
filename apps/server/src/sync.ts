@@ -177,6 +177,16 @@ export function createSync(opts: SyncOptions): Sync {
     return false;
   }
 
+  /** Drops the update being handled and logs it, at most once a minute per connection (hostile clients can't flood logs). */
+  const lastLogged = new WeakMap<Connection<SyncContext>, number>();
+  function reject(conn: Connection<SyncContext>, reason: string): void {
+    conn.readOnly = true;
+    const t = Date.now();
+    if (t - (lastLogged.get(conn) ?? -Infinity) < 60_000) return;
+    lastLogged.set(conn, t);
+    console.warn(`Rejected an update to ${conn.document.name} from user ${conn.context.userId}: ${reason}`);
+  }
+
   const extension: Extension<SyncContext> = {
     async onAuthenticate({ token, documentName, connectionConfig }) {
       const doc = parseDocName(documentName);
@@ -213,15 +223,18 @@ export function createSync(opts: SyncOptions): Sync {
       if (!(await checkedOnce(connection))) throw new Error('Access changed'); // already closed; nothing may be sent back
       if (type === 0) return; // sync step 1 carries a state vector, not a change
       const { doc, access, userId } = context;
-      if (access === 'read') return; // Hocuspocus drops it: spend nothing on it
-      if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) throw new Error('Update too large');
+      // Unwanted updates are dropped through readOnly (set for each update), not thrown: Hocuspocus would log every
+      // throw and close the document connection.
+      connection.readOnly = access === 'read';
+      if (connection.readOnly) return; // spend nothing on it
+      if (payload.length > (type === 1 ? MAX_DOC_BYTES : MAX_UPDATE_BYTES)) return reject(connection, 'update too large');
       const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
       if (access === 'own') {
         // non-owners read along: Hocuspocus drops (or acks) what a read-only connection sends
         connection.readOnly = !entry?.owners.includes(userId);
         if (connection.readOnly) return;
       }
-      if (wouldOverflow(document, payload)) throw new Error('Document too large');
+      if (wouldOverflow(document, payload)) return reject(connection, 'document too large');
       const check =
         doc.kind === 'index' || doc.kind === 'gm-index'
           ? checkIndexDoc
@@ -231,19 +244,22 @@ export function createSync(opts: SyncOptions): Sync {
       if (!check) return;
       // shortcut: validates the whole document after the update, O(document) per update; fine for world-sized docs
       const after = new Y.Doc();
+      let problems: string[];
       try {
         Y.applyUpdate(after, Y.encodeStateAsUpdate(document));
         Y.applyUpdate(after, payload);
-        const problems = check(after);
+        problems = check(after);
         // the GM sets the type (in the index entry, even before the entity doc reaches the server)
         const typeAfter = after.getMap('meta').get('typeId');
         if (access === 'own' && typeAfter !== document.getMap('meta').get('typeId') && typeAfter !== entry?.typeId) {
           problems.push("players can't change an entity's type");
         }
-        if (problems.length) throw new Error(`Rejected: ${problems.join('; ')}`);
+      } catch {
+        problems = ['malformed update'];
       } finally {
         after.destroy();
       }
+      if (problems.length) reject(connection, problems.join('; '));
     },
 
     /** Presence names the user the server signed in (clients can't pose as someone else) and stays small. */
