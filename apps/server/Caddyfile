@@ -1,0 +1,15 @@
+{$PUBLIC_URL} {
+	route {
+		rate_limit {
+			zone accounts {
+				match {
+					path /api/auth/login /api/auth/register
+				}
+				key {remote_host}
+				events 30
+				window 1m
+			}
+		}
+		reverse_proxy server:3000
+	}
+}

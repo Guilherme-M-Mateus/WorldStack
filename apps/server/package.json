@@ -7,6 +7,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "build": "rolldown src/main.ts --platform node --format esm --external @node-rs/argon2 --file dist/main.mjs",
+    "start": "node dist/main.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p ."
   },
@@ -26,6 +28,7 @@
     "@hocuspocus/provider": "~4.10.0",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.1",
+    "rolldown": "1.4.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "ws": "^8.23.2"

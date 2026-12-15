@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -25,6 +25,7 @@ export interface ServerOptions {
   db: Db;
   /** Base URL people open, used to build invite links. */
   publicUrl: string;
+  adminSetupToken: string;
   now?: () => number;
   /**
    * Called after a member's role changes or they lose access, so live connections can be closed (plan 5b); with
@@ -103,6 +104,7 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   const limiter = new AttemptLimiter(10, 15 * 60_000, now);
 
   const openSignup = async () => (await one<{ value: string }>("SELECT value FROM settings WHERE key = 'open_signup'"))?.value === 'true';
+  const setupHash = opts.adminSetupToken && Buffer.from(tokenHash(opts.adminSetupToken), 'hex');
   const hash = opts.hashPassword ?? hashPassword;
   /** Hooks run after the change is committed: a failing hook is logged, never turned into a 500. */
   const safely = async (hook: () => void | Promise<void>) => {
@@ -204,6 +206,10 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     const invite = typeof b?.invite === 'string' ? b.invite : undefined;
     const allowed = async () => {
       const count = (await one<{ n: number }>('SELECT count(*) AS n FROM users'))!.n;
+      if (count === 0 && (!setupHash || typeof b?.setupToken !== 'string' ||
+          !timingSafeEqual(setupHash, Buffer.from(tokenHash(b.setupToken), 'hex')))) {
+        stop(403, 'A valid admin setup token is required');
+      }
       const inv = invite === undefined ? undefined : await validInvite(invite);
       // a dead link is reported even where sign-up is open, so people learn it no longer works
       if (invite !== undefined && !inv) stop(410, 'This invite has expired or been used up');

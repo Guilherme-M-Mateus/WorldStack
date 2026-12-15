@@ -58,7 +58,7 @@ export async function startServer(opts: StartOptions = {}) {
   const db = await nodePlatform.openDb(join(dir, 'server.sqlite'));
   await migrateServer(db);
   const ws = createWorldStackServer({
-    db, publicUrl: 'http://localhost', dataDir: dir, platform: opts.platform ?? nodePlatform,
+    db, adminSetupToken: 'test-setup', publicUrl: 'http://localhost', dataDir: dir, platform: opts.platform ?? nodePlatform,
     ...(opts.now && { now: opts.now }), ...(opts.revalidateMs && { revalidateMs: opts.revalidateMs }),
   });
   const http = serve({ fetch: ws.app.fetch, port: 0, hostname: '127.0.0.1' }) as import('node:http').Server;

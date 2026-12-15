@@ -25,7 +25,7 @@ it('isolates two windows through lost rotation, restart, invitation and global l
       return response;
     });
     const first = await open(), second = await Session.open(origin, 'second', store);
-    await first.register(credentials);
+    await first.register({ ...credentials, setupToken: 'test-setup' });
     await second.login(credentials);
     expect(entries.size).toBe(2);
     expect(await first.token()).not.toBe(await second.token());
