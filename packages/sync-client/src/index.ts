@@ -34,14 +34,14 @@ async function parse(response: Response, expected?: string) {
 }
 
 export class Session {
-  #stop = new AbortController();
+  readonly #stop = new AbortController();
   #pending: Promise<string> | undefined;
   #writing?: Promise<void>;
   #offline = false;
   #busy = false;
   #entry: Entry | undefined;
 
-  private constructor(private origin: string, private key: string, private store: Keychain, private send: Send) {}
+  private constructor(readonly origin: string, private key: string, private store: Keychain, private send: Send) {}
 
   static async open(server: string, slot: string, store: Keychain, send: Send = fetch) {
     const url = new URL(server);
@@ -65,6 +65,8 @@ export class Session {
   }
 
   get userId() { return this.#entry?.userId; }
+
+  get signal() { return this.#stop.signal; }
 
   async close() {
     this.#stop.abort();
@@ -155,7 +157,7 @@ export class Session {
     }
   }
 
-  async request(path: string, init: { method?: string; body?: string; headers?: HeadersInit } = {}) {
+  async request(path: string, init: { method?: string; body?: string | Uint8Array<ArrayBuffer>; headers?: HeadersInit } = {}) {
     if (this.#busy) throw Error('session in use');
     const url = new URL(path, this.origin);
     if (url.origin !== this.origin || !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/auth/'))
@@ -189,3 +191,5 @@ export class Session {
     } finally { this.#busy = false; }
   }
 }
+
+export * from './sync.js';
