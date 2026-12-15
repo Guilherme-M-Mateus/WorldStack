@@ -1471,3 +1471,48 @@ dialog[open]::backdrop {
     animation-duration: 0.01s;
   }
 }
+
+.battle,
+.battle .map-view {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+}
+.battle .map-view {
+  background: var(--surface);
+}
+.battle .map-view.placing {
+  cursor: crosshair;
+}
+.battle-tools {
+  bottom: 18px;
+  right: 16px;
+  padding: 4px 8px;
+  max-width: 75%;
+  flex-wrap: wrap;
+}
+.battle-tools input[type='number'] {
+  width: 5.5em;
+}
+.battle .grid {
+  fill: none;
+  stroke: currentColor;
+  stroke-opacity: 0.45;
+  stroke-width: 1;
+}
+.battle g.token {
+  pointer-events: auto;
+  cursor: grab;
+}
+.battle g.token circle {
+  stroke: #fff;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.battle g.token text {
+  fill: #fff;
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
