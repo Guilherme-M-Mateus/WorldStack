@@ -183,8 +183,10 @@ export function createSync(opts: SyncOptions): Sync {
       if (type === 0) return; // sync step 1 carries a state vector, not a change
       if (payload.length > MAX_UPDATE_BYTES) throw new Error('Update too large');
       const { doc, access, userId } = context;
-      if (access === 'own' && !(await ownersOf(doc.world, doc.id!)).includes(userId)) {
-        throw new Error("Only the GM or the character's player can edit this");
+      if (access === 'own') {
+        // non-owners read along: Hocuspocus drops (or acks) what a read-only connection sends
+        connection.readOnly = !(await ownersOf(doc.world, doc.id!)).includes(userId);
+        if (connection.readOnly) return;
       }
       // shortcut: validates the whole document after the update, O(document) per update; fine for world-sized docs
       const after = new Y.Doc();

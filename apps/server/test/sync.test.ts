@@ -143,6 +143,31 @@ describe('access by role', () => {
     expect(await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))).toBeUndefined();
   });
 
+  it('keeps a player reading someone else\'s character live, read-only, until it becomes theirs', async () => {
+    const t = await table();
+    const reading = t.s.connect(`${W}/entity/${t.corin}`, t.player.token);
+    await reading.ready();
+    const gm = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
+    await gm.ready();
+    gm.doc.getMap('fields').set(t.titleField, 'Harbourmaster');
+    await until(() => reading.doc.getMap('fields').get(t.titleField) === 'Harbourmaster');
+
+    const writing = t.s.connect(`${W}/entity/${t.corin}`, t.player.token);
+    await writing.ready();
+    writing.doc.getMap('fields').set(t.titleField, 'Fool');
+    await settle();
+    expect(await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))).toBe('Harbourmaster');
+    expect(reading.provider.isAuthenticated && writing.provider.isAuthenticated).toBe(true);
+
+    const index = t.s.connect(`${W}/index`, t.gm.token);
+    await index.ready();
+    await until(() => index.doc.getMap('entities').size === 2);
+    index.doc.getMap<Y.Map<unknown>>('entities').get(t.corin)!.set('owners', [t.player.id]);
+    await until(async () => (await t.s.serverDoc(`${W}/index`, (d) => JSON.stringify(d.getMap<Y.Map<unknown>>('entities').get(t.corin)!.get('owners')))) === JSON.stringify([t.player.id]));
+    reading.doc.getMap('fields').set('other', 'Now mine');
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get('other'))) === 'Now mine');
+  });
+
   it('stops a player editing a character the moment it is taken away', async () => {
     const t = await table();
     const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);

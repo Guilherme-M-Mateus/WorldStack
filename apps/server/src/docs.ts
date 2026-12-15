@@ -34,7 +34,7 @@ export function parseDocName(name: string): DocName | null {
 }
 
 /**
- * What a member may do with a document. `'own'`: write only while the member is listed as an owner of the
+ * What a member may do with a document. `'own'`: read, and write only while the member is listed as an owner of the
  * entity in the world index — checked on every incoming update, so taking a character away applies at once.
  */
 export type Access = 'write' | 'own' | 'read' | null;
