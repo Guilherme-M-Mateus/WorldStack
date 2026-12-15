@@ -152,6 +152,8 @@ export function createSync(opts: SyncOptions): Sync {
       sweeping = false;
     }
   }
+  let closing = false;
+  const closeSockets: (() => void)[] = [];
   const sweep = setInterval(() => void revalidateAll().catch((e) => console.error(e)), opts.revalidateMs ?? 60_000);
   sweep.unref();
 
@@ -320,8 +322,9 @@ export function createSync(opts: SyncOptions): Sync {
           },
         },
       });
+      closeSockets.push(() => peers.closeAll(1001, 'Server shutting down')); // 1001: going away
       server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        if (new URL(req.url ?? '/', 'http://localhost').pathname === path) void peers.handleUpgrade(req, socket, head);
+        if (!closing && new URL(req.url ?? '/', 'http://localhost').pathname === path) void peers.handleUpgrade(req, socket, head);
         else socket.destroy();
       });
     },
@@ -342,8 +345,10 @@ export function createSync(opts: SyncOptions): Sync {
     flush: (worldId) => docs.flush(worldId),
 
     async close() {
+      closing = true;
       clearInterval(sweep);
-      hocuspocus.closeConnections();
+      for (const closeAll of closeSockets) closeAll();
+      hocuspocus.closeConnections(); // at once: socket close events arrive later, and documents with connections don't unload
       for (const document of [...hocuspocus.documents.values()]) await hocuspocus.unloadDocument(document);
       await docs.close();
     },

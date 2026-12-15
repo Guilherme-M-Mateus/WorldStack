@@ -272,6 +272,23 @@ describe('validating incoming updates', () => {
   });
 });
 
+describe('shutdown', () => {
+  it('closes every socket and refuses new ones', async () => {
+    const t = await table();
+    const open = new WebSocket(t.s.syncUrl);
+    await new Promise((r) => open.addEventListener('open', r));
+    const closed = new Promise((r) => open.addEventListener('close', r));
+    await t.s.sync.close();
+    await closed;
+    const late = new WebSocket(t.s.syncUrl);
+    expect(await new Promise((r) => {
+      late.addEventListener('open', () => r('open'));
+      late.addEventListener('error', () => r('refused'));
+    })).toBe('refused');
+    expect([...t.s.sync.hocuspocus.documents.keys()]).toEqual([]);
+  });
+});
+
 describe('presence', () => {
   it('ties presence to the signed-in user and drops oversized states', async () => {
     const t = await table();
