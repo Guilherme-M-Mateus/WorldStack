@@ -11,14 +11,23 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@hocuspocus/common": "~4.10.0",
+    "@hocuspocus/server": "~4.10.0",
     "@hono/node-server": "2.1.11",
     "@node-rs/argon2": "^2.2.2",
+    "@worldstack/core": "workspace:*",
     "@worldstack/storage": "workspace:*",
-    "hono": "~4.13.24"
+    "crossws": "^0.4.16",
+    "hono": "~4.13.24",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
+    "@hocuspocus/provider": "~4.10.0",
     "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.1",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.2"
   }
 }

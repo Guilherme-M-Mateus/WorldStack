@@ -1,0 +1,227 @@
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import { addType, createEntity, entityMeta, initWorld } from '@worldstack/core';
+import { PASSWORD, startServer, until } from './sync-harness.js';
+
+const W = '01a27457-f324-753e-acab-59317b345dd6';
+const settle = () => new Promise((r) => setTimeout(r, 300));
+type Server = Awaited<ReturnType<typeof startServer>>;
+let running: Server | undefined;
+afterEach(async () => {
+  await running?.stop();
+  running = undefined;
+});
+
+/** A world on a server with an owner, a GM, a player who plays Aria, and a viewer. */
+async function table() {
+  const s = (running = await startServer());
+  const owner = (await s.api('POST', '/api/auth/register', { username: 'owner', password: PASSWORD })).json;
+  await s.api('POST', '/api/worlds', { id: W, name: 'Ashfall' }, owner.accessToken);
+  const join = async (username: string, role: string) => {
+    const invite = (await s.api('POST', `/api/worlds/${W}/invites`, { role }, owner.accessToken)).json.token;
+    const r = (await s.api('POST', '/api/auth/register', { username, password: PASSWORD, invite })).json;
+    return { token: r.accessToken as string, id: r.user.id as string };
+  };
+  const gm = await join('gamemaster', 'gm');
+  const player = await join('mara', 'player');
+  const viewer = await join('watcher', 'viewer');
+
+  // the owner builds the world: an index with two characters, Aria played by the player
+  const index = s.connect(`${W}/index`, owner.accessToken);
+  await index.ready();
+  initWorld(index.doc, { name: 'Ashfall' });
+  const character = addType(index.doc, { name: 'Character', icon: '', color: '', fields: [{ label: 'Title', kind: 'text' }] });
+  const aria = createEntity(index.doc, character.id, 'Aria');
+  const corin = createEntity(index.doc, character.id, 'Corin');
+  index.doc.getMap<Y.Map<unknown>>('entities').get(aria.entry.id)!.set('owners', [player.id]);
+  for (const e of [aria, corin]) {
+    const c = s.connect(`${W}/entity/${e.entry.id}`, owner.accessToken);
+    await c.ready();
+    Y.applyUpdate(c.doc, Y.encodeStateAsUpdate(e.doc));
+  }
+  await until(async () => (await s.serverDoc(`${W}/entity/${corin.entry.id}`, (d) => d.getMap('meta').get('name'))) === 'Corin');
+  return { s, owner: { token: owner.accessToken as string, id: owner.user.id as string }, gm, player, viewer, aria: aria.entry.id, corin: corin.entry.id, titleField: character.fields[0]!.id };
+}
+
+describe('sync basics', () => {
+  it('syncs between clients and keeps documents across a server restart', async () => {
+    const t = await table();
+    const other = t.s.connect(`${W}/index`, t.gm.token);
+    await other.ready();
+    await until(() => other.doc.getMap('entities').size === 2);
+    await t.s.sync.flush(W);
+    const dir = t.s.dir;
+    await t.s.stop(false);
+    const again = (running = await startServer(dir));
+    expect(await again.serverDoc(`${W}/index`, (d) => d.getMap('entities').size)).toBe(2);
+    expect(await again.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('meta').get('name'))).toBe('Corin');
+  });
+
+  it('refuses forged tokens, non-members and unknown document names', async () => {
+    const t = await table();
+    expect(await t.s.connect(`${W}/index`, 'forged').denied()).toBeTruthy();
+    const stranger = (await t.s.api('PUT', '/api/admin/settings', { openSignup: true }, t.owner.token)) && (await t.s.api('POST', '/api/auth/register', { username: 'stranger', password: PASSWORD })).json.accessToken;
+    expect(await t.s.connect(`${W}/index`, stranger).denied()).toBeTruthy();
+    expect(await t.s.connect(`${W}/secrets`, t.owner.token).denied()).toBeTruthy();
+  });
+});
+
+describe('access by role', () => {
+  it('keeps GM secrets away from players and viewers', async () => {
+    const t = await table();
+    for (const who of [t.player, t.viewer]) {
+      expect(await t.s.connect(`${W}/gm-index`, who.token).denied()).toBeTruthy();
+      expect(await t.s.connect(`${W}/entity/${t.aria}/gm`, who.token).denied()).toBeTruthy();
+    }
+    await t.s.connect(`${W}/gm-index`, t.gm.token).ready();
+  });
+
+  it('gives each player only their own reveals and notes', async () => {
+    const t = await table();
+    await t.s.connect(`${W}/known/${t.player.id}`, t.player.token).ready();
+    expect(await t.s.connect(`${W}/known/${t.viewer.id}`, t.player.token).denied()).toBeTruthy();
+    expect(await t.s.connect(`${W}/notes/${t.gm.id}`, t.player.token).denied()).toBeTruthy();
+    // players can read their reveals but not write them
+    const known = t.s.connect(`${W}/known/${t.player.id}`, t.player.token);
+    await known.ready();
+    known.doc.getMap('x').set('forged', true);
+    await settle();
+    expect(await t.s.serverDoc(`${W}/known/${t.player.id}`, (d) => d.getMap('x').get('forged'))).toBeUndefined();
+  });
+
+  it('lets players read the index but not change it', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.player.token);
+    await index.ready();
+    await until(() => index.doc.getMap('entities').size === 2);
+    index.doc.getMap('meta').set('name', 'Hacked');
+    await settle();
+    expect(await t.s.serverDoc(`${W}/index`, (d) => d.getMap('meta').get('name'))).toBe('Ashfall');
+  });
+
+  it('lets a player edit their own character but not someone else\'s', async () => {
+    const t = await table();
+    const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
+    await mine.ready();
+    mine.doc.getMap('fields').set(t.titleField, 'Tide-Reader');
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get(t.titleField))) === 'Tide-Reader');
+
+    const theirs = t.s.connect(`${W}/entity/${t.corin}`, t.player.token);
+    await theirs.ready();
+    theirs.doc.getMap('fields').set(t.titleField, 'Fool');
+    await settle();
+    expect(await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))).toBeUndefined();
+  });
+
+  it('stops a player editing a character the moment it is taken away', async () => {
+    const t = await table();
+    const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
+    await mine.ready();
+    const gmIndex = t.s.connect(`${W}/index`, t.gm.token);
+    await gmIndex.ready();
+    await until(() => gmIndex.doc.getMap('entities').size === 2);
+    gmIndex.doc.getMap<Y.Map<unknown>>('entities').get(t.aria)!.set('owners', []);
+    await until(async () => (await t.s.serverDoc(`${W}/index`, (d) => JSON.stringify(d.getMap<Y.Map<unknown>>('entities').get(t.aria)!.get('owners')))) === '[]');
+    mine.doc.getMap('fields').set(t.titleField, 'Usurper');
+    await settle();
+    expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get(t.titleField))).toBeUndefined();
+  });
+
+  it('mirrors a player\'s rename of their character into the index', async () => {
+    const t = await table();
+    const mine = t.s.connect(`${W}/entity/${t.aria}`, t.player.token);
+    await mine.ready();
+    await until(() => entityMetaName(mine.doc) === 'Aria');
+    mine.doc.getMap('meta').set('name', 'Aria Varn');
+    await until(async () => (await t.s.serverDoc(`${W}/index`, (d) => d.getMap<Y.Map<unknown>>('entities').get(t.aria)!.get('name'))) === 'Aria Varn');
+  });
+
+  it('gives viewers read-only access to public docs', async () => {
+    const t = await table();
+    const journal = t.s.connect(`${W}/journal`, t.viewer.token);
+    await journal.ready();
+    journal.doc.getText('t').insert(0, 'graffiti');
+    await settle();
+    expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getText('t').toString())).toBe('');
+    expect(await t.s.connect(`${W}/notes/${t.viewer.id}`, t.viewer.token).denied()).toBeTruthy();
+  });
+});
+
+const entityMetaName = (doc: Y.Doc) => {
+  try {
+    return entityMeta(doc).name;
+  } catch {
+    return undefined;
+  }
+};
+
+describe('validating incoming updates', () => {
+  it('rejects malformed changes from anyone, GMs included, and keeps the server copy intact', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.gm.token);
+    await index.ready();
+    index.doc.getMap('junk').set('x', 1);
+    await settle();
+    expect(await t.s.serverDoc(`${W}/index`, (d) => [...d.share.keys()].includes('junk'))).toBe(false);
+
+    const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
+    await entity.ready();
+    entity.doc.getMap('meta').set('id', t.aria); // claiming to be another entity
+    await settle();
+    expect(await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('meta').get('id'))).toBe(t.corin);
+  });
+
+  it('accepts ordinary GM edits', async () => {
+    const t = await table();
+    const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
+    await entity.ready();
+    entity.doc.getMap('fields').set(t.titleField, 'Harbourmaster');
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))) === 'Harbourmaster');
+  });
+});
+
+describe('losing access', () => {
+  it('disconnects a member whose role is lowered, and they come back with the new rights', async () => {
+    const t = await table();
+    const journal = t.s.connect(`${W}/journal`, t.player.token);
+    await journal.ready();
+    journal.doc.getText('t').insert(0, 'Day 1. ');
+    await until(async () => (await t.s.serverDoc(`${W}/journal`, (d) => d.getText('t').toString())) === 'Day 1. ');
+    await t.s.api('PUT', `/api/worlds/${W}/members/${t.player.id}`, { role: 'viewer' }, t.owner.token);
+    await settle(); // the provider reconnects and re-authenticates as a viewer
+    journal.doc.getText('t').insert(7, 'Day 2.');
+    await settle();
+    expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getText('t').toString())).toBe('Day 1. ');
+  });
+
+  it('shares private notes with GMs only while the player allows it', async () => {
+    const t = await table();
+    const notes = `${W}/notes/${t.player.id}`;
+    expect(await t.s.connect(notes, t.gm.token).denied()).toBeTruthy();
+    await t.s.api('PUT', `/api/worlds/${W}/me`, { notesShared: true }, t.player.token);
+    const reading = t.s.connect(notes, t.gm.token);
+    await reading.ready();
+    await t.s.api('PUT', `/api/worlds/${W}/me`, { notesShared: false }, t.player.token);
+    await until(() => reading.failed !== undefined); // reconnect is refused now
+  });
+
+  it('closes every connection of a user who logs out', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.player.token);
+    await index.ready();
+    await t.s.api('POST', '/api/auth/logout', undefined, t.player.token);
+    await until(() => index.failed !== undefined);
+  });
+
+  it('deletes a world\'s documents and closes its connections when the owner deletes it', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.gm.token);
+    await index.ready();
+    expect(await readdir(join(t.s.dir, 'worlds'))).toEqual([W]);
+    await t.s.api('DELETE', `/api/worlds/${W}`, undefined, t.owner.token);
+    await until(() => index.failed !== undefined);
+    await until(async () => (await readdir(join(t.s.dir, 'worlds'))).length === 0);
+  });
+});
