@@ -349,6 +349,33 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.locator('nav').getByText('Dockside', { exact: true }).click();
     await expect(tokens).toHaveCount(2);
     expect(await tokens.evaluateAll((all) => all.map((g) => g.getAttribute('transform')))).toEqual(moved);
+    // Square grid, grid settings and tags are saved with the map.
+    await page.getByLabel('Grid', { exact: true }).selectOption('square');
+    await page.getByLabel('Cell size (px)').fill('40');
+    await expect(page.locator('.battle path.grid')).toHaveAttribute('d', /M40 0V/);
+    await page.getByLabel('Feet per cell').fill('10');
+    await page.getByLabel('Tags').fill('docks, night, docks');
+    await page.getByLabel('Tags').blur();
+    // A token linked to an entity opens it when clicked; removing a token takes it off the map.
+    await fill('Token label', 'Aria');
+    await page.getByLabel('Token links to').selectOption({ label: 'Aria' });
+    await click('Place token');
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.25);
+    await expect(tokens).toHaveCount(3);
+    await tokens.filter({ hasText: 'Aria' }).click();
+    await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
+    await page.getByTitle('Close panel').click();
+    await page.getByLabel('Remove token Orc').click();
+    await expect(tokens).toHaveCount(2);
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    await expect(tokens).toHaveCount(2);
+    await expect(page.getByLabel('Grid', { exact: true })).toHaveValue('square');
+    await expect(page.getByLabel('Cell size (px)')).toHaveValue('40');
+    await expect(page.getByLabel('Feet per cell')).toHaveValue('10');
+    await expect(page.getByLabel('Tags')).toHaveValue('docks, night');
+    await expect(page.locator('.pins')).not.toContainText('Orc');
     page.once('dialog', (dialog) => dialog.accept());
     await click('Delete battle map');
     await expect(page.locator('nav')).not.toContainText('Dockside');
