@@ -24,8 +24,9 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | **6.5a Interactive maps (in progress)** | [Features §C](superpowers/specs/2026-12-14-worldstack-features-design.md#c-maps-phase-2) | Public image bases and linked pins, see [desktop usage](../apps/desktop/README.md#interactive-maps) |
 | **6.5b Procedural terrain** | [Features §D](superpowers/specs/2026-12-14-worldstack-features-design.md#d-terrain-generator-phase-2) | design only |
 | **7 Markdown mirror** | [Plan 7](superpowers/plans/2026-12-15-plan-7-markdown-mirror.md): `packages/core` (markdown, mirror), `packages/storage` (Mirror, layout v3), `packages/ui` | implemented; unit tests and desktop e2e (browser and native) pass. Types YAML is written only; `:::secret` waits for Plan 9 |
-| 8 AI | | not written |
+| 8 AI | [Plan 8 design](superpowers/specs/2026-12-15-plan-8-ai-assistant-design.md): 8a core, 8b rules knowledge base (Open5e), 8c table assistant | design approved; build 8a → 8b → 10 → 8c |
 | 9 Table features | Secrets UI, sessions, journal | not written |
+| 10 Battle maps (VTT-lite) | GM-only grid and tokens for 8c encounters | needs its own spec |
 
 The desktop includes the [Character and Location updates](../apps/desktop/README.md#character-and-location-fields), including multiclass characters, galleries, stats, HP, inventory, relationships, custom statuses, ruler restrictions and map links. Existing worlds opt in per type. Map pins resolve public portraits and gallery images at the viewing date.
 
