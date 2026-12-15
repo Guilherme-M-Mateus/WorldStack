@@ -21,6 +21,9 @@ import { WorldDocs } from './world-docs.js';
 export const MAX_UPDATE_BYTES = 2 * 1024 * 1024;
 /** No document grows past this (its encoded state); websocket frames are capped just above it. */
 export const MAX_DOC_BYTES = 32 * 1024 * 1024;
+/** Per socket, what a client may send: refilled at 8 MB/s up to a 64 MB burst; past it the socket is closed (1008). */
+const INBOUND_BYTES_PER_SECOND = 8 * 1024 * 1024;
+const INBOUND_BURST_BYTES = 64 * 1024 * 1024;
 
 /** What onAuthenticate establishes for a connection to one document. */
 export interface SyncContext {
@@ -429,6 +432,7 @@ export function createSync(opts: SyncOptions): Sync {
 
     attach(server, path = '/sync') {
       const clients = new WeakMap<object, ReturnType<typeof hocuspocus.handleConnection>>();
+      const budgets = new WeakMap<object, { bytes: number; at: number }>();
       const peers = crossws({
         serverOptions: { maxPayload: MAX_DOC_BYTES + 64 * 1024 }, // bigger frames are refused before they are buffered
         hooks: {
@@ -436,7 +440,15 @@ export function createSync(opts: SyncOptions): Sync {
             clients.set(peer, hocuspocus.handleConnection(peer.websocket as never, peer.request));
           },
           message(peer, message) {
-            clients.get(peer)?.handleMessage(message.uint8Array());
+            const data = message.uint8Array();
+            // token bucket per socket: Hocuspocus queues what it hasn't processed yet, so unbounded input is unbounded memory
+            const t = Date.now();
+            const bucket = budgets.get(peer) ?? { bytes: INBOUND_BURST_BYTES, at: t };
+            bucket.bytes = Math.min(INBOUND_BURST_BYTES, bucket.bytes + ((t - bucket.at) / 1000) * INBOUND_BYTES_PER_SECOND) - data.length;
+            bucket.at = t;
+            budgets.set(peer, bucket);
+            if (bucket.bytes < 0) return peer.close(1008, 'Too much data');
+            clients.get(peer)?.handleMessage(data);
           },
           close(peer, event) {
             clients.get(peer)?.handleClose({ code: event.code ?? 1000, reason: event.reason ?? '' }); // 1000: normal closure

@@ -548,6 +548,27 @@ describe('limits', () => {
     expect((await t.s.api('GET', '/api/server')).status).toBe(200);
     await t.s.connect(`${W}/index`, t.gm.token).ready();
   });
+
+  it('closes a socket that sends faster than its byte budget, and keeps serving others', async () => {
+    const t = await table();
+    const mine = t.s.connect(`${W}/journal`, t.player.token); // signed in, so the unauthenticated queue limit isn't what trips
+    await mine.ready();
+    const socket = (mine.provider.configuration.websocketProvider as unknown as { webSocket: WebSocket }).webSocket;
+    const closed = new Promise<{ code: number; reason: string }>((r) => socket.addEventListener('close', (e) => r({ code: e.code, reason: e.reason })));
+    // a valid sync step 1 (an empty state vector) padded to 1 MB, so the server accepts each frame as an ordinary message
+    const name = new TextEncoder().encode(`${W}/journal`);
+    const head = [name.length, ...name, 0 /* Sync */, 0 /* step 1 */, 1, 0 /* a state vector of 1 byte: no clients */];
+    const chunk = new Uint8Array(1024 * 1024);
+    chunk.set(head);
+    // (1 MB frames well under the frame cap; 120 of them are far past the 64 MB burst)
+    for (let i = 0; i < 120 && socket.readyState === WebSocket.OPEN; i++) {
+      socket.send(chunk);
+      if (socket.bufferedAmount > 8 * 1024 * 1024) await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(await closed).toEqual({ code: 1008, reason: 'Too much data' });
+    expect((await t.s.api('GET', '/api/server')).status).toBe(200);
+    await t.s.connect(`${W}/index`, t.gm.token).ready();
+  });
 });
 
 describe('losing access', () => {
