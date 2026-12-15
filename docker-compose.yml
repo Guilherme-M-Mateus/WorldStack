@@ -1,0 +1,28 @@
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL}
+      ADMIN_SETUP_TOKEN: ${ADMIN_SETUP_TOKEN:?Set ADMIN_SETUP_TOKEN}
+    volumes:
+      - data:/data
+      - backups:/backups
+  caddy:
+    build:
+      context: apps/server
+      dockerfile: caddy.Dockerfile
+    depends_on: [server]
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+volumes:
+  data:
+  backups:
+  certificates:

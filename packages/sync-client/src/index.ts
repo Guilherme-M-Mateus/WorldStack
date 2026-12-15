@@ -109,7 +109,7 @@ export class Session {
   }
 
   login(credentials: Credentials) { return this.#signIn('login', credentials); }
-  register(credentials: Credentials & { invite?: string }) { return this.#signIn('register', credentials); }
+  register(credentials: Credentials & { invite?: string; setupToken?: string }) { return this.#signIn('register', credentials); }
 
   async #signIn(action: string, credentials: Credentials) {
     if (this.#busy || this.#pending || this.#entry?.accessToken || (action === 'register' && this.userId))

@@ -12,7 +12,7 @@ async function server() {
   const changes: [string, string | null][] = [];
   const revoked: string[] = [];
   const app = createApp({
-    db, publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => { changes.push([w, u]); }, onSessionsRevoked: (u) => revoked.push(u),
+    db, adminSetupToken: 'test-setup', publicUrl: 'https://ws.example/', now: () => clock, onAccessChange: (w, u) => { changes.push([w, u]); }, onSessionsRevoked: (u) => revoked.push(u),
   });
   const req = async (method: string, path: string, body?: unknown, token?: string) => {
     const res = await app.request(path, {
@@ -24,7 +24,7 @@ async function server() {
     return { status: res.status, json: text ? JSON.parse(text) : undefined };
   };
   const register = async (username: string, extra: Record<string, unknown> = {}) =>
-    req('POST', '/api/auth/register', { username, password: PASSWORD, ...extra });
+    req('POST', '/api/auth/register', { username, password: PASSWORD, setupToken: 'test-setup', ...extra });
   const tick = (ms: number) => {
     clock += ms;
   };
@@ -34,6 +34,8 @@ async function server() {
 describe('accounts', () => {
   it('makes the first account admin and closes sign-up after it', async () => {
     const { register, req } = await server();
+    expect((await register('stranger', { setupToken: undefined })).status).toBe(403);
+    expect((await register('stranger', { setupToken: 'wrong' })).status).toBe(403);
     const first = await register('gamemaster');
     expect(first.status).toBe(201);
     expect(first.json.user).toMatchObject({ username: 'gamemaster', isAdmin: true });
@@ -309,9 +311,9 @@ describe('review fixes', () => {
     const db = await nodePlatform.openDb(':memory:');
     await migrateServer(db);
     let hashes = 0;
-    const app = createApp({ db, publicUrl: 'https://ws.example', hashPassword: (p) => (hashes++, hashPassword(p)) });
+    const app = createApp({ db, adminSetupToken: 'test-setup', publicUrl: 'https://ws.example', hashPassword: (p) => (hashes++, hashPassword(p)) });
     const reg = (username: string) =>
-      app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: PASSWORD }) });
+      app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ setupToken: 'test-setup', username, password: PASSWORD }) });
     expect((await reg('admin')).status).toBe(201);
     expect((await reg('stranger')).status).toBe(403);
     expect(hashes).toBe(1);
@@ -321,9 +323,9 @@ describe('review fixes', () => {
     const db = await nodePlatform.openDb(':memory:');
     await migrateServer(db);
     let hashes = 0;
-    const app = createApp({ db, publicUrl: 'https://ws.example', hashPassword: (p) => (hashes++, hashPassword(p)) });
+    const app = createApp({ db, adminSetupToken: 'test-setup', publicUrl: 'https://ws.example', hashPassword: (p) => (hashes++, hashPassword(p)) });
     const reg = (username: string) =>
-      app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: PASSWORD }) });
+      app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ setupToken: 'test-setup', username, password: PASSWORD }) });
     const admin = await (await reg('admin')).json();
     await app.request('/api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.accessToken}` }, body: '{"openSignup":true}' });
     expect((await reg('ADMIN')).status).toBe(409);
@@ -400,8 +402,8 @@ describe('review fixes', () => {
   it('keeps the response when onSessionsRevoked throws', async () => {
     const db = await nodePlatform.openDb(':memory:');
     await migrateServer(db);
-    const app = createApp({ db, publicUrl: 'https://ws.example', onSessionsRevoked: () => { throw new Error('hook broke'); } });
-    const reg = await app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '1' }, body: JSON.stringify({ username: 'abcd', password: PASSWORD }) });
+    const app = createApp({ db, adminSetupToken: 'test-setup', publicUrl: 'https://ws.example', onSessionsRevoked: () => { throw new Error('hook broke'); } });
+    const reg = await app.request('/api/auth/register', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '1' }, body: JSON.stringify({ setupToken: 'test-setup', username: 'abcd', password: PASSWORD }) });
     const { accessToken } = await reg.json();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect((await app.request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessToken}` } })).status).toBe(204);
@@ -422,9 +424,9 @@ describe('review fixes', () => {
     const { app } = await (async () => {
       const db = await nodePlatform.openDb(':memory:');
       await migrateServer(db);
-      return { app: createApp({ db, publicUrl: 'https://ws.example' }) };
+      return { app: createApp({ db, adminSetupToken: 'test-setup', publicUrl: 'https://ws.example' }) };
     })();
-    const json = JSON.stringify({ username: 'abcd', password: PASSWORD });
+    const json = JSON.stringify({ setupToken: 'test-setup', username: 'abcd', password: PASSWORD });
     const send = (method: string, headers: Record<string, string>) => app.request('/api/auth/register', { method, headers, body: json });
     const sized = { 'content-length': String(json.length) };
     const res = await send('POST', { ...sized, 'content-type': 'text/plain' });
@@ -456,10 +458,10 @@ describe('review fixes', () => {
   it('keeps a committed change when onAccessChange throws', async () => {
     const db = await nodePlatform.openDb(':memory:');
     await migrateServer(db);
-    const app = createApp({ db, publicUrl: 'https://ws.example', onAccessChange: () => { throw new Error('hook broke'); } });
+    const app = createApp({ db, adminSetupToken: 'test-setup', publicUrl: 'https://ws.example', onAccessChange: () => { throw new Error('hook broke'); } });
     const call = async (method: string, path: string, body?: unknown, token?: string) =>
       app.request(path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-    const owner = await (await call('POST', '/api/auth/register', { username: 'owner', password: PASSWORD })).json();
+    const owner = await (await call('POST', '/api/auth/register', { setupToken: 'test-setup', username: 'owner', password: PASSWORD })).json();
     await call('POST', '/api/worlds', { id: WORLD, name: 'W' }, owner.accessToken);
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect((await call('DELETE', `/api/worlds/${WORLD}`, undefined, owner.accessToken)).status).toBe(204);

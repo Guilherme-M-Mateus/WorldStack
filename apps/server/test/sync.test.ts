@@ -25,7 +25,7 @@ afterEach(async () => {
 /** A world on a server with an owner, a GM, a player who plays Aria, and a viewer. */
 async function table(opts: StartOptions = {}) {
   const s = (running = await startServer(opts));
-  const owner = (await s.api('POST', '/api/auth/register', { username: 'owner', password: PASSWORD })).json;
+  const owner = (await s.api('POST', '/api/auth/register', { username: 'owner', password: PASSWORD, setupToken: 'test-setup' })).json;
   await s.api('POST', '/api/worlds', { id: W, name: 'Ashfall' }, owner.accessToken);
   const join = async (username: string, role: string) => {
     const invite = (await s.api('POST', `/api/worlds/${W}/invites`, { role }, owner.accessToken)).json.token;

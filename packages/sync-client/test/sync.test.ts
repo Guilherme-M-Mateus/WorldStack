@@ -19,7 +19,7 @@ async function setup(collision = false) {
     return session;
   }
   const owner = await window('owner');
-  await owner.register({ username: 'owner', password: PASSWORD });
+  await owner.register({ username: 'owner', password: PASSWORD, setupToken: 'test-setup' });
   const store = await WorldStore.create(dir('local'), { name: 'Isles' }, platform);
   cleanup.push(() => store.close());
   const type = addType(store.index, { name: 'Hero', icon: '', color: '', fields: [{ label: 'Portrait', kind: 'image' }] });

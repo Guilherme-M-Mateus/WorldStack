@@ -1,2 +1,5 @@
 .superpowers/
 node_modules/
+
+.env
+apps/server/dist/
