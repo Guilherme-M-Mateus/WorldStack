@@ -197,10 +197,12 @@ export function createSync(opts: SyncOptions): Sync {
     },
 
     async connected({ connection }) {
+      if (closing) return drop([connection]); // set up while the server was closing (its document was loading)
       await checkedOnce(connection);
     },
 
     async onLoadDocument({ document, documentName }) {
+      if (closing) throw new Error('Server shutting down');
       const doc = parseDocName(documentName);
       if (!doc) throw new Error('Unknown document');
       detach.set(documentName, await docs.load(doc.world, documentName, document));
@@ -316,9 +318,28 @@ export function createSync(opts: SyncOptions): Sync {
     for (const socket of sockets) socket.close(ResetConnection.code, ResetConnection.reason);
   }
 
+  /**
+   * Unloads the matching documents, including ones still loading; callers close their connections first. Hocuspocus
+   * keeps a document while its debounced store is pending or running (a no-op here: DocStore persists every update),
+   * so stores are run now and the unload retried until the documents are gone.
+   */
+  async function unloadWhere(match: (name: string) => boolean): Promise<void> {
+    const giveUp = Date.now() + 5000;
+    for (;;) {
+      const loading = [...hocuspocus.loadingDocuments].filter(([name]) => match(name)).map(([, load]) => load);
+      const loaded = [...hocuspocus.documents.values()].filter((document) => match(document.name));
+      if (!loading.length && !loaded.length) return;
+      if (Date.now() > giveUp) return console.error('Documents still in use, left loaded:', loaded.map((d) => d.name));
+      await Promise.allSettled(loading);
+      hocuspocus.flushPendingStores();
+      for (const document of loaded) await hocuspocus.unloadDocument(document);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
   async function deleteWorld(world: string): Promise<void> {
     closeWhere((name) => name.startsWith(`${world}/`));
-    for (const [name, document] of [...hocuspocus.documents]) if (name.startsWith(`${world}/`)) await hocuspocus.unloadDocument(document);
+    await unloadWhere((name) => name.startsWith(`${world}/`));
     await docs.deleteWorld(world);
   }
 
@@ -371,7 +392,7 @@ export function createSync(opts: SyncOptions): Sync {
       clearInterval(sweep);
       for (const closeAll of closeSockets) closeAll();
       hocuspocus.closeConnections(); // at once: socket close events arrive later, and documents with connections don't unload
-      for (const document of [...hocuspocus.documents.values()]) await hocuspocus.unloadDocument(document);
+      await unloadWhere(() => true);
       await docs.close();
     },
   };

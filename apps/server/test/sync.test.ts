@@ -283,18 +283,36 @@ describe('validating incoming updates', () => {
 });
 
 describe('shutdown', () => {
-  it('closes every socket and refuses new ones', async () => {
+  it('closes every socket, refuses new ones, and unloads every document', async () => {
     const t = await table();
+    const entity = t.s.connect(`${W}/entity/${t.corin}`, t.gm.token);
+    await entity.ready();
+    entity.doc.getMap('fields').set(t.titleField, 'Harbourmaster'); // leaves Hocuspocus a store pending for the doc
+    await until(async () => (await t.s.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('fields').get(t.titleField))) === 'Harbourmaster');
     const open = new WebSocket(t.s.syncUrl);
     await new Promise((r) => open.addEventListener('open', r));
     const closed = new Promise((r) => open.addEventListener('close', r));
     await t.s.sync.close();
+    expect([...t.s.sync.hocuspocus.documents.keys()]).toEqual([]);
     await closed;
     const late = new WebSocket(t.s.syncUrl);
     expect(await new Promise((r) => {
       late.addEventListener('open', () => r('open'));
       late.addEventListener('error', () => r('refused'));
     })).toBe('refused');
+  });
+
+  it('unloads a document that was still loading when the server closed', async () => {
+    let gate: Promise<void> | null = null;
+    let release!: () => void;
+    const t = await table({ platform: gatedPlatform(() => gate) });
+    gate = new Promise((r) => (release = r));
+    t.s.connect(`${W}/gm-index`, t.gm.token);
+    await until(() => t.s.sync.hocuspocus.loadingDocuments.has(`${W}/gm-index`));
+    const closing = t.s.sync.close();
+    release();
+    gate = null;
+    await closing;
     expect([...t.s.sync.hocuspocus.documents.keys()]).toEqual([]);
   });
 });
