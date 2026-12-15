@@ -528,6 +528,22 @@ describe('losing access', () => {
     expect(await t.s.serverDoc(`${W}/gm-index`, (d) => d.getMap('meta').get('name'))).toBeUndefined();
   });
 
+  it('re-checks access after loading the document, before the connection receives anything', async () => {
+    let gate: Promise<void> | null = null;
+    let release!: () => void;
+    const t = await table({ platform: gatedPlatform(() => gate) });
+    gate = new Promise((r) => (release = r));
+    const gmIndex = t.s.connect(`${W}/gm-index`, t.gm.token);
+    let authenticated = 0;
+    gmIndex.provider.on('authenticated', () => authenticated++);
+    await until(() => t.s.sync.hocuspocus.loadingDocuments.has(`${W}/gm-index`));
+    await t.s.api('PUT', `/api/worlds/${W}/members/${t.gm.id}`, { role: 'viewer' }, t.owner.token);
+    release();
+    gate = null;
+    await gmIndex.denied();
+    expect(authenticated).toBe(0); // refused outright: never set up on the document, so nothing was ever sent to it
+  });
+
   it('closes connections whose access token has expired', async () => {
     let clock = Date.now();
     const t = await table({ now: () => clock, revalidateMs: 50 });

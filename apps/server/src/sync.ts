@@ -195,10 +195,20 @@ export function createSync(opts: SyncOptions): Sync {
   }
 
   const extension: Extension<SyncContext> = {
-    async onAuthenticate({ token, documentName, connectionConfig }) {
+    async onAuthenticate({ token, documentName, connectionConfig, request, socketId }) {
       const doc = parseDocName(documentName);
-      const ctx = doc && (await authorize(tokenHash(token), doc));
-      if (!ctx) throw new Error('Not allowed'); // the provider only learns "permission denied" either way
+      const hash = tokenHash(token);
+      const first = doc && (await authorize(hash, doc));
+      if (!first) throw new Error('Not allowed'); // the provider only learns "permission denied" either way
+      // Load the document now and check again: rights can change while it loads, and a connection that is set up
+      // receives broadcasts and presence at once. After this check only microtasks run until it is set up (unless the
+      // document is unloaded meanwhile and loads again; the first check in connected covers that).
+      const document = await hocuspocus.createDocument(documentName, request, socketId, connectionConfig, first);
+      const ctx = await authorize(hash, first.doc);
+      if (ctx?.access !== first.access) {
+        void hocuspocus.unloadDocument(document).catch((e) => console.error(e)); // only if nobody else uses it
+        throw new Error('Not allowed');
+      }
       connectionConfig.readOnly = ctx.access === 'read';
       return ctx;
     },
