@@ -44,7 +44,7 @@ async function table(opts: StartOptions = {}) {
     Y.applyUpdate(c.doc, Y.encodeStateAsUpdate(e.doc));
   }
   await until(async () => (await s.serverDoc(`${W}/entity/${corin.entry.id}`, (d) => d.getMap('meta').get('name'))) === 'Corin');
-  return { s, owner: { token: owner.accessToken as string, id: owner.user.id as string }, gm, player, viewer, aria: aria.entry.id, corin: corin.entry.id, titleField: character.fields[0]!.id };
+  return { s, owner: { token: owner.accessToken as string, id: owner.user.id as string }, gm, player, viewer, aria: aria.entry.id, corin: corin.entry.id, titleField: character.fields[0]!.id, typeId: character.id };
 }
 
 describe('sync basics', () => {
@@ -180,6 +180,37 @@ describe('access by role', () => {
     mine.doc.getMap('fields').set(t.titleField, 'Usurper');
     await settle();
     expect(await t.s.serverDoc(`${W}/entity/${t.aria}`, (d) => d.getMap('fields').get(t.titleField))).toBeUndefined();
+  });
+
+  it('stops a player choosing their character\'s type while the server copy is still empty', async () => {
+    const t = await table();
+    const index = t.s.connect(`${W}/index`, t.gm.token);
+    await index.ready();
+    await until(() => index.doc.getMap('entities').size === 2);
+    const id = '99999999-2222-4333-8444-555555555555';
+    index.doc.transact(() => {
+      const entry = new Y.Map<unknown>();
+      index.doc.getMap('entities').set(id, entry);
+      for (const [k, v] of Object.entries({ id, typeId: t.typeId, name: 'Newcomer', owners: [t.player.id] })) entry.set(k, v);
+    });
+    await until(async () => t.s.serverDoc(`${W}/index`, (d) => d.getMap('entities').has(id)));
+    const write = async (typeId: string) => {
+      const mine = t.s.connect(`${W}/entity/${id}`, t.player.token);
+      await mine.ready();
+      mine.doc.transact(() => {
+        const meta = mine.doc.getMap('meta');
+        meta.set('id', id);
+        meta.set('typeId', typeId);
+        meta.set('name', 'Newcomer');
+      });
+      await settle();
+      mine.provider.destroy();
+    };
+    await write('some-other-type');
+    expect(await t.s.serverDoc(`${W}/entity/${id}`, (d) => d.getMap('meta').get('typeId'))).toBeUndefined();
+    expect(await t.s.serverDoc(`${W}/index`, (d) => d.getMap<Y.Map<unknown>>('entities').get(id)!.get('typeId'))).toBe(t.typeId);
+    await write(t.typeId);
+    expect(await t.s.serverDoc(`${W}/entity/${id}`, (d) => d.getMap('meta').get('typeId'))).toBe(t.typeId);
   });
 
   it('mirrors a player\'s rename of their character into the index', async () => {

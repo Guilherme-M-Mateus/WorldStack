@@ -86,9 +86,8 @@ export function createSync(opts: SyncOptions): Sync {
       const entry = index.getMap<unknown>('entities').get(entityId);
       if (!(entry instanceof Y.Map)) return undefined;
       const owners: unknown = entry.get('owners');
-      return { owners: Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [] };
+      return { owners: Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [], typeId: entry.get('typeId') };
     });
-  const ownersOf = async (world: string, entityId: string) => (await entryOf(world, entityId))?.owners ?? [];
   const seesPublicOnly = (role: Role) => role === 'player' || role === 'viewer';
 
   /** What the holder of the access token with this hash may do with `doc` right now; null if nothing. */
@@ -183,9 +182,10 @@ export function createSync(opts: SyncOptions): Sync {
       if (type === 0) return; // sync step 1 carries a state vector, not a change
       if (payload.length > MAX_UPDATE_BYTES) throw new Error('Update too large');
       const { doc, access, userId } = context;
+      const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
       if (access === 'own') {
         // non-owners read along: Hocuspocus drops (or acks) what a read-only connection sends
-        connection.readOnly = !(await ownersOf(doc.world, doc.id!)).includes(userId);
+        connection.readOnly = !entry?.owners.includes(userId);
         if (connection.readOnly) return;
       }
       // shortcut: validates the whole document after the update, O(document) per update; fine for world-sized docs
@@ -199,8 +199,9 @@ export function createSync(opts: SyncOptions): Sync {
             : doc.kind === 'entity' || doc.kind === 'entity-gm'
               ? checkEntityDoc(after, doc.id!)
               : []; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped above
-        const typeBefore = document.getMap('meta').get('typeId');
-        if (access === 'own' && typeBefore !== undefined && after.getMap('meta').get('typeId') !== typeBefore) {
+        // the GM sets the type (in the index entry, even before the entity doc reaches the server)
+        const typeAfter = after.getMap('meta').get('typeId');
+        if (access === 'own' && typeAfter !== document.getMap('meta').get('typeId') && typeAfter !== entry?.typeId) {
           problems.push("players can't change an entity's type");
         }
         if (problems.length) throw new Error(`Rejected: ${problems.join('; ')}`);
