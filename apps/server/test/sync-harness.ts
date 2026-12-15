@@ -6,6 +6,7 @@ import { serve } from '@hono/node-server';
 import { HocuspocusProvider } from '@hocuspocus/provider';
 import * as Y from 'yjs';
 import { nodePlatform } from '@worldstack/storage/node';
+import type { Db, Platform } from '@worldstack/storage';
 import { createWorldStackServer, migrateServer } from '../src/index.js';
 
 export const PASSWORD = 'correct horse battery';
@@ -19,12 +20,47 @@ export async function until(check: () => boolean | Promise<boolean>, ms = 3000):
   }
 }
 
+export interface StartOptions {
+  dataDir?: string;
+  /** Storage for world documents (tests wrap it to slow down or fail loads). */
+  platform?: Platform;
+  now?: () => number;
+  revalidateMs?: number;
+}
+
+/**
+ * Wraps the platform so every read of a world document database first waits for `gate()` (when it returns a promise):
+ * lets tests hold a document mid-load.
+ */
+export function gatedPlatform(gate: () => Promise<void> | null | undefined, base: Platform = nodePlatform): Platform {
+  return {
+    fs: base.fs,
+    async openDb(path) {
+      const db = await base.openDb(path);
+      if (!path.includes(join('worlds', ''))) return db;
+      const gated: Db = {
+        exec: (sql) => db.exec(sql),
+        run: (sql, params) => db.run(sql, params),
+        close: () => db.close(),
+        async all<T>(sql: string, params?: Parameters<Db['all']>[1]) {
+          await gate();
+          return db.all<T>(sql, params);
+        },
+      };
+      return gated;
+    },
+  };
+}
+
 /** A real server on an ephemeral port: HTTP API + sync, data in a temp directory. */
-export async function startServer(dataDir?: string) {
-  const dir = dataDir ?? (await mkdtemp(join(tmpdir(), 'worldstack-server-')));
+export async function startServer(opts: StartOptions = {}) {
+  const dir = opts.dataDir ?? (await mkdtemp(join(tmpdir(), 'worldstack-server-')));
   const db = await nodePlatform.openDb(join(dir, 'server.sqlite'));
   await migrateServer(db);
-  const ws = createWorldStackServer({ db, publicUrl: 'http://localhost', dataDir: dir, platform: nodePlatform });
+  const ws = createWorldStackServer({
+    db, publicUrl: 'http://localhost', dataDir: dir, platform: opts.platform ?? nodePlatform,
+    ...(opts.now && { now: opts.now }), ...(opts.revalidateMs && { revalidateMs: opts.revalidateMs }),
+  });
   const http = serve({ fetch: ws.app.fetch, port: 0, hostname: '127.0.0.1' }) as import('node:http').Server;
   await new Promise<void>((r) => (http.listening ? r() : http.once('listening', () => r())));
   ws.attach(http);

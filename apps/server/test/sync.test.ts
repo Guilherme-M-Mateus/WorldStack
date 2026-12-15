@@ -3,10 +3,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { addType, createEntity, entityMeta, initWorld } from '@worldstack/core';
-import { PASSWORD, startServer, until } from './sync-harness.js';
+import { ACCESS_TTL_MS } from '../src/index.js';
+import { PASSWORD, gatedPlatform, startServer, until } from './sync-harness.js';
+import type { StartOptions } from './sync-harness.js';
 
 const W = '01a27457-f324-753e-acab-59317b345dd6';
-const settle = () => new Promise((r) => setTimeout(r, 300));
+const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 type Server = Awaited<ReturnType<typeof startServer>>;
 let running: Server | undefined;
 afterEach(async () => {
@@ -15,8 +17,8 @@ afterEach(async () => {
 });
 
 /** A world on a server with an owner, a GM, a player who plays Aria, and a viewer. */
-async function table() {
-  const s = (running = await startServer());
+async function table(opts: StartOptions = {}) {
+  const s = (running = await startServer(opts));
   const owner = (await s.api('POST', '/api/auth/register', { username: 'owner', password: PASSWORD })).json;
   await s.api('POST', '/api/worlds', { id: W, name: 'Ashfall' }, owner.accessToken);
   const join = async (username: string, role: string) => {
@@ -54,7 +56,7 @@ describe('sync basics', () => {
     await t.s.sync.flush(W);
     const dir = t.s.dir;
     await t.s.stop(false);
-    const again = (running = await startServer(dir));
+    const again = (running = await startServer({ dataDir: dir }));
     expect(await again.serverDoc(`${W}/index`, (d) => d.getMap('entities').size)).toBe(2);
     expect(await again.serverDoc(`${W}/entity/${t.corin}`, (d) => d.getMap('meta').get('name'))).toBe('Corin');
   });
@@ -194,6 +196,35 @@ describe('losing access', () => {
     journal.doc.getText('t').insert(7, 'Day 2.');
     await settle();
     expect(await t.s.serverDoc(`${W}/journal`, (d) => d.getText('t').toString())).toBe('Day 1. ');
+  });
+
+  it('re-checks access once a connection has loaded its document: a role lowered meanwhile applies', async () => {
+    let gate: Promise<void> | null = null;
+    let release!: () => void;
+    const t = await table({ platform: gatedPlatform(() => gate) });
+    gate = new Promise((r) => (release = r));
+    const gmIndex = t.s.connect(`${W}/gm-index`, t.gm.token); // authenticates, then its load waits at the gate
+    await settle();
+    await t.s.api('PUT', `/api/worlds/${W}/members/${t.gm.id}`, { role: 'viewer' }, t.owner.token);
+    release();
+    gate = null;
+    await until(() => gmIndex.failed !== undefined); // closed once set up, and as a viewer the reconnect is refused
+    await t.s.serverDoc(`${W}/gm-index`, (d) => d.getMap('meta').set('description', 'secret plot'));
+    gmIndex.doc.getMap('meta').set('name', 'written by a viewer');
+    await settle();
+    expect(gmIndex.doc.getMap('meta').get('description')).toBeUndefined();
+    expect(await t.s.serverDoc(`${W}/gm-index`, (d) => d.getMap('meta').get('name'))).toBeUndefined();
+  });
+
+  it('closes connections whose access token has expired', async () => {
+    let clock = Date.now();
+    const t = await table({ now: () => clock, revalidateMs: 50 });
+    const index = t.s.connect(`${W}/index`, t.player.token);
+    await index.ready();
+    await settle(150);
+    expect(index.failed).toBeUndefined();
+    clock += ACCESS_TTL_MS + 1;
+    await until(() => index.failed !== undefined);
   });
 
   it('shares private notes with GMs only while the player allows it', async () => {

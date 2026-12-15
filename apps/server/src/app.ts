@@ -37,10 +37,15 @@ export interface ServerOptions {
 }
 
 /** The signed-in user an access token belongs to, if it is valid now. Run it on the server queue. */
-export async function lookupAccessToken(db: Db, token: string, now: number): Promise<User | undefined> {
+export function lookupAccessToken(db: Db, token: string, now: number): Promise<User | undefined> {
+  return lookupAccessTokenHash(db, tokenHash(token), now);
+}
+
+/** Same, by the token's hash (what the sync server keeps to re-check open connections). */
+export async function lookupAccessTokenHash(db: Db, hash: string, now: number): Promise<User | undefined> {
   const [row] = await db.all<{ id: string; username: string; is_admin: number }>(
     "SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.kind = 'access' AND s.expires > ?",
-    [tokenHash(token), now],
+    [hash, now],
   );
   return row && { id: row.id, username: row.username, isAdmin: row.is_admin === 1 };
 }

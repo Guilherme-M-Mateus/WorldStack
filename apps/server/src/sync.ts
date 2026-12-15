@@ -2,13 +2,14 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { ResetConnection } from '@hocuspocus/common';
 import { Hocuspocus } from '@hocuspocus/server';
-import type { Document, Extension } from '@hocuspocus/server';
+import type { Connection, Document, Extension } from '@hocuspocus/server';
 import crossws from 'crossws/adapters/node';
 import * as Y from 'yjs';
 import { checkEntityDoc, checkIndexDoc, syncEntry } from '@worldstack/core';
 import type { Db, Platform, Queue } from '@worldstack/storage';
-import { lookupAccessToken } from './app.js';
+import { lookupAccessTokenHash } from './app.js';
 import type { Role } from './app.js';
+import { tokenHash } from './auth.js';
 import { docAccess, parseDocName } from './docs.js';
 import type { Access, DocName } from './docs.js';
 import { WorldDocs } from './world-docs.js';
@@ -22,6 +23,8 @@ export interface SyncContext {
   role: Role;
   doc: DocName;
   access: Exclude<Access, null>;
+  /** Hash of the access token the connection signed in with (not the token): re-checked while it stays open. */
+  tokenHash: string;
 }
 
 export interface SyncOptions {
@@ -32,6 +35,8 @@ export interface SyncOptions {
   dataDir: string;
   platform: Platform;
   now?: () => number;
+  /** How often every open connection is re-checked (token expiry, any missed revocation). Default 60 s. */
+  revalidateMs?: number;
 }
 
 export interface Sync {
@@ -81,22 +86,71 @@ export function createSync(opts: SyncOptions): Sync {
       return Array.isArray(owners) ? owners.filter((o): o is string => typeof o === 'string') : [];
     });
 
+  /** What the holder of the access token with this hash may do with `doc` right now; null if nothing. */
+  async function authorize(hash: string, doc: DocName): Promise<SyncContext | null> {
+    const user = await run(() => lookupAccessTokenHash(opts.db, hash, now()));
+    if (!user) return null;
+    const member = await run(() => one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [doc.world, user.id]));
+    if (!member) return null;
+    const notesShared =
+      doc.kind === 'notes' && doc.id !== user.id
+        ? (await run(() => one<{ notes_shared: number }>('SELECT notes_shared FROM members WHERE world_id = ? AND user_id = ?', [doc.world, doc.id!])))?.notes_shared === 1
+        : false;
+    const access = docAccess(member.role, user.id, doc, { notesShared });
+    return access && { userId: user.id, role: member.role, doc, access, tokenHash: hash };
+  }
+
+  /** Whether an open connection still has the access it was opened with (a failed check counts as no). */
+  const stillAllowed = async (ctx: SyncContext) => (await authorize(ctx.tokenHash, ctx.doc).catch(() => null))?.access === ctx.access;
+
+  /**
+   * A connection's first re-check, once it is set up. Rights can change after onAuthenticate while the document is
+   * still loading, and closeWhere can't see the connection then; its sync messages wait for this.
+   */
+  const firstCheck = new WeakMap<Connection<SyncContext>, Promise<boolean>>();
+  function checkedOnce(conn: Connection<SyncContext>): Promise<boolean> {
+    let check = firstCheck.get(conn);
+    if (!check) {
+      check = stillAllowed(conn.context).then((ok) => {
+        if (!ok) drop([conn]);
+        return ok;
+      });
+      firstCheck.set(conn, check);
+    }
+    return check;
+  }
+
+  /** Re-checks every open connection, closing those that lost access (expired tokens, missed revocations). */
+  let sweeping = false;
+  async function revalidateAll(): Promise<void> {
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      const failed: Connection<SyncContext>[] = [];
+      for (const document of [...hocuspocus.documents.values()]) {
+        for (const conn of document.connections.keys() as Iterable<Connection<SyncContext>>) {
+          if (conn.context && !(await stillAllowed(conn.context))) failed.push(conn);
+        }
+      }
+      drop(failed);
+    } finally {
+      sweeping = false;
+    }
+  }
+  const sweep = setInterval(() => void revalidateAll().catch((e) => console.error(e)), opts.revalidateMs ?? 60_000);
+  sweep.unref();
+
   const extension: Extension<SyncContext> = {
     async onAuthenticate({ token, documentName, connectionConfig }) {
       const doc = parseDocName(documentName);
-      if (!doc) throw new Error('Unknown document');
-      const user = await run(() => lookupAccessToken(opts.db, token, now()));
-      if (!user) throw new Error('Sign in again');
-      const member = await run(() => one<{ role: Role }>('SELECT role FROM members WHERE world_id = ? AND user_id = ?', [doc.world, user.id]));
-      if (!member) throw new Error('Not a member of this world');
-      const notesShared =
-        doc.kind === 'notes' && doc.id !== user.id
-          ? (await run(() => one<{ notes_shared: number }>('SELECT notes_shared FROM members WHERE world_id = ? AND user_id = ?', [doc.world, doc.id!])))?.notes_shared === 1
-          : false;
-      const access = docAccess(member.role, user.id, doc, { notesShared });
-      if (!access) throw new Error('Not allowed');
-      connectionConfig.readOnly = access === 'read';
-      return { userId: user.id, role: member.role, doc, access } satisfies SyncContext;
+      const ctx = doc && (await authorize(tokenHash(token), doc));
+      if (!ctx) throw new Error('Not allowed'); // the provider only learns "permission denied" either way
+      connectionConfig.readOnly = ctx.access === 'read';
+      return ctx;
+    },
+
+    async connected({ connection }) {
+      await checkedOnce(connection);
     },
 
     async onLoadDocument({ document, documentName }) {
@@ -110,7 +164,8 @@ export function createSync(opts: SyncOptions): Sync {
       detach.delete(documentName);
     },
 
-    async beforeSync({ type, payload, document, context }) {
+    async beforeSync({ type, payload, document, context, connection }) {
+      if (!(await checkedOnce(connection))) throw new Error('Access changed'); // already closed; nothing may be sent back
       if (type === 0) return; // sync step 1 carries a state vector, not a change
       if (payload.length > MAX_UPDATE_BYTES) throw new Error('Update too large');
       const { doc, access, userId } = context;
@@ -161,10 +216,17 @@ export function createSync(opts: SyncOptions): Sync {
    * every document, so lost access shows up as an authentication failure and changed rights apply at once.
    */
   function closeWhere(match: (name: string, ctx: SyncContext) => boolean): void {
-    const sockets = new Set<{ close(code?: number, reason?: string): void }>();
+    const conns: Connection<SyncContext>[] = [];
     for (const [name, document] of hocuspocus.documents) {
-      for (const conn of document.connections.keys()) if (conn.context && match(name, conn.context)) sockets.add(conn.webSocket);
+      for (const conn of document.connections.keys() as Iterable<Connection<SyncContext>>) if (conn.context && match(name, conn.context)) conns.push(conn);
     }
+    drop(conns);
+  }
+
+  /** Closes the sockets of these connections (see closeWhere). */
+  function drop(conns: Iterable<Connection<SyncContext>>): void {
+    const sockets = new Set<{ close(code?: number, reason?: string): void }>();
+    for (const conn of conns) sockets.add(conn.webSocket);
     for (const socket of sockets) socket.close(ResetConnection.code, ResetConnection.reason);
   }
 
@@ -217,6 +279,7 @@ export function createSync(opts: SyncOptions): Sync {
     flush: (worldId) => docs.flush(worldId),
 
     async close() {
+      clearInterval(sweep);
       hocuspocus.closeConnections();
       for (const document of [...hocuspocus.documents.values()]) await hocuspocus.unloadDocument(document);
       await docs.close();

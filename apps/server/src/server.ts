@@ -10,6 +10,8 @@ export interface WorldStackServerOptions extends Omit<ServerOptions, 'queue' | '
   db: Db;
   dataDir: string;
   platform: Platform;
+  /** How often open sync connections are re-checked (default 60 s; tests shorten it). */
+  revalidateMs?: number;
 }
 
 /**
@@ -23,7 +25,7 @@ export function createWorldStackServer(opts: WorldStackServerOptions): {
   close(): Promise<void>;
 } {
   const queue = new Queue();
-  const sync = createSync({ db: opts.db, queue, dataDir: opts.dataDir, platform: opts.platform, ...(opts.now ? { now: opts.now } : {}) });
+  const sync = createSync({ db: opts.db, queue, dataDir: opts.dataDir, platform: opts.platform, ...(opts.now ? { now: opts.now } : {}), ...(opts.revalidateMs ? { revalidateMs: opts.revalidateMs } : {}) });
   const app = createApp({
     ...opts,
     queue,
