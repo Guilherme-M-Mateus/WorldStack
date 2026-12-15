@@ -62,6 +62,11 @@ export class WorldDocs {
     return store.attach(name, doc);
   }
 
+  async names(world: string) {
+    const { db, queue } = await this.#get(world);
+    return queue.run(() => db.all<{ doc: string }>("SELECT DISTINCT doc FROM updates"));
+  }
+
   /** Waits for every write of `world`; rejects with the first failure (after retrying unwritten bytes). */
   async flush(world: string): Promise<void> {
     const open = this.#open.get(world);

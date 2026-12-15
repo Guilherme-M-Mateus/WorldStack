@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -19,6 +19,8 @@ export interface User {
 }
 
 export interface ServerOptions {
+  extraDocs?: (world: string, user: string, role: Role) => Promise<string[]>;
+  publicImage?: (world: string, entity: string, hash: string) => Promise<boolean>;
   /** The server database (one connection; run migrateServer first). */
   db: Db;
   /** Base URL people open, used to build invite links. */
@@ -63,7 +65,7 @@ const REUSE_GRACE_MS = 30_000;
 const SESSION_MAX_MS = 90 * 86_400_000;
 
 type Env = { Variables: { user: User } };
-const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 429, error: string) => c.json({ error }, status);
+const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 410 | 415 | 429, error: string) => c.json({ error }, status);
 
 /** Ends the request with `{ error }`; safe inside tx() (the transaction rolls back). */
 const stop = (status: 400 | 403 | 404 | 409 | 410, error: string): never => {
@@ -167,16 +169,19 @@ export function createApp(opts: ServerOptions): Hono<Env> {
   }
 
   const app = new Hono<Env>();
-  // Requests here are small JSON; anything bigger is a mistake or an attack.
-  app.use('/api/*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Request too large' }, 413) }));
+  const small = bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Request too large' }, 413) });
   // bodies must be JSON (keeps out cross-site form and text/plain posts); bodyless POSTs like logout need no header
   app.use('/api/*', async (c, next) => {
+    if (c.req.method === 'PUT' && /^\/api\/worlds\/[^/]+\/assets\/[a-f0-9]{64}$/.test(c.req.path)) {
+      if (c.req.header('content-type') !== 'application/octet-stream') return fail(c, 415, 'Expected binary asset');
+      return next();
+    }
     const writes = c.req.method === 'POST' || c.req.method === 'PUT';
     const hasBody = Number(c.req.header('content-length') ?? 0) > 0 || c.req.header('transfer-encoding') !== undefined;
     if (writes && hasBody && !/^application\/json\s*(;|$)/i.test(c.req.header('content-type') ?? '')) {
       return c.json({ error: 'Send JSON (Content-Type: application/json)' }, 415);
     }
-    await next();
+    return small(c, next);
   });
 
   app.onError((err, c) => {
@@ -439,6 +444,65 @@ export function createApp(opts: ServerOptions): Hono<Env> {
     });
     notesShareChanged(id, me);
     return c.json({ notesShared });
+  });
+
+  authed.get('/worlds/:id/sync', async c => {
+    const id = c.req.param('id'), user = c.get('user').id;
+    const role = await run(() => requireRole(id, user));
+    const extra = await opts.extraDocs?.(id, user, role) ?? [];
+    if (await run(() => requireRole(id, user)) !== role) return fail(c, 403, 'Access changed');
+    return c.json({ role, extra });
+  });
+
+  const library = async (id: string, user: string) => {
+    const role = await requireRole(id, user);
+    if (role !== 'gm' && role !== 'owner') stop(403, 'Only GMs can manage assets');
+  };
+  authed.get('/worlds/:id/assets', async c => {
+    const id = c.req.param('id');
+    return c.json(await run(async () => {
+      await library(id, c.get('user').id);
+      return db.all('SELECT hash FROM assets WHERE world_id = ?', [id]);
+    }));
+  });
+
+  authed.put('/worlds/:id/assets/:hash', async (c, next) => {
+    await run(() => library(c.req.param('id'), c.get('user').id));
+    return bodyLimit({ maxSize: 16 * 1024 * 1024 })(c, next);
+  }, async c => {
+    const { id, hash } = c.req.param();
+    const ext = c.req.header('x-asset-extension') ?? '';
+    if (c.req.header('content-type') !== 'application/octet-stream') return fail(c, 415, 'Expected binary asset');
+    if (!/^[a-z0-9]{1,8}$/.test(ext)) return fail(c, 400, 'Invalid extension');
+    const data = new Uint8Array(await c.req.arrayBuffer());
+    if (createHash('sha256').update(data).digest('hex') !== hash) return fail(c, 400, 'Asset hash mismatch');
+    await run(async () => {
+      const active = await lookupAccessToken(db, c.req.header('authorization')!.slice(7), now());
+      if (active?.id !== c.get('user').id) return stop(403, 'Session ended');
+      await library(id, active.id);
+      await db.run('INSERT OR IGNORE INTO assets(world_id,hash,ext,data) VALUES(?,?,?,?)', [id, hash, ext, data]);
+    });
+    return c.body(null, 204);
+  });
+
+  authed.get('/worlds/:id/assets/:hash', async c => {
+    const { id, hash } = c.req.param();
+    const user = c.get('user').id;
+    if (!/^[0-9a-f]{64}$/.test(hash)) return fail(c, 404, 'No such asset');
+    const role = await run(() => requireRole(id, user));
+    const entity = c.req.query('entity');
+    const privileged = role === 'owner' || role === 'gm';
+    if (!privileged && (!entity || !WORLD_ID.test(entity) || !await opts.publicImage?.(id, entity, hash)))
+      return fail(c, 404, 'No such asset');
+    const row = await run(async () => {
+      if (await requireRole(id, user) !== role) return undefined;
+      return one<{ data: Uint8Array; ext: string }>('SELECT data,ext FROM assets WHERE world_id=? AND hash=?', [id, hash]);
+    });
+    if (!row) return fail(c, 404, 'No such asset');
+    return c.body(row.data as Uint8Array<ArrayBuffer>, 200, {
+      'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment',
+      'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'X-Asset-Extension': row.ext,
+    });
   });
 
   app.route('/api', authed);
