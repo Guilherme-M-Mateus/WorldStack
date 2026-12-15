@@ -1,7 +1,7 @@
 import * as Y from 'yjs';
 import {
   createEntity, entityMeta, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity, restoreEntry,
-  syncEntry, worldAccess,
+  isBattleMap, syncEntry, worldAccess, type BattleMap,
 } from '@worldstack/core';
 import { Assets, copyAssets } from './assets.js';
 import { DocStore, FROM_STORAGE } from './docstore.js';
@@ -535,6 +535,38 @@ export class WorldStore {
   async assetPath(hash: string): Promise<string | undefined> {
     this.#assertOpen();
     return this.#assets.path(hash);
+  }
+
+  /**
+   * Battle maps live only in this world's database: never replicated, mirrored or sent to the server.
+   * Deliberately no #notify: the sync client schedules a full sync on any notification without an update.
+   */
+  async listBattleMaps(): Promise<BattleMap[]> {
+    this.#assertOpen();
+    const rows = await this.queue.run(() => this.db.all<{ data: string }>('SELECT data FROM battlemaps'));
+    const maps = rows.flatMap((row) => {
+      try {
+        const value: unknown = JSON.parse(row.data);
+        return isBattleMap(value) ? [value] : [];
+      } catch {
+        return [];
+      }
+    });
+    return maps.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async saveBattleMap(map: BattleMap): Promise<void> {
+    this.#assertWritable();
+    if (!isBattleMap(map)) throw new StorageError('Invalid battle map');
+    await this.queue.run(() => this.db.run(
+      'INSERT OR REPLACE INTO battlemaps(id, data, updated) VALUES (?, ?, ?)',
+      [map.id, JSON.stringify(map), Date.now()],
+    ));
+  }
+
+  async deleteBattleMap(id: string): Promise<void> {
+    this.#assertWritable();
+    await this.queue.run(() => this.db.run('DELETE FROM battlemaps WHERE id = ?', [id]));
   }
 
   /** Writes a consistent copy of world.sqlite into `.worldstack/snapshots/` and returns its file name. */
