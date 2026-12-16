@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
@@ -54,8 +54,12 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     const result = await nodePlatform.fs[op](key);
     return result instanceof Uint8Array ? [...result] : result;
   });
-  let replies: string[] = [];
-  await page.exposeFunction('testAiNext', () => replies.shift() ?? 'data: [DONE]\n\n');
+  // A reply can be a function of the request body, to use ids from earlier tool results as a model would.
+  let replies: (string | ((body: string) => string))[] = [];
+  await page.exposeFunction('testAiNext', (body: string) => {
+    const next = replies.shift() ?? 'data: [DONE]\n\n';
+    return typeof next === 'function' ? next(body) : next;
+  });
   await page.exposeFunction('testRulesFetch', async (path: string) => {
     if (path.startsWith('documents/'))
       return JSON.stringify({ next: null, results: [{ key: 'srd-2024', name: 'System Reference Document 5.2', display_name: '5e 2024 Rules', gamesystem: { key: '5e-2024' }, publisher: { name: 'Wizards of the Coast' }, licenses: [{ name: 'CC-BY 4.0' }], permalink: 'https://x' }] });
@@ -68,8 +72,8 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     (window as any).testAi = {
       status: async () => ({ kind: 'openai', base: 'http://localhost:1/v1', hasKey: false }),
       configure: async () => {},
-      async stream(_body: string, onChunk: (b: Uint8Array) => void) {
-        onChunk(new TextEncoder().encode(await (window as any).testAiNext()));
+      async stream(body: string, onChunk: (b: Uint8Array) => void) {
+        onChunk(new TextEncoder().encode(await (window as any).testAiNext(body)));
       },
     };
   }, join(root, 'rules.sqlite'));
@@ -480,13 +484,17 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await answer.locator('td .link', { hasText: 'Aria' }).click();
     await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
     // Change sets: one answer proposes several changes; the GM ticks which to apply and the rest stay pending.
-    const odoFile = join(dir, 'Character', 'Odo Brask.md');
-    await expect.poll(() => readFile(odoFile, 'utf8').catch(() => '')).toMatch(/^id: /m);
-    const odo = /^id: (\S+)$/m.exec(await readFile(odoFile, 'utf8'))![1]!;
     const call = (index: number, name: string, args: object) => ({ index, id: 'p' + index, function: { name, arguments: JSON.stringify(args) } });
+    // The newest tool result in a request body, parsed.
+    const toolResult = (body: string) => JSON.parse((JSON.parse(body) as { messages: { content: string }[] }).messages.at(-1)!.content);
+    let odo = '';
     replies = [
-      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\nKeeps the lighthouse.' })] }, finish_reason: 'tool_calls' }] }),
-      sse({ choices: [{ delta: { tool_calls: [
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'list_entities', { type: 'Character' })] }, finish_reason: 'tool_calls' }] }),
+      (body) => {
+        odo = (toolResult(body) as { id: string; name: string }[]).find((e) => e.name === 'Odo Brask')!.id;
+        return sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\nKeeps the lighthouse.' })] }, finish_reason: 'tool_calls' }] });
+      },
+      () => sse({ choices: [{ delta: { tool_calls: [
         call(0, 'propose_rename', { items: [{ entity: 'ref:e1', name: 'Saltmere Keeper' }] }),
         call(1, 'propose_trash', { items: [{ entity: odo }], note: 'Odo is no longer needed' }),
       ] }, finish_reason: 'tool_calls' }] }),
