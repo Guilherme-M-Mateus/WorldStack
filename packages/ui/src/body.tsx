@@ -11,7 +11,7 @@ import { Icon } from './icon.js';
 import type { Context } from './workspace.js';
 
 export function Body({ ctx, doc, entry }: { ctx: Context; doc: Y.Doc; entry: C.IndexEntry }) {
-  return <RichBody ctx={ctx} fragment={C.entityBody(doc)} label="public" writable={()=>ctx.can(entry.id)} id={entry.id}/>;
+  return <RichBody ctx={ctx} fragment={C.entityBody(doc)} label={entry.typeId === C.SESSION_TYPE ? 'Recap' : 'public'} writable={()=>ctx.can(entry.id)} id={entry.id}/>;
 }
 
 export function RichBody({ctx,fragment,writable,label,onEditor,id}:{

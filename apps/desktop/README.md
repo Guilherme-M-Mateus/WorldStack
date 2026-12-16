@@ -100,3 +100,9 @@ Upgrade the sync server first. Update every GM client before enabling the folder
 Existing public pages stay public. New pages, file imports and kept NPCs start secret. **Reveal to everyone** publishes the page. Publish a GM field or selected GM prose separately. **View as** opens a read-only preview. Local worlds can preview a Viewer and publish to everyone.
 
 In synced worlds, share an entity snapshot before sending its private fields to a player. Use **Update reveal** to refresh changed entity or field snapshots. Text is a one-time copy. Image permissions stay separate, so media can be unavailable. Player exports put snapshots in a write-only `:::known` block. Removing a reveal or making a page secret again cannot erase copies already delivered.
+
+## Sessions, Run and Journal
+
+Open **Sessions** in the navigator and choose **New session**. The Session type installs on first use, numbers itself as the highest live session plus one, and defaults the editable Real date to today. A session is public from the start: its body is the **Recap** and its GM section is **Prep**. **Run** (GM only) puts Prep on the left with its mentions beside it. Clicking a mention opens the page in a facing Spread, and Run stays in the left tab. Scratch holds table notes.
+
+Press Ctrl+Shift+N while Run is open for **Quick NPC**. The NPC starts secret and is mentioned in Scratch by id; **Reveal to everyone** is one click. Names you type in Scratch become public text. **End session** asks for confirmation because Scratch is appended to the public Recap immediately and a heading is added to the **Journal**. Afterwards you may advance the campaign date, parsed with the world calendar. It must be later than the current date. Skipping or a date error never repeats Finish. Players with write access can edit the Journal; Viewers read it.

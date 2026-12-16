@@ -1,5 +1,6 @@
 import {tableView,type TableView} from '@worldstack/storage';
 import {ViewAs} from './secrets.js';
+import {Journal,RunPane,Sessions} from './sessions.js';
 import type {Member} from '@worldstack/sync-client';
 import { useEffect, useState, useRef, useReducer, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
@@ -131,6 +132,7 @@ function WorkspaceView(props: Viewing) {
   const [selectedMap, setMap] = useState('');
   const [battles, setBattles] = useState<C.BattleMap[]>([]);
   const [battle, setBattle] = useState('');
+  const [dest, setDest] = useState<'' | 'sessions' | 'journal'>('');
   const [drawer, showDrawer] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -253,6 +255,7 @@ function WorkspaceView(props: Viewing) {
   }
   function selectMap(id: string) {
     setBattle('');
+    setDest('');
     setMap(id);
     hideDrawer();
     if (layout !== 'Normal') toggleNav(false);
@@ -368,7 +371,7 @@ function WorkspaceView(props: Viewing) {
                 onDragStart={(e) => e.dataTransfer.setData('application/worldstack', t)}
                 onClick={(e) => openPage(t, second || e.shiftKey)}
               >
-                {permitted.find((e) => e.id === t)?.name ?? 'Unavailable'}
+                {t.startsWith('run:') ? 'Run · ' : ''}{permitted.find((e) => e.id === t.replace(/^run:/, ''))?.name ?? 'Unavailable'}
               </button>
               <button aria-label="Close tab" onClick={() => dismiss(t)}>
                 ×
@@ -376,7 +379,9 @@ function WorkspaceView(props: Viewing) {
             </div>
           ))}
         </div>
-        {entry ? (
+        {id.startsWith('run:') && manager && permitted.some((e) => e.id === id.slice(4)) ? (
+          <RunPane key={id} ctx={ctx} id={id.slice(4)} exit={() => dismiss(id)} />
+        ) : entry ? (
           <Page key={id+String(!!C.getEntry(world.index,id))} {...{ entry, ctx, dismiss, links: links && !second }} />
         ) : (
           <div className="empty">
@@ -472,6 +477,15 @@ function WorkspaceView(props: Viewing) {
         <div className="tree">
           {query && <small>Visible at viewing date</small>}
           <div className="row section-label">
+            <small>Table</small>
+          </div>
+          <button aria-pressed={dest === 'sessions'} onClick={() => { setDest('sessions'); setBattle(''); hideDrawer(); if (layout !== 'Normal') toggleNav(false); }}>
+            <Icon name="book-open" /> <span>Sessions</span>
+          </button>
+          <button aria-pressed={dest === 'journal'} onClick={() => { setDest('journal'); setBattle(''); hideDrawer(); if (layout !== 'Normal') toggleNav(false); }}>
+            <Icon name="book" /> <span>Journal</span>
+          </button>
+          <div className="row section-label">
             <small>Maps</small>
             {manager && (
               <button title="New map" onClick={() => setPanel('New map')}>
@@ -510,6 +524,7 @@ function WorkspaceView(props: Viewing) {
                 className={active?.id === b.id ? 'active' : ''}
                 onClick={() => {
                   setBattle(b.id);
+                  setDest('');
                   hideDrawer();
                   if (layout !== 'Normal') toggleNav(false);
                 }}
@@ -653,7 +668,11 @@ function WorkspaceView(props: Viewing) {
         >
           <Icon name={focus ? 'shrink' : 'expand'} />
         </button>
-        {active ? (
+        {dest === 'sessions' ? (
+          <Sessions ctx={ctx} />
+        ) : dest === 'journal' ? (
+          <Journal ctx={ctx} />
+        ) : active ? (
           <BattleMapView key={active.id} ctx={ctx} map={active} save={saveBattle} remove={() => removeBattle(active)} />
         ) : map ? (
           <>
@@ -837,7 +856,7 @@ function WorkspaceView(props: Viewing) {
               hidden={panel === 'New map'}
               defaultValue={panel === 'New map' ? C.MAP_TYPE : undefined}
             >
-              {types.map((t) => (
+              {types.filter((t) => t.id !== C.SESSION_TYPE).map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.id === C.MAP_TYPE && types.some((other) => other.id !== t.id && other.name === t.name)
                     ? t.name + ' (interactive)'

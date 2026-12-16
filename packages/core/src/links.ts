@@ -5,6 +5,23 @@ import { blockRange } from './blocks.js';
 import { anchorsOf, isTimeline, rangeOf } from './time.js';
 import { getType } from './types.js';
 
+/** Entity ids mentioned anywhere in a rich-text fragment, without duplicates. */
+export function mentions(body: Y.XmlFragment): string[] {
+  const out = new Set<string>();
+  const walk = (node: Y.XmlFragment | Y.XmlElement): void => {
+    for (const child of node.toArray()) {
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.nodeName === 'mention') {
+        const t = child.getAttribute('entityId');
+        if (typeof t === 'string') out.add(t);
+      }
+      walk(child);
+    }
+  };
+  walk(body);
+  return [...out];
+}
+
 /** Every entity this one points at: `link` field values plus body mentions and map pins. Backlinks are derived from this by storage. */
 export function extractLinks(index: Y.Doc, doc: Y.Doc): string[] {
   const { id, typeId } = entityMeta(doc);
@@ -17,17 +34,7 @@ export function extractLinks(index: Y.Doc, doc: Y.Doc): string[] {
     const lists = isTimeline(v) ? v.timeline.map((e) => e.value) : [v];
     for (const list of lists) if (Array.isArray(list)) for (const t of list) if (typeof t === 'string') out.add(t);
   }
-  const walk = (node: Y.XmlFragment | Y.XmlElement): void => {
-    for (const child of node.toArray()) {
-      if (!(child instanceof Y.XmlElement)) continue;
-      if (child.nodeName === 'mention') {
-        const t = child.getAttribute('entityId');
-        if (typeof t === 'string') out.add(t);
-      }
-      walk(child);
-    }
-  };
-  walk(entityBody(doc));
+  for (const t of mentions(entityBody(doc))) out.add(t);
   for (const [, pin] of mapPins(doc)) out.add(pin.entityId);
   out.delete(id);
   return [...out];
