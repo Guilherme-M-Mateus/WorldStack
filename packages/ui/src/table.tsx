@@ -6,6 +6,7 @@ import {
   type Card, type Extension, type PartyMember,
 } from '@worldstack/ai';
 import { rulesDb, rulesOn } from './rules.js';
+import { imagePort } from './vision.js';
 import type { Context } from './workspace.js';
 
 export function useTable(ctx: Context, onCard: (card: Card) => void): Extension {
@@ -25,7 +26,7 @@ export function useTable(ctx: Context, onCard: (card: Card) => void): Extension 
       const rules = rulesOn() ? await rulesDb(ctx) : undefined;
       const levels = await partyLevels(ctx.world);
       setExt({
-        tools: tableTools({ world: ctx.world, ...(rules && { rules }), levels: () => partyLevels(ctx.world), onCard: (c) => onCard(c) }),
+        tools: tableTools({ world: ctx.world, ...(rules && { rules }), images: imagePort(ctx.world), levels: () => partyLevels(ctx.world), onCard: (c) => onCard(c) }),
         prompt: [tablePrompt(levels)],
       });
     });

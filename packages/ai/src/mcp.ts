@@ -32,7 +32,10 @@ export async function handleMcp(body: string, tools: Tool[], info: { name: strin
       const tool = tools.find((t) => t.name === params.name);
       if (!tool) return error(id, -32602, `Unknown tool: ${String(params.name)}`);
       try {
-        return result(id, { content: [{ type: 'text', text: await tool.run(params.arguments ?? {}) }], isError: false });
+        const output = await tool.run(params.arguments ?? {});
+        const { text, images } = typeof output === 'string' ? { text: output, images: [] } : output;
+        const content = [{ type: 'text', text }, ...images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mediaType }))];
+        return result(id, { content, isError: false });
       } catch (e) {
         return result(id, { content: [{ type: 'text', text: e instanceof Error ? e.message : String(e) }], isError: true });
       }

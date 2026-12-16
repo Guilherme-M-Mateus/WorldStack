@@ -49,3 +49,31 @@ it('assembles streamed text and tool calls, including servers that omit ids', ()
   });
   expect(() => openai.reader(() => {}).push({ event: 'message', data: '{"error":{"message":"bad model"}}' })).toThrow('bad model');
 });
+
+it('keeps pasted images inline and collects tool images once after all tool messages', () => {
+  const png = { type: 'image', mediaType: 'image/png', data: 'YQ==' } as const;
+  const jpeg = { type: 'image', mediaType: 'image/jpeg', data: 'Yg==' } as const;
+  const a = { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } };
+  const b = { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,Yg==' } };
+  const text = { type: 'text', text: 'compare' } as const;
+  expect(openai.body({ ...request, messages: [
+    { role: 'user', parts: [jpeg, text, png] },
+    { role: 'user', parts: [
+      { type: 'tool_result', id: '1', content: 'one', isError: false, images: [png] },
+      { type: 'tool_result', id: '2', content: 'two', isError: false, images: [jpeg] },
+      { type: 'tool_result', id: '3', content: 'three', isError: false },
+    ] },
+  ] })).toMatchObject({ messages: [
+    { role: 'system', content: request.system },
+    { role: 'user', content: [b, text, a] },
+    { role: 'tool', tool_call_id: '1', content: 'one' },
+    { role: 'tool', tool_call_id: '2', content: 'two' },
+    { role: 'tool', tool_call_id: '3', content: 'three' },
+    { role: 'user', content: [{ type: 'text', text: 'Images from the tool results above, in order.' }, a, b] },
+  ] });
+});
+
+it('separates the text blocks of a user turn', () => {
+  const body = openai.body({ ...request, messages: [{ role: 'user', parts: [{ type: 'text', text: 'What is this?' }, { type: 'text', text: '[image omitted]' }] }] }) as { messages: { content: unknown }[] };
+  expect(body.messages[1]!.content).toBe('What is this?\n\n[image omitted]');
+});

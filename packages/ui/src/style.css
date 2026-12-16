@@ -1574,6 +1574,8 @@ dialog[open]::backdrop {
 }
 .assistant .source {
   position: absolute;
+  /* Above the chat lines, which share the .assistant class and its z-index of 3. */
+  z-index: 4;
   inset: 48px 8px 8px;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -1632,3 +1634,17 @@ dialog[open]::backdrop {
 .pin-preview .pin:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .pin-preview .pin span { position: absolute; left: 14px; top: -5px; padding: 0 4px; border-radius: 3px; font-size: 11px; white-space: nowrap; background: var(--bg); pointer-events: none; }
 .pin-preview .pin.remove span { text-decoration: line-through; }
+/* Images in the assistant (plan 8d) */
+.assistant .thumbs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.assistant .thumbs button { padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; line-height: 0; }
+.assistant .thumbs img { width: 56px; height: 56px; object-fit: cover; border-radius: 3px; }
+.assistant .attachments { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.assistant .attachments .thumb { position: relative; line-height: 0; }
+.assistant .attachments .thumb img { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); }
+.assistant .attachments .thumb button { position: absolute; top: -6px; right: -6px; padding: 1px; border-radius: 50%; line-height: 0; }
+.assistant .attachments p { margin: 0; font-size: 12px; color: #a3392f; }
+.assistant .attach { display: inline-flex; align-items: center; cursor: pointer; padding: 6px; border-radius: 6px; }
+.assistant .attach input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.assistant .attach:focus-within { outline: 2px solid var(--gold); }
+.assistant .source img { display: block; max-width: 100%; margin-top: 28px; }
+.assistant .log .continue { align-self: flex-start; }

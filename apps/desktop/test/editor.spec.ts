@@ -57,8 +57,11 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     return result instanceof Uint8Array ? [...result] : result;
   });
   // A reply can be a function of the request body, to use ids from earlier tool results as a model would.
+  // Every request body is recorded; a reply starting with THROW: makes the request fail with that message.
   let replies: (string | ((body: string) => string))[] = [];
+  const bodies: string[] = [];
   await page.exposeFunction('testAiNext', (body: string) => {
+    bodies.push(body);
     const next = replies.shift() ?? 'data: [DONE]\n\n';
     return typeof next === 'function' ? next(body) : next;
   });
@@ -75,7 +78,9 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
       status: async () => ({ kind: 'openai', base: 'http://localhost:1/v1', hasKey: false }),
       configure: async () => {},
       async stream(body: string, onChunk: (b: Uint8Array) => void) {
-        onChunk(new TextEncoder().encode(await (window as any).testAiNext(body)));
+        const reply: string = await (window as any).testAiNext(body);
+        if (reply.startsWith('THROW:')) throw new Error(reply.slice(6));
+        onChunk(new TextEncoder().encode(reply));
       },
     };
   }, join(root, 'rules.sqlite'));
@@ -545,6 +550,53 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(changes.getByLabel('Results')).toContainText('Pins on Starter map: done');
     await expect(page.locator('.assistant')).toContainText('No pending proposals.');
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    // Vision: view_map sends the drawn map to the model and shows what it saw.
+    replies = [
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'view_map', { map: starter })] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { content: 'I see the map.' }, finish_reason: 'stop' }] }),
+    ];
+    await page.getByLabel('Ask the assistant').fill('Look at the starter map');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .log')).toContainText('I see the map.');
+    await expect(page.locator('.assistant p.tool', { hasText: 'view map' }).locator('img')).toBeVisible();
+    expect(bodies.at(-1)).toContain('"image_url":{"url":"data:image/jpeg;base64,');
+    await page.locator('.assistant p.tool', { hasText: 'view map' }).getByTitle('Show the image').click();
+    await expect(page.getByRole('dialog', { name: 'Image' }).locator('img')).toBeVisible();
+    await page.getByTitle('Close image').click();
+    // A pasted image goes out with the message; a provider that rejects images gets a text note instead.
+    await page.getByLabel('Attach images').setInputFiles('src-tauri/icons/icon.png');
+    await expect(page.locator('.assistant .attachments img')).toHaveCount(1);
+    await page.getByLabel('Attach images').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
+    await expect(page.locator('.assistant .attachments [role=alert]')).toContainText('not a PNG, JPEG, WebP or GIF');
+    replies = ['THROW:Provider error 400: image input is not supported by this model', sse({ choices: [{ delta: { content: 'Text only.' }, finish_reason: 'stop' }] })];
+    const sentBefore = bodies.length;
+    await page.getByLabel('Ask the assistant').fill('What is this?');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .log')).toContainText('Text only.');
+    expect(bodies[sentBefore]).toContain('data:image/');
+    expect(bodies[sentBefore + 1]).toContain('[image omitted: this model cannot read images]');
+    expect(bodies[sentBefore + 1]).not.toContain('data:image/');
+    await expect(page.locator('.assistant .note')).toContainText("This model can't read images");
+    // The model is now text-only: no view tools are offered.
+    replies = [sse({ choices: [{ delta: { content: 'Ok.' }, finish_reason: 'stop' }] })];
+    await page.getByLabel('Ask the assistant').fill('Again');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .log')).toContainText('Ok.');
+    const offered = (JSON.parse(bodies.at(-1)!) as { tools: { function: { name: string } }[] }).tools.map((t) => t.function.name);
+    expect(offered).toContain('read_map');
+    expect(offered).not.toContain('view_map');
+    // An answer that needs more model turns than the limit pauses; Continue resumes it where it stopped.
+    const step = sse({ choices: [{ delta: { tool_calls: [call(0, 'list_maps', {})] }, finish_reason: 'tool_calls' }] });
+    replies = [...Array<string>(31).fill(step), sse({ choices: [{ delta: { content: 'All done.' }, finish_reason: 'stop' }] })];
+    await page.getByLabel('Ask the assistant').fill('Survey every map');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .note').last()).toContainText('Paused after 30 steps');
+    const resumeAt = bodies.length;
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.locator('.assistant .log')).toContainText('All done.');
+    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
+    // The resumed request carries no new user message: it picks up after the last tool result.
+    expect((JSON.parse(bodies[resumeAt]!) as { messages: { role: string }[] }).messages.at(-1)!.role).toBe('tool');
     await page.getByTitle('Close world').click();
     // The accepted pin is saved where the GM dropped it.
     const saved = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });

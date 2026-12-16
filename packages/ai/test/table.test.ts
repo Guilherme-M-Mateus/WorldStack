@@ -164,7 +164,7 @@ describe('table tools', () => {
     await world.saveBattleMap({ id: 'b1', name: 'Docks', image: 'a'.repeat(64), tags: ['docks', 'night'], grid: null, tokens: [] });
     const cards: unknown[] = [];
     const tools = tableTools({ world, rules, levels: async () => [1, 1, 1, 1], onCard: (c) => void cards.push(c) });
-    const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input);
+    const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input) as Promise<string>;
 
     const rating = JSON.parse(await run('rate_encounter', { monsters: [{ id: 'srd-2024_gray-ooze', count: 2 }] }));
     // Four level-1 characters: low 200, moderate 300. Two oozes at 100 XP fit the low budget.

@@ -74,3 +74,16 @@ it('reports refusals, invalid tool JSON and stream errors', () => {
   expect(r.turn()).toMatchObject({ stop: 'refusal', calls: [{ id: 'x', input: { invalidJson: '{"query":' } }] });
   expect(() => anthropic.reader(() => {}).push({ event: 'error', data: JSON.stringify({ type: 'error', error: { message: 'Overloaded' } }) })).toThrow('Overloaded');
 });
+
+it('preserves pasted image order and nests tool images after the result text', () => {
+  const image = { type: 'image', mediaType: 'image/png', data: 'YQ==' } as const;
+  const block = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } };
+  const text = { type: 'text', text: 'map' } as const;
+  expect(anthropic.body({ ...request, messages: [
+    { role: 'user', parts: [image, text, image] },
+    { role: 'user', parts: [{ type: 'tool_result', id: 'a', content: 'map', isError: false, images: [image] }] },
+  ] })).toMatchObject({ messages: [
+    { role: 'user', content: [block, text, block] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', is_error: false, content: [text, block] }] },
+  ] });
+});

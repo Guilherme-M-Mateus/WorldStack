@@ -2,7 +2,7 @@
 import type { Db } from '@worldstack/storage';
 import type { WorldStore } from '@worldstack/storage';
 import { arg, schema, str } from '../args.js';
-import type { Tool } from '../types.js';
+import type { ImagePort, Tool } from '../types.js';
 import { checkEncounterCard, checkNpcCard, type EncounterCard, type NpcCard } from './cards.js';
 import { rateEncounter, type MonsterGroup } from './encounter.js';
 import { recordGenerated, type Generated } from './history.js';
@@ -11,6 +11,7 @@ import type { Seeds } from './seeds.js';
 export type Card = ({ kind: 'npc' } & NpcCard) | ({ kind: 'encounter' } & EncounterCard);
 export interface TableAccess {
   world: WorldStore;
+  images?: ImagePort;
   /** The rules database from 8b, when downloaded. */
   rules?: Db;
   levels(): Promise<number[]>;
@@ -39,7 +40,7 @@ export function tableTools(a: TableAccess): Tool[] {
   }
   const rate = async (list: { id: string; count: number }[]) => rateEncounter(await a.levels(), await groups(list));
 
-  return [
+  const tools: Tool[] = [
     {
       name: 'rate_encounter',
       description: "Encounter difficulty for the GM's party by the SRD 5.2 XP budget: total XP, the low/moderate/high budgets, the difficulty band and warnings. Use it to tune an encounter before showing it.",
@@ -94,6 +95,21 @@ export function tableTools(a: TableAccess): Tool[] {
       },
     },
   ];
+  const { images } = a;
+  if (images) tools.push({
+    name: 'view_battlemap',
+    description: 'View a GM battle map with its grid and tokens.',
+    schema: schema({ id: str('Battle map id from list_battlemaps') }, ['id']),
+    async run(input, signal) {
+      const id = arg<string>(input, 'id', 'string');
+      const map = (await a.world.listBattleMaps()).find(m => m.id === id);
+      if (!map) throw new Error('No battle map with that id. Use list_battlemaps.');
+      const tokens = map.tokens.map(({ x, y, cells, label, color }) => ({ x, y, cells, label, color }));
+      const { image, width, height } = await images.render({ kind: 'battlemap', hash: map.image, grid: map.grid, tokens }, signal);
+      return { text: `${map.name}, ${width}×${height} px sent`, images: [image] };
+    },
+  });
+  return tools;
 }
 
 export function tablePrompt(levels: number[]): string {

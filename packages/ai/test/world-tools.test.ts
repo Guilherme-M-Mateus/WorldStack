@@ -7,7 +7,7 @@ import * as C from '@worldstack/core';
 import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
 import { changeSetWriter, listChangeSets } from '../src/changes/sets.js';
-import { worldTools } from '../src/world-tools.js';
+import { applyChangeSet, applyOp, isOp, previewChangeSet, tableTools, worldPrompt, worldTools, type ImagePort, type RenderRequest } from '../src/index.js';
 
 function textResult(result: unknown) {
   if (typeof result !== 'string') throw new Error('Expected a text result');
@@ -36,7 +36,7 @@ it('reads only visible entities and proposes instead of writing', async () => {
   const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input).then(textResult);
 
   expect(tools.map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map', 'list_trash',
-    'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change', 'propose_pins']);
+    'propose_image', 'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change', 'propose_pins']);
   expect(JSON.parse(await run('list_entities', {}))).toEqual([{ id: velk, name: 'Velk', type: 'Character' }]);
   expect(JSON.parse(await run('list_types', {}))[0].fields).toEqual([{ label: 'Title', kind: 'text' }]);
   expect(await run('read_entity', { id: velk })).toContain('name: Velk');
@@ -217,4 +217,135 @@ it('proposes one complete pin op, reports item errors and catches duplicates acr
     move: [{ pin, x: 1, y: 0 }] }, { remove: [pin], add: [point] }]);
   expect(C.mapPins(doc)).toEqual([['pin:' + pin, { type: 'Point', entityId: entity, coordinates: [0, 1] }]]);
   await world.close();
+});
+
+const pixel = { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } as const;
+const hash = 'a'.repeat(64);
+const other = 'b'.repeat(64);
+
+async function vision() {
+  const data = await setup();
+  const requests: RenderRequest[] = [];
+  const images: ImagePort = {
+    async render(req) {
+      requests.push(req);
+      return { image: pixel, width: 1, height: 1 };
+    },
+  };
+  const tools = worldTools({ world: data.world, images, visible: e => e.id !== data.hidden });
+  const view = (name: string, input: unknown) => tools.find(t => t.name === name)!.run(input);
+  return { ...data, requests, images, tools, view };
+}
+
+it('renders unrounded pins, omits missing targets and hides names on restricted pins', async () => {
+  const { world, entity, hidden, gone, requests, view, tools } = await vision();
+  expect(tools.some(t => t.name === 'propose_image')).toBe(false);
+  const doc = await world.createEntity(C.ensureMapType(world.index).id, 'Coast');
+  const map = C.entityMeta(doc).id;
+  await expect(view('view_map', { map })).rejects.toThrow('This map has no image. Use read_map for its pins.');
+  await expect(view('view_map', { map: entity })).rejects.toThrow('Expected a map');
+  await expect(view('view_map', { map: hidden })).rejects.toThrow('no entity');
+  doc.getMap('map').set('base', { kind: 'image', hash });
+  for (const entityId of [entity, hidden, gone])
+    doc.getMap('map').set('pin:' + C.newId(), { type: 'Point', entityId, coordinates: [0.12345, 0.4] });
+  const region = { x0: 0.1, x1: 0.15, y0: 0, y1: 1 };
+  for (const change of [{ x0: -1 }, { x1: 0.149 }, { y1: 1.1 }, { y0: 0.99 }, { y1: -1 }, { x1: NaN }])
+    await expect(view('view_map', { map, region: { ...region, ...change } })).rejects.toThrow();
+  expect(await view('view_map', { map, region })).toEqual({ text: expect.stringContaining('Coast, 1×1 px sent'), images: [pixel] });
+  expect(requests).toEqual([{ kind: 'map', hash, region, pins: [{ x: 0.12345, y: 0.4, name: 'Velk' }, { x: 0.12345, y: 0.4 }] }]);
+  await world.close();
+});
+
+it('selects public images, gallery indices and the image at the campaign date', async () => {
+  const { world, entity, hidden, person, requests, view, images } = await vision();
+  const read = (args = {}) => view('view_image', { entity, ...args });
+  await expect(read()).rejects.toThrow('public image field');
+  const doc = await world.entity(entity);
+  const add = (label: string, many = false, gmOnly = false) =>
+    C.addField(world.index, person.id, { label, kind: 'image', gmOnly, options: { many } }).id;
+  C.setField(world.index, doc, add('Secret', false, true), other);
+  const portrait = add('Portrait');
+  await expect(read()).rejects.toThrow('No image');
+  C.setField(world.index, doc, add('Album', true), [hash, other]);
+  await expect(read({ field: 'Secret' })).rejects.toThrow('public image field');
+  await expect(read({ entity: hidden })).rejects.toThrow('no entity');
+  await expect(read({ field: 'Portrait' })).rejects.toThrow('No image');
+  await expect(read({ index: 2 })).rejects.toThrow('2 image');
+  await read();
+  await read({ field: 'Album', index: 1 });
+  const date = { day: 10, precision: 'day' as const, circa: false };
+  C.setField(world.index, doc, portrait, { timeline: [{ to: date, value: hash }, { from: date, value: other }] });
+  await read();
+  C.setCampaignDate(world.index, { ...date, day: 5 });
+  await read();
+  expect(requests).toEqual([hash, other, other, hash].map(hash => ({ kind: 'image', hash })));
+  images.render = async () => { throw new Error("This image isn't available on this computer."); };
+  await expect(read()).rejects.toThrow("This image isn't available on this computer.");
+  await world.close();
+});
+
+it('renders the GM battle map with its grid and labelled tokens only with vision', async () => {
+  const { world, images, requests } = await vision();
+  const grid = { kind: 'square' as const, x: 1, y: 2, size: 20, feet: 5 };
+  const token = { x: 20, y: 40, cells: 2, label: 'Bear', color: '#222222' };
+  await world.saveBattleMap({ id: 'm', name: 'Den', tags: [], image: hash, grid, tokens: [{ ...token, id: 't' }] });
+  const access = { world, levels: async () => [], onCard() {} };
+  expect(tableTools(access).some(t => t.name === 'view_battlemap')).toBe(false);
+  const tool = tableTools({ ...access, images }).find(t => t.name === 'view_battlemap')!;
+  await expect(tool.run({ id: 'missing' })).rejects.toThrow('list_battlemaps');
+  expect(await tool.run({ id: 'm' })).toMatchObject({ images: [pixel] });
+  expect(requests).toEqual([{ kind: 'battlemap', hash, grid, tokens: [token] }]);
+  await world.close();
+});
+
+it('checks attachment numbers and applies reviewed images to refs and galleries', async () => {
+  const { world, person, entity, run } = await setup();
+  const portrait = C.addField(world.index, person.id, { label: 'Portrait', kind: 'image' }).id;
+  const album = C.addField(world.index, person.id, { label: 'Album', kind: 'image', options: { many: true } }).id;
+  const secret = C.addField(world.index, person.id, { label: 'Secret', kind: 'image', gmOnly: true }).id;
+  const input = { entity, field: 'Album', attachment: 1, note: 'Art' };
+  await expect(run('propose_image', input)).rejects.toThrow('No images attached');
+  const attachments = await Promise.all([1, 2].map(async n => ({ hash: await world.putAsset(Uint8Array.of(n), 'png'), name: String(n) })));
+  const tools = worldTools({ world, visible: () => true, attachments: () => attachments, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const propose = (args = {}) => tools.find(t => t.name === 'propose_image')!.run({ ...input, ...args });
+  for (const attachment of [0, 1.5, 3]) await expect(propose({ attachment })).rejects.toThrow('1 to 2');
+  await expect(propose({ field: 'Secret' })).rejects.toThrow('public image field');
+  await tools.find(t => t.name === 'propose_entity')!.run({ type: 'Person', markdown: '---\nname: Mira\n---\n' });
+  await propose({ entity: 'ref:e1', field: 'Portrait', attachment: 2 });
+  for (const attachment of [1, 2, 1]) await propose({ attachment });
+  const set = (await listChangeSets(world))[0]!;
+  const hashes = attachments.map(a => a.hash);
+  expect((await previewChangeSet(world, set))[1]).toMatchObject({
+    title: 'Set Portrait of Mira', diff: [{ op: '+', text: 'image ' + hashes[1]!.slice(0, 12) }],
+  });
+  const ids = set.ops.map(op => op.id);
+  const checked: (string | undefined)[] = [];
+  const results = await applyChangeSet(world, set, ids, (op, id) => {
+    if (op.kind === 'image') checked.push(id);
+    return true;
+  });
+  expect(results.map(r => r.status)).toEqual(ids.map(() => 'applied'));
+  const mira = results[0]!.message;
+  expect(checked).toEqual([mira, entity, entity, entity]);
+  expect(C.getFieldValues(await world.entity(mira))[portrait]).toBe(hashes[1]);
+  const op = { id: 'x', kind: 'image' as const, entityId: entity, field: album, hash };
+  expect(isOp({ ...op, hash: 'bad' })).toBe(false);
+  await expect(applyOp(world, op, new Map())).rejects.toThrow('Missing asset');
+  for (const field of [secret, person.fields[0]!.id])
+    await expect(applyOp(world, { ...op, field, hash: hashes[0]! }, new Map())).rejects.toThrow('public image field');
+  const doc = await world.entity(entity);
+  expect(C.getFieldValues(doc)[album]).toEqual(hashes);
+  const date = { day: 10, precision: 'day' as const, circa: false };
+  C.setCampaignDate(world.index, { ...date, day: 5 });
+  const future = { from: date, value: [hash] };
+  C.setField(world.index, doc, album, { timeline: [{ to: date, value: [hashes[0]] }, future] });
+  await applyOp(world, { ...op, hash: hashes[1]! }, new Map());
+  expect(C.getFieldValues(doc)[album]).toEqual({ timeline: [{ to: date, value: hashes }, future] });
+  await world.close();
+});
+
+it('gives vision guidance only with vision', () => {
+  const input = { world: 'Coast', canPropose: true };
+  expect(worldPrompt(input)).not.toContain('view_map');
+  expect(worldPrompt({ ...input, vision: true })).toMatch(/Images cost tokens.*view_map.*labelled grid.*region/);
 });
