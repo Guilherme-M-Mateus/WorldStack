@@ -2,6 +2,7 @@
 mod ai;
 mod http;
 mod mcp;
+mod open5e;
 mod storage;
 use std::{fs, sync::Mutex};
 use storage::Storage;
@@ -45,6 +46,7 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             fs::create_dir_all(&dir)?;
+            app.state::<Mutex<Storage>>().lock().unwrap().app = Some(dir.join("rules"));
             for n in 0..100 {
                 let file = fs::File::options()
                     .create(true)
@@ -69,7 +71,8 @@ fn main() {
             ai::ai_cancel,
             mcp::mcp_start,
             mcp::mcp_reply,
-            mcp::mcp_stop
+            mcp::mcp_stop,
+            open5e::open5e
         ])
         .run(tauri::generate_context!())
         .expect("WorldStack failed to start")

@@ -1564,3 +1564,22 @@ dialog[open]::backdrop {
 .assistant .proposal pre { white-space: pre-wrap; max-height: 16em; overflow: auto; font-size: 12px; }
 .assistant .proposal .add { color: #3f8a4a; }
 .assistant .proposal .del { color: #a3392f; }
+
+.assistant .cite {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.assistant .source {
+  position: absolute;
+  inset: 48px 8px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  overflow: auto;
+}
+.assistant .source pre { white-space: pre-wrap; font: 13px/1.45 'Lora Variable', serif; }
+.rules-settings details summary { display: flex; align-items: center; gap: 6px; }

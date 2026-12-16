@@ -9,7 +9,8 @@ import { Icon } from './icon.js';
 import { Page } from './page.js';
 import { Settings } from './settings.js';
 import { Assistant, AssistantSettings, useMcp } from './assistant.js';
-import type { AiPort, McpPort } from '@worldstack/ai';
+import { useRules } from './rules.js';
+import type { AiPort, McpPort, RulesPort } from '@worldstack/ai';
 
 interface Props {
   world: WorldStore;
@@ -23,6 +24,7 @@ interface Props {
   mirror: Mirror | undefined;
   ai: AiPort | undefined;
   mcp: McpPort | undefined;
+  rules: RulesPort | undefined;
 }
 export interface Context extends Props {
   now: C.WorldDate | undefined;
@@ -188,7 +190,8 @@ export function Workspace(props: Props) {
     if (layout !== 'Normal') toggleNav(false);
   }
   const ctx = { ...props, entries, now, can, visit, revision };
-  useMcp(ctx);
+  const rules = useRules(ctx);
+  useMcp(ctx, rules);
   function selectDate(date?: C.WorldDate) {
     if (restricted && date && (!campaign || date.day > campaign.day))
       throw Error('Choose the campaign date or earlier');
@@ -609,7 +612,7 @@ export function Workspace(props: Props) {
           </div>
         )}
       </main>
-      {assistant && <Assistant ctx={ctx} close={() => showAssistant(false)} focusRef={askBox} />}
+      {assistant && <Assistant ctx={ctx} close={() => showAssistant(false)} focusRef={askBox} extend={rules} />}
       {drawer && (
         <section
           className={'drawer' + (expanded ? ' expanded' : '') + (leaving ? ' leaving' : '')}

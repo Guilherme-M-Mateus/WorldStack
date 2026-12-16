@@ -9,7 +9,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
   const root = await mkdtemp(join(tmpdir(), 'worldstack-'));
   let failing = false;
   let dir = join(root, 'world');
-  let db!: Awaited<ReturnType<typeof nodePlatform.openDb>>;
+  const dbs = new Map<string, Awaited<ReturnType<typeof nodePlatform.openDb>>>();
   type Request = { key: string } & (
     | { op: 'writeFile'; args: [number[]] }
     | { op: 'all' | 'run'; args: [string, Array<string | number | null | number[]>] }
@@ -33,10 +33,14 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     if (op === 'copyFile' || op === 'rename') validate(args[0]);
     if (failing && op === 'run' && args[0].includes('INSERT INTO updates')) throw Error('Disk full');
     if (op === 'open') {
-      db = await nodePlatform.openDb(key);
+      dbs.set(key, await nodePlatform.openDb(key));
       return;
     }
-    if (op === 'close') return db.close();
+    const db = dbs.get(key)!;
+    if (op === 'close') {
+      dbs.delete(key);
+      return db.close();
+    }
     if (op === 'exec') return db.exec(args[0]);
     if (op === 'all' || op === 'run') {
       const result = await db[op](
@@ -52,7 +56,15 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
   });
   let replies: string[] = [];
   await page.exposeFunction('testAiNext', () => replies.shift() ?? 'data: [DONE]\n\n');
-  await page.addInitScript(() => {
+  await page.exposeFunction('testRulesFetch', async (path: string) => {
+    if (path.startsWith('documents/'))
+      return JSON.stringify({ next: null, results: [{ key: 'srd-2024', name: 'System Reference Document 5.2', display_name: '5e 2024 Rules', gamesystem: { key: '5e-2024' }, publisher: { name: 'Wizards of the Coast' }, licenses: [{ name: 'CC-BY 4.0' }], permalink: 'https://x' }] });
+    if (path.startsWith('conditions/'))
+      return JSON.stringify({ next: null, results: [{ key: 'srd-2024_grappled', name: 'Grappled', document: { key: 'srd-2024' }, descriptions: [{ desc: "A Grappled creature's Speed is 0." }] }] });
+    return JSON.stringify({ next: null, results: [] });
+  });
+  await page.addInitScript((rulesPath) => {
+    (window as any).testRules = { path: rulesPath, fetch: (p: string) => (window as any).testRulesFetch(p) };
     (window as any).testAi = {
       status: async () => ({ kind: 'openai', base: 'http://localhost:1/v1', hasKey: false }),
       configure: async () => {},
@@ -60,7 +72,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
         onChunk(new TextEncoder().encode(await (window as any).testAiNext()));
       },
     };
-  });
+  }, join(root, 'rules.sqlite'));
   try {
     await page.goto('/');
     const click = (s: string) => page.getByText(s, { exact: true }).first().click({ timeout: 3000 });
@@ -413,8 +425,26 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     page.once('dialog', (dialog) => dialog.accept());
     await click('Delete battle map');
     await expect(page.locator('nav')).not.toContainText('Dockside');
-    // The assistant calls a world tool, then links the entity it names.
     const sse = (...chunks: object[]) => chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
+    // Rules reference: download SRD 5.2 (on by default), then a cited answer opens its source.
+    await page.getByTitle('Settings').click();
+    await click('Assistant');
+    await click('Get the book list');
+    await click('Download');
+    await expect(page.getByLabel('Use System Reference Document 5.2')).toBeChecked();
+    await click('Close');
+    replies = [
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'r1', function: { name: 'search_rules', arguments: '{"query":"grappled"}' } }] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { content: 'Speed 0 [SRD 5.2 · Grappled](rule:srd-2024_grappled).' }, finish_reason: 'stop' }] }),
+    ];
+    await page.keyboard.press('Control+Space');
+    await page.getByLabel('Ask the assistant').fill('Grappled?');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await page.locator('.assistant .cite').click();
+    await expect(page.locator('.assistant .source')).toContainText('Speed is 0');
+    await page.getByTitle('Close source').click();
+    await page.getByTitle('New conversation').click();
+    // The assistant calls a world tool, then links the entity it names.
     replies = [
       sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'list_entities', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }),
       sse({ choices: [{ delta: { content: 'You have [[Aria]].' }, finish_reason: 'stop' }] }),
@@ -429,7 +459,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {
-    await db?.close().catch(() => {});
+    for (const db of dbs.values()) await db.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
 });
