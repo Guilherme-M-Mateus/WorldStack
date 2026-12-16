@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
@@ -54,12 +54,14 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     const result = await nodePlatform.fs[op](key);
     return result instanceof Uint8Array ? [...result] : result;
   });
-  let replies: string[] = [];
+  // A reply can be a function of the request body, to use ids from earlier tool results as a model would.
+  // Every request body is recorded; a reply starting with THROW: makes the request fail with that message.
+  let replies: (string | ((body: string) => string))[] = [];
   const bodies: string[] = [];
-  // Records each request body; a reply starting with THROW: makes the request fail with that message.
   await page.exposeFunction('testAiNext', (body: string) => {
     bodies.push(body);
-    return replies.shift() ?? 'data: [DONE]\n\n';
+    const next = replies.shift() ?? 'data: [DONE]\n\n';
+    return typeof next === 'function' ? next(body) : next;
   });
   await page.exposeFunction('testRulesFetch', async (path: string) => {
     if (path.startsWith('documents/'))
@@ -487,13 +489,17 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await answer.locator('td .link', { hasText: 'Aria' }).click();
     await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
     // Change sets: one answer proposes several changes; the GM ticks which to apply and the rest stay pending.
-    const odoFile = join(dir, 'Character', 'Odo Brask.md');
-    await expect.poll(() => readFile(odoFile, 'utf8').catch(() => '')).toMatch(/^id: /m);
-    const odo = /^id: (\S+)$/m.exec(await readFile(odoFile, 'utf8'))![1]!;
     const call = (index: number, name: string, args: object) => ({ index, id: 'p' + index, function: { name, arguments: JSON.stringify(args) } });
+    // The newest tool result in a request body, parsed.
+    const toolResult = (body: string) => JSON.parse((JSON.parse(body) as { messages: { content: string }[] }).messages.at(-1)!.content);
+    let odo = '';
     replies = [
-      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\nKeeps the lighthouse.' })] }, finish_reason: 'tool_calls' }] }),
-      sse({ choices: [{ delta: { tool_calls: [
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'list_entities', { type: 'Character' })] }, finish_reason: 'tool_calls' }] }),
+      (body) => {
+        odo = (toolResult(body) as { id: string; name: string }[]).find((e) => e.name === 'Odo Brask')!.id;
+        return sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\nKeeps the lighthouse.' })] }, finish_reason: 'tool_calls' }] });
+      },
+      () => sse({ choices: [{ delta: { tool_calls: [
         call(0, 'propose_rename', { items: [{ entity: 'ref:e1', name: 'Saltmere Keeper' }] }),
         call(1, 'propose_trash', { items: [{ entity: odo }], note: 'Odo is no longer needed' }),
       ] }, finish_reason: 'tool_calls' }] }),
@@ -515,12 +521,14 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('.assistant')).toContainText('No pending proposals.');
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
     // Pins: a new entity and its pin in one change set; the GM nudges the pin before accepting.
-    const mapFile = join(dir, 'Map', 'Starter map.md');
-    await expect.poll(() => readFile(mapFile, 'utf8').catch(() => '')).toMatch(/^id: /m);
-    const starter = /^id: (\S+)$/m.exec(await readFile(mapFile, 'utf8'))![1]!;
+    let starter = '';
     replies = [
-      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Pier Warden\n---\n' })] }, finish_reason: 'tool_calls' }] }),
-      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_pins', { map: starter, add: [{ entity: 'ref:e1', x: 0.2, y: 0.2 }] })] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'list_maps', {})] }, finish_reason: 'tool_calls' }] }),
+      (body) => {
+        starter = (toolResult(body) as { id: string; name: string }[]).find((m) => m.name === 'Starter map')!.id;
+        return sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Pier Warden\n---\n' })] }, finish_reason: 'tool_calls' }] });
+      },
+      () => sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_pins', { map: starter, add: [{ entity: 'ref:e1', x: 0.2, y: 0.2 }] })] }, finish_reason: 'tool_calls' }] }),
       sse({ choices: [{ delta: { content: 'Pinned.' }, finish_reason: 'stop' }] }),
     ];
     await page.getByLabel('Ask the assistant').fill('Put a warden on the pier');
