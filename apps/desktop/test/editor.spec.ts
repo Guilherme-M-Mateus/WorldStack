@@ -516,12 +516,14 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('.assistant')).toContainText('No pending proposals.');
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
     // Pins: a new entity and its pin in one change set; the GM nudges the pin before accepting.
-    const mapFile = join(dir, 'Map', 'Starter map.md');
-    await expect.poll(() => readFile(mapFile, 'utf8').catch(() => '')).toMatch(/^id: /m);
-    const starter = /^id: (\S+)$/m.exec(await readFile(mapFile, 'utf8'))![1]!;
+    let starter = '';
     replies = [
-      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Pier Warden\n---\n' })] }, finish_reason: 'tool_calls' }] }),
-      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_pins', { map: starter, add: [{ entity: 'ref:e1', x: 0.2, y: 0.2 }] })] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'list_maps', {})] }, finish_reason: 'tool_calls' }] }),
+      (body) => {
+        starter = (toolResult(body) as { id: string; name: string }[]).find((m) => m.name === 'Starter map')!.id;
+        return sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Pier Warden\n---\n' })] }, finish_reason: 'tool_calls' }] });
+      },
+      () => sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_pins', { map: starter, add: [{ entity: 'ref:e1', x: 0.2, y: 0.2 }] })] }, finish_reason: 'tool_calls' }] }),
       sse({ choices: [{ delta: { content: 'Pinned.' }, finish_reason: 'stop' }] }),
     ];
     await page.getByLabel('Ask the assistant').fill('Put a warden on the pier');
