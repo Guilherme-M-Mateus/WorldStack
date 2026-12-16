@@ -97,9 +97,19 @@ Advanced calendar rules use the core calendar JSON format. When a passage is hid
 
 Upgrade the sync server first. Update every GM client before enabling the folder mirror. Older clients may import a `:::secret` section as public text. Keep GM folders private. Type names, field labels and definitions remain public, including the GM-only flag.
 
+Worlds from before Plan 9 kept GM-only field values in the public page (the mirror's `gm:` block and assistant imports wrote them there), so synced players' devices may already hold them. The first time a GM opens such a world with write access (in a synced world, once sync is online and idle), the app moves those values into the GM documents once and records that in `gm-index`. Players stop seeing them, but copies they already received stay on their devices.
+
 Existing public pages stay public. New pages, file imports and kept NPCs start secret. **Reveal to everyone** publishes the page. Publish a GM field or selected GM prose separately. **View as** opens a read-only preview. Local worlds can preview a Viewer and publish to everyone.
 
 In synced worlds, share an entity snapshot before sending its private fields to a player. Use **Update reveal** to refresh changed entity or field snapshots. Text is a one-time copy. Image permissions stay separate, so media can be unavailable. Player exports put snapshots in a write-only `:::known` block. Removing a reveal or making a page secret again cannot erase copies already delivered.
+
+## Player characters and notes
+
+In a synced world, a GM or owner opens an entry and ticks the current players under **Played by**. Players then see their characters in a **Your characters** group at the top of the navigator, also in **View as**, and can edit those pages (not GM-only text). On a secret entry the assignment takes effect when it is published. Players who left the world cannot be chosen.
+
+**Notes** (owner, GM and players; not Viewers or previews) are private to their author. Unsynced worlds keep them locally as `notes/local`. **GM can read my notes** is off by default; turning it on lets managers open them read-only from the navigator under your username, and turning it off closes them again. Consent is always read from the server, never from a cached copy, but a GM who already read shared notes may keep a copy. Notes are excluded from the assistant, the Markdown mirror, search and backlinks.
+
+Browser e2e (`pnpm --filter @worldstack/desktop e2e`) starts a temporary loopback server with an in-memory keychain and the page's own `fetch`; the Tauri build is unchanged.
 
 ## Sessions, Run and Journal
 

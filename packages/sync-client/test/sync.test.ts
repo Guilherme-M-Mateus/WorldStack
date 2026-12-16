@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { addType, entityMeta, getWorldMeta, renameEntity, setField } from '@worldstack/core';
+import { addType, assign, entityBody, markdownToBody, mirrorContext, entityMeta, getWorldMeta, renameEntity, setField } from '@worldstack/core';
 import { WorldStore } from '@worldstack/storage';
 import { nodePlatform as platform } from '@worldstack/storage/node';
 import { PASSWORD, startServer, until } from '../../../apps/server/test/sync-harness.js';
@@ -279,4 +279,36 @@ it('lists members, uploads private roots and follows the live GM index',async()=
   const player = await t.join(p,'player-cache');
   expect(player.canWrite('entity/'+id)).toBe(false);
   expect((await player.store.replicaNames()).map(r=>r.doc)).not.toContain(key);
+});
+
+it('assigns public edits, shares notes read-only and withdraws access',async()=>{
+  const t = await setup(), p = await t.invite('player');
+  const player = await t.join(p,'player-cache'), uid = p.userId!;
+  const key = 'notes/'+uid, entity = 'entity/'+t.entity;
+  expect(player.canWrite(entity)).toBe(false);
+  assign(t.store.index,t.entity,[uid],[uid]);
+  await until(async()=>{
+    await t.sync.syncNow(); await player.syncNow();
+    return player.canWrite(entity);
+  },10000);
+  expect(player.canWrite(entity+'/gm')).toBe(false);
+  expect(player.canWrite(key)).toBe(true);
+  expect(t.sync.canWrite(key)).toBe(false);
+  const notes = await player.store.named(key);
+  entityBody(notes).insert(0,markdownToBody('Lantern',mirrorContext(player.store.index)));
+  await player.store.flush();
+  await player.syncNow();
+  expect((await t.sync.members()).find(m=>m.userId===uid)?.notesShared).toBe(false);
+  await player.shareNotes(true);
+  await until(async()=>{
+    await t.sync.syncNow();
+    return entityBody(await t.store.named(key)).toString().includes('Lantern');
+  },10000);
+  await player.shareNotes(false);
+  expect((await t.sync.members()).find(m=>m.userId===uid)?.notesShared).toBe(false);
+  assign(t.store.index,t.entity,[],[uid]);
+  await until(async()=>{
+    await t.sync.syncNow(); await player.syncNow();
+    return !player.canWrite(entity);
+  },10000);
 });

@@ -1,6 +1,7 @@
 import {tableView,type TableView} from '@worldstack/storage';
 import {ViewAs} from './secrets.js';
 import {Journal,RunPane,Sessions} from './sessions.js';
+import {Notes} from './notes.js';
 import type {Member} from '@worldstack/sync-client';
 import { useEffect, useState, useRef, useReducer, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
@@ -75,6 +76,14 @@ export function Workspace(props: Props) {
       previewRef.current = false;
     };
   }, [world]);
+  // Pre-Plan 9 worlds stored GM-only values publicly; move them once, after sync has caught up so none are missed
+  const settled = manager && world.access === 'readwrite' && (!sync || (sync.state === 'online' && sync.pending === 0));
+  const moving = useRef<WorldStore | undefined>(undefined);
+  useEffect(() => {
+    if (!settled || moving.current === world) return;
+    moving.current = world;
+    run(async () => { if ((await world.moveGmValues()) > 0) update(); });
+  }, [settled, world]);
   useEffect(() => {
     let live = true;
     if (role && ['owner', 'gm', 'viewer', 'player'].includes(role))
@@ -122,7 +131,7 @@ export function Workspace(props: Props) {
 function WorkspaceView(props: Viewing) {
   const { world, sync, run, close, themeMenu, publish } = props;
   const {index} = props.view;
-  const {revision,preview} = props;
+  const {revision,preview,members} = props;
   const meta = C.getWorldMeta(index);
   const [mode, setMode] = useState(localStorage[meta.id] ?? 'Normal');
   const [small, resize] = useState(innerWidth < 990);
@@ -132,7 +141,7 @@ function WorkspaceView(props: Viewing) {
   const [selectedMap, setMap] = useState('');
   const [battles, setBattles] = useState<C.BattleMap[]>([]);
   const [battle, setBattle] = useState('');
-  const [dest, setDest] = useState<'' | 'sessions' | 'journal'>('');
+  const [dest, setDest] = useState('');
   const [drawer, showDrawer] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -245,6 +254,12 @@ function WorkspaceView(props: Viewing) {
     return !query || hits.includes(e.id);
   }
   const results = manager && query ? all : entries;
+  const aud = props.audience;
+  const mine = aud.role === 'player' ? C.pinned(results.filter(matches), aud).filter((e) => e.typeId !== C.MAP_TYPE && e.owners.includes(aud.userId)) : [];
+  const own = sync ? sync.userId : 'local';
+  const notable = !preview && aud.role !== 'viewer';
+  const shared = notable && sync ? members.filter((m) => m.role === 'player' && m.notesShared && m.userId !== own) : [];
+  const open = (to: string) => () => { setDest(to); setBattle(''); hideDrawer(); if (layout !== 'Normal') toggleNav(false); };
   // Keep the drawer mounted until its exit animation ends; reduced motion still runs a short fade.
   function hideDrawer() {
     setLeaving(true);
@@ -485,6 +500,17 @@ function WorkspaceView(props: Viewing) {
           <button aria-pressed={dest === 'journal'} onClick={() => { setDest('journal'); setBattle(''); hideDrawer(); if (layout !== 'Normal') toggleNav(false); }}>
             <Icon name="book" /> <span>Journal</span>
           </button>
+          {notable && (
+            <button aria-pressed={dest === 'notes'} onClick={open('notes')}>
+              <Icon name="book" /> <span>Notes</span>
+            </button>
+          )}
+          {shared.length > 0 && <small>Player notes</small>}
+          {shared.map((m) => (
+            <button key={m.userId} aria-pressed={dest === 'notes/' + m.userId} onClick={open('notes/' + m.userId)}>
+              <span>{m.username}</span>
+            </button>
+          ))}
           <div className="row section-label">
             <small>Maps</small>
             {manager && (
@@ -543,10 +569,24 @@ function WorkspaceView(props: Viewing) {
               A–Z
             </button>
           </div>
+          {mine.length > 0 && (
+            <details open>
+              <summary>
+                Your characters
+                <span className="space" />
+                <span>{mine.length}</span>
+              </summary>
+              {mine.map((e) => (
+                <button data-entity={e.id} key={e.id} onClick={(ev) => visit(e.id, ev.shiftKey)}>
+                  <span>{e.name}</span>
+                </button>
+              ))}
+            </details>
+          )}
           {types
             .filter((t) => t.id !== C.MAP_TYPE)
             .map((t) => {
-              const group = results.filter((e) => e.typeId === t.id && matches(e));
+              const group = results.filter((e) => e.typeId === t.id && matches(e) && !mine.includes(e));
               if (alphabetical) group.sort((a, b) => a.name.localeCompare(b.name));
               if (query && !group.length) return null;
               return (
@@ -672,6 +712,8 @@ function WorkspaceView(props: Viewing) {
           <Sessions ctx={ctx} />
         ) : dest === 'journal' ? (
           <Journal ctx={ctx} />
+        ) : notable && dest.startsWith('notes') ? (
+          <Notes key={dest} ctx={ctx} userId={dest === 'notes' ? own : dest.slice(6)} />
         ) : active ? (
           <BattleMapView key={active.id} ctx={ctx} map={active} save={saveBattle} remove={() => removeBattle(active)} />
         ) : map ? (

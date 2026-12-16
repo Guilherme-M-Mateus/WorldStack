@@ -58,3 +58,18 @@ it('denies unresolved roles and converts GM fields without writing public roots'
   expect(C.visibleEntries(unresolved, [entry], [])).toEqual([]);
   expect(C.visiblePage(unresolved, entry.id, { [f]: 1 }, { [f]: 2 }).fields).toEqual({});
 });
+
+it('assigns current players once and pins only their entries', () => {
+  const i = new Y.Doc();
+  const t = C.addType(i, { name: 'Hero', icon: '', color: '', fields: [] });
+  const a = C.createEntity(i, t.id, 'A').entry,
+    b = C.createEntity(i, t.id, 'B').entry;
+  C.assign(i, b.id, ['p', 'p'], ['p']);
+  const rows = C.listEntries(i);
+  expect(rows[1]!.owners).toEqual(['p']);
+  expect(C.pinned(rows, { role: 'player', userId: 'p' }).map((e) => e.id)).toEqual([b.id, a.id]);
+  expect(C.pinned(rows, { role: 'viewer' })).toEqual(rows);
+  expect(() => C.assign(i, b.id, ['gm'], ['p'])).toThrow();
+  C.assign(i, b.id, [], ['p']);
+  expect(C.getEntry(i, b.id)?.owners).toEqual([]);
+});

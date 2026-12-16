@@ -134,8 +134,11 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     const name = file.front.name;
     if (typeof name !== 'string' || !name.trim()) throw new Error('the file needs a name: line');
     const doc = await store.createTableEntity(op.typeId, name.trim());
+    const id = C.entityMeta(doc).id;
+    // Sessions are created public; everything else starts in gm-index
+    const owner = C.getEntry(publicIndex, id) ? publicIndex : await store.named('gm-index');
     const problems = C.applyEntityFile(C.mirrorContext(await lookupIndex(store)), doc, undefined, file,
-      {gm:await store.named('entity/'+C.entityMeta(doc).id+'/gm'),owner:await store.named('gm-index')});
+      {gm:await store.named('entity/'+id+'/gm'),owner});
     if (!problems.length) refs.set(op.ref, C.entityMeta(doc).id);
     return problems;
   }

@@ -773,3 +773,23 @@ it('persists all three end-session documents together', async () => {
   expect(entityBody(await r.named('journal')).toString()).toContain('Session 1');
   await r.close();
 });
+
+it('moves pre-Plan 9 GM-only values out of public docs once', async () => {
+  const { world: w, dir } = await newWorld();
+  const t = addType(w.index, { name: 'Agent', icon: '', color: '', fields: [{ label: 'Motive', kind: 'text', gmOnly: true }] });
+  const f = t.fields[0]!.id;
+  const doc = await w.createEntity(t.id, 'Wren'); // public, as every entity was before Plan 9
+  const id = entityMeta(doc).id;
+  doc.getMap('fields').set(f, 'Crown'); // where the old mirror and AI imports put GM-only values
+  expect(await w.moveGmValues()).toBe(1);
+  expect(doc.getMap('fields').has(f)).toBe(false);
+  expect((await w.named('entity/' + id + '/gm')).getMap('fields').get(f)).toBe('Crown');
+  doc.getMap('fields').set(f, 'Revealed'); // a later reveal must stay public
+  expect(await w.moveGmValues()).toBe(0);
+  await w.close();
+  const r = await WorldStore.open(dir, nodePlatform, quiet);
+  expect((await r.entity(id)).getMap('fields').get(f)).toBe('Revealed');
+  expect((await r.named('entity/' + id + '/gm')).getMap('fields').get(f)).toBe('Crown');
+  expect(await r.moveGmValues()).toBe(0);
+  await r.close();
+});

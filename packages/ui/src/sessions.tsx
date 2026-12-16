@@ -115,7 +115,8 @@ export function RunSession({ ctx, doc, gm, exit }: { ctx: Context; doc: Y.Doc; g
     else dialog.current?.close();
   }, [ending]);
   const types = C.listTypes(ctx.view.index).filter((t) => t.id !== C.MAP_TYPE && t.id !== C.SESSION_TYPE);
-  const mentioned = C.mentions(C.entityBody(gm)).flatMap((m) => C.getEntry(ctx.view.index, m) ?? []);
+  const mentioned = [...new Set([...C.mentions(C.entityBody(gm)), ...C.mentions(scratch)])]
+    .flatMap((m) => C.getEntry(ctx.view.index, m) ?? []);
   function finish() {
     run(async () => {
       if (!writable() || busy || finished) return;

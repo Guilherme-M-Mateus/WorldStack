@@ -51,9 +51,12 @@ export function CardView({ ctx, card, reroll, placed }: {
   const keepNpc = (c: Extract<Card, { kind: 'npc' }>) => ctx.run(async () => {
     if (!ctx.can()) return;
     const doc = await ctx.world.createTableEntity(type, c.name);
-    const body = [`*${c.role}*`, `**Look.** ${c.look}`, `**Voice.** ${c.voice}`, `**Wants.** ${c.want}`, `**Secret.** ${c.secret}`, `**To stall the party.** ${c.stall}`,
+    const body = [`*${c.role}*`, `**Look.** ${c.look}`, `**Voice.** ${c.voice}`, `**Wants.** ${c.want}`,
       ...(c.links.length ? [`Linked to ${c.links.map((n) => `[[${n}]]`).join(', ')}.`] : [])].join('\n\n');
-    const problems = C.applyEntityFile(C.mirrorContext(ctx.view.index), doc, undefined, { front: {}, body });
+    // The NPC's secret and stalling tactic belong to the GM section, so a later reveal of the page never sends them
+    const secret = [`**Secret.** ${c.secret}`, `**To stall the party.** ${c.stall}`].join('\n\n');
+    const gm = await ctx.world.named('entity/' + C.entityMeta(doc).id + '/gm');
+    const problems = C.applyEntityFile(C.mirrorContext(ctx.view.index), doc, undefined, { front: {}, body, secret }, { gm });
     ctx.visit(C.entityMeta(doc).id);
     if (problems.length) throw new Error(problems.join('; '));
   });

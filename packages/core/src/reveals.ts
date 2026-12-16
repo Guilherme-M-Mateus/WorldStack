@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
-import { entityBody, getFieldValues, listEntries, removeEntity, setField } from './entity.js';
+import { entityBody, entityMeta, getFieldValues, listEntries, removeEntity, setField } from './entity.js';
+import { getType } from './types.js';
 import { putEntry, type Known, type Snippet } from './audience.js';
 import { newId, type IndexEntry } from './schema.js';
 
@@ -101,13 +102,32 @@ export function unshare(g: Y.Doc, k: Y.Doc, userId: string, id: string) {
     m = rows(k).get(id);
   if (!r || r.userId !== userId || !m) throw Error('Reload reveals');
   const entity = m.get('entityId') as string;
+  const gone = [id];
   k.transact(() => {
     rows(k).delete(id);
     if (
       r.kind === 'entity' &&
       ![...rows(k).values()].some((x) => x.get('kind') === 'entity' && x.get('entityId') === entity)
-    )
+    ) {
       removeEntity(k, entity);
+      // Without the entity the player cannot open its page, so its field and text snippets go too
+      for (const [sid, x] of [...rows(k)]) if (x.get('entityId') === entity) { rows(k).delete(sid); gone.push(sid); }
+    }
   });
-  records(g).delete(id);
+  for (const sid of gone) records(g).delete(sid);
+}
+
+/**
+ * Before Plan 9, GM-only field values were stored in the public doc (mirror and AI imports).
+ * Moves them into the entity's GM doc so they are not shown as revealed; returns how many moved.
+ * Run once per world (see WorldStore.moveGmValues): after that a GM-only value in the public doc means "revealed".
+ */
+export function moveGmValues(index: Y.Doc, doc: Y.Doc, gm: Y.Doc): number {
+  const type = getType(index, entityMeta(doc).typeId);
+  const pub = doc.getMap<unknown>('fields'), secret = gm.getMap<unknown>('fields');
+  const ids = (type?.fields ?? []).filter((f) => f.gmOnly && pub.has(f.id)).map((f) => f.id);
+  if (!ids.length) return 0;
+  gm.transact(() => { for (const id of ids) if (!secret.has(id)) secret.set(id, structuredClone(pub.get(id))); });
+  doc.transact(() => { for (const id of ids) pub.delete(id); });
+  return ids.length;
 }

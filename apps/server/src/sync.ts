@@ -307,7 +307,7 @@ export function createSync(opts: SyncOptions): Sync {
           ? checkIndexDoc
           : doc.kind === 'entity-gm' ? checkGmDoc : doc.kind === 'entity'
             ? (d: Y.Doc) => checkEntityDoc(d, doc.id!)
-            : undefined; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped below
+            : undefined; // journal, notes, known: unchecked beyond the size cap (shortcut: a player could write odd roots or nodes into the journal; the editor schema drops them on render, add checkRoots({body:'xml'}) if rendering ever stops going through TipTap)
       await throttle(connection); // before reading ownership, so the wait can't make that stale
       stillOpen();
       const entry = access === 'own' ? await entryOf(doc.world, doc.id!) : undefined;
