@@ -101,13 +101,17 @@ export function unshare(g: Y.Doc, k: Y.Doc, userId: string, id: string) {
     m = rows(k).get(id);
   if (!r || r.userId !== userId || !m) throw Error('Reload reveals');
   const entity = m.get('entityId') as string;
+  const gone = [id];
   k.transact(() => {
     rows(k).delete(id);
     if (
       r.kind === 'entity' &&
       ![...rows(k).values()].some((x) => x.get('kind') === 'entity' && x.get('entityId') === entity)
-    )
+    ) {
       removeEntity(k, entity);
+      // Without the entity the player cannot open its page, so its field and text snippets go too
+      for (const [sid, x] of [...rows(k)]) if (x.get('entityId') === entity) { rows(k).delete(sid); gone.push(sid); }
+    }
   });
-  records(g).delete(id);
+  for (const sid of gone) records(g).delete(sid);
 }

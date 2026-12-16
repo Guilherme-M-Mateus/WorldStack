@@ -43,10 +43,13 @@ it('copies, refreshes and removes grants without sharing live nodes', async () =
       .find((s) => s.kind === 'entity')!
       .body!.toString(),
   ).toContain('maps');
+  C.unshare(g, k, 'p', text.snippetId);
+  expect(read()).toHaveLength(2);
   C.unshare(g, k, 'p', e.snippetId);
   expect(C.listEntries(k)).toEqual([]);
-  C.unshare(g, k, 'p', text.snippetId);
-  expect(read()).toHaveLength(1);
+  // the entity's remaining field snippet and its GM record go with it
+  expect(read()).toHaveLength(0);
+  expect([...g.getMap('reveals').keys()]).toEqual([]);
   C.publishField(i, doc, g, f);
   expect(C.getFieldValues(doc)[f]).toBe('second');
   expect(C.getFieldValues(g)).toEqual({});

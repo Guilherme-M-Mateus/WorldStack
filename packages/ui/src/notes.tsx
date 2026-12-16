@@ -11,7 +11,8 @@ export function PlayedBy({ ctx, id }: { ctx: Context; id: string }) {
   const published = !!C.getEntry(world.index, id);
   const owner = published ? world.index : view.gm;
   const players = members.filter((m) => m.role === 'player');
-  const current = (owner && C.getEntry(owner, id)?.owners) || [];
+  // Owners who left or were demoted have no checkbox; drop them so assign() accepts the next change.
+  const current = ((owner && C.getEntry(owner, id)?.owners) || []).filter((u) => players.some((p) => p.userId === u));
   if (!sync || !owner || !can() || !C.manager(ctx.audience)) return null;
   return (
     <fieldset>
