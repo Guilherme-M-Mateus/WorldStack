@@ -1617,3 +1617,18 @@ dialog[open]::backdrop {
 .assistant .proposal .ops label { display: flex; gap: 6px; align-items: baseline; font-weight: 600; }
 .assistant .proposal .results { margin: 6px 0; padding-left: 1.2em; font-size: 13px; }
 .assistant .proposal .results .failed, .assistant .proposal .results .skipped { color: #a3392f; }
+/* Pin previews in change sets (plan 8d) */
+.pin-preview { position: relative; max-width: 100%; margin: 6px 0; user-select: none; touch-action: none; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.pin-preview.blank { aspect-ratio: 4 / 3; background: var(--surface); }
+.pin-preview.blank p { margin: 8px; font-size: 12px; opacity: 0.8; }
+.pin-preview img { display: block; width: 100%; height: auto; }
+.pin-preview svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.pin-preview line { stroke: #c08a2a; stroke-width: 2; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.pin-preview .pin { position: absolute; width: 12px; height: 12px; padding: 0; transform: translate(-50%, -50%); border: 2px solid #fff; border-radius: 50%; background: #777; opacity: 0.55; box-shadow: 0 0 0 1px #0006; }
+.pin-preview .pin.add, .pin-preview .pin.move { opacity: 1; cursor: grab; }
+.pin-preview .pin.add { background: #3f8a4a; }
+.pin-preview .pin.move { background: #c08a2a; }
+.pin-preview .pin.remove { opacity: 1; background: #a3392f; }
+.pin-preview .pin:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.pin-preview .pin span { position: absolute; left: 14px; top: -5px; padding: 0 4px; border-radius: 3px; font-size: 11px; white-space: nowrap; background: var(--bg); pointer-events: none; }
+.pin-preview .pin.remove span { text-decoration: line-through; }
