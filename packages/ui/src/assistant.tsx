@@ -1,25 +1,37 @@
 // packages/ui/src/assistant.tsx
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import {
-  applyChangeSet, changeSetWriter, createRequest, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
+  applyChangeSet, changeSetWriter, countImages, createRequest, MAX_IMAGES, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
   recentGenerated, remainingOps, runAgent, saveChangeSet, setPinPosition, storeSettings, worldPrompt, worldTools, type Card, type ChangeSet, type Extension,
-  type Message, type Op, type OpPreview, type OpResult, type ProviderKind, type ProviderStatus, type Tool,
+  type ImagePart, type ImagePort, type Message, type Op, type OpPreview, type OpResult, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import { ChatMarkdown } from './markdown.js';
 import { PinPreview } from './pin-preview.js';
+import { attachment, imagePort, shrink } from './vision.js';
 import type { Context } from './workspace.js';
 import { RulesSettings } from './rules.js';
 import { CardView, PartySettings, seedsFor, useTable } from './table.js';
 
-type Line = { kind: 'user' | 'assistant' | 'tool' | 'note'; text: string } | { kind: 'card'; card: Card; request: string; text: string };
+type Line = { kind: 'user' | 'assistant' | 'tool' | 'note'; text: string; images?: string[] } | { kind: 'card'; card: Card; request: string; text: string };
+type Pending = { file: File; part: ImagePart; name: string };
+const dataUrl = (p: ImagePart) => `data:${p.mediaType};base64,${p.data}`;
+const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 
-export function toolsFor(ctx: Context, author: string, onProposal?: () => void): Tool[] {
+// Remembered per provider and model; switched off automatically when the provider rejects images.
+const visionKey = (kind: ProviderKind, model: string) => `ai.vision.${kind}.${model}`;
+export const canSee = (kind: ProviderKind, model: string) => localStorage.getItem(visionKey(kind, model)) !== 'false';
+const setSee = (kind: ProviderKind, model: string, on: boolean) => localStorage.setItem(visionKey(kind, model), String(on));
+
+export function toolsFor(ctx: Context, author: string, onProposal?: () => void,
+  extra: { images?: ImagePort | undefined; attachments?: () => { hash: string; name: string }[] } = {}): Tool[] {
   const ids = new Set(ctx.entries.map((e) => e.id));
   return worldTools({
     world: ctx.world,
     visible: (e) => ids.has(e.id),
+    ...(extra.images && { images: extra.images }),
+    ...(extra.attachments && { attachments: extra.attachments }),
     // One writer per call of toolsFor: everything proposed during one answer lands in one change set.
     ...(ctx.can() && { propose: { author, writer: changeSetWriter(ctx.world, author, onProposal) } }),
   });
@@ -44,6 +56,32 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   const [history, setHistory] = useState<Message[]>([]);
   const [busy, setBusy] = useState<AbortController>();
   const [source, setSource] = useState<string>();
+  const [zoom, setZoom] = useState<string>();
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [refused, setRefused] = useState('');
+  // Originals of images sent in this conversation, stored as assets so propose_image can use them.
+  const attached = useRef<{ hash: string; name: string }[]>([]);
+  const port = useMemo(() => imagePort(world), [world]);
+  function attach(files: File[]) {
+    if (!files.length) return;
+    setRefused('');
+    run(async () => {
+      const added: Pending[] = [];
+      try {
+        for (const file of files) {
+          if (pending.length + added.length >= 4) throw new Error('At most 4 images per message.');
+          if (countImages(history) + pending.length + added.length >= MAX_IMAGES)
+            throw new Error(`This conversation already has ${MAX_IMAGES} images. Start a new conversation to add more.`);
+          const { name, ...part } = await attachment(file);
+          added.push({ file, part, name });
+        }
+      } catch (e) {
+        setRefused(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (added.length) setPending((was) => [...was, ...added]);
+      }
+    });
+  }
   const lastRequest = useRef('');
   const table = useTable(ctx, (card) => setLines((l) => [...l, { kind: 'card', card, request: lastRequest.current, text: '' }]));
   const all: Extension = { tools: [...(extend?.tools ?? []), ...table.tools], prompt: [...(extend?.prompt ?? []), ...table.prompt] };
@@ -63,12 +101,17 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   }, [ai, world]);
 
   function send(text: string, mode: 'ask' | 'create' = 'ask') {
-    if (!ai || !status || busy || !text.trim()) return;
+    const images = pending;
+    if (!ai || !status || busy || (!text.trim() && !images.length)) return;
     const settings = loadSettings(status.kind);
     const abort = new AbortController();
     setBusy(abort);
+    setPending([]);
+    setRefused('');
     const task = mode === 'create' ? 'creative' : 'precise';
-    setLines((l) => [...l, { kind: 'user', text }, { kind: 'assistant', text: '' }]);
+    const model = settings[task];
+    const vision = canSee(status.kind, model);
+    setLines((l) => [...l, { kind: 'user', text, images: images.map((p) => dataUrl(p.part)) }, { kind: 'assistant', text: '' }]);
     const append = (t: string) => setLines((l) => {
       const last = l[l.length - 1]!;
       return last.kind === 'assistant' ? [...l.slice(0, -1), { ...last, text: last.text + t }] : [...l, { kind: 'assistant', text: t }];
@@ -79,23 +122,39 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
         lastRequest.current = text;
         // Create mode adds code-drawn seeds and recent results to the user turn, so the system prompt stays cacheable.
         const content = mode === 'create' ? createRequest(text, seedsFor(ctx), await recentGenerated(world)) : text;
-        const messages: Message[] = [...history, { role: 'user', parts: [{ type: 'text', text: content }] }];
+        if (ctx.can())
+          for (const p of images)
+            attached.current.push({ hash: await world.putAsset(new Uint8Array(await p.file.arrayBuffer()), EXTENSIONS[p.file.type] ?? 'png'), name: p.name });
+        const messages: Message[] = [...history, { role: 'user', parts: [{ type: 'text', text: content }, ...images.map((p) => p.part)] }];
+        const tools = [...toolsFor(ctx, 'chat', refresh, { images: port, attachments: () => attached.current }), ...all.tools];
         const result = await runAgent({
           chat: providerChat(ai, status.kind),
           system: worldPrompt({
             world: meta.name,
             ...(ctx.now && { date: C.mirrorContext(world.index).dateText(ctx.now) }),
             canPropose: ctx.can(),
+            vision,
             extra: all.prompt,
           }),
-          tools: [...toolsFor(ctx, 'chat', refresh), ...all.tools],
+          // A model that cannot see images does not get the view tools.
+          tools: vision ? tools : tools.filter((t) => !t.name.startsWith('view_')),
           messages,
-          model: settings[task],
+          model,
+          vision,
+          shrink,
+          onVisionRejected: () => {
+            setSee(status.kind, model, false);
+            setLines((l) => [...l, { kind: 'note', text: "This model can't read images, so it got a text note instead. If that's wrong, switch Can see images back on in Assistant settings." }]);
+          },
           task,
           maxTokens: settings.maxTokens,
           signal: abort.signal,
           onText: append,
-          onTool: (call, r) => setLines((l) => [...l, { kind: 'tool', text: (r.isError ? '⚠ ' : '') + describe(call.name, call.input) }, { kind: 'assistant', text: '' }]),
+          onTool: (call, r) => setLines((l) => [
+            ...l,
+            { kind: 'tool', text: (r.isError ? '⚠ ' : '') + describe(call.name, call.input), images: r.images?.map(dataUrl) ?? [] },
+            { kind: 'assistant', text: '' },
+          ]),
         });
         setHistory(result.messages);
         const why = { length: 'The answer was cut off at the output limit.', refusal: 'The model declined this request.', steps: 'Stopped after too many steps. Ask again more narrowly.', end: '' }[result.stop];
@@ -117,7 +176,7 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
           </button>
         ))}
         <span className="space" />
-        <button title="New conversation" disabled={!!busy} onClick={() => { setLines([]); setHistory([]); }}>New</button>
+        <button title="New conversation" disabled={!!busy} onClick={() => { setLines([]); setHistory([]); setPending([]); attached.current = []; }}>New</button>
         <button title="Close assistant" onClick={close}><Icon name="close" /></button>
       </div>
       {tab === 'Chat' ? (
@@ -139,14 +198,34 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
                   />
                 ) : (
                   l.kind === 'assistant' || l.kind === 'user' ? (
-                    <div key={i} className={l.kind}><ChatMarkdown ctx={ctx} text={l.text} openRule={openRule} /></div>
+                    <div key={i} className={l.kind}>
+                      {l.text && <ChatMarkdown ctx={ctx} text={l.text} openRule={openRule} />}
+                      <Thumbs urls={l.images} open={setZoom} />
+                    </div>
                   ) : (
-                    <p key={i} className={l.kind}>{l.text}</p>
+                    <p key={i} className={l.kind}>{l.text}<Thumbs urls={l.images} open={setZoom} /></p>
                   )
                 ),
               )}
             </div>
-            <form onSubmit={(e) => {
+            {(pending.length > 0 || refused) && (
+              <div className="attachments">
+                {pending.map((p, i) => (
+                  <span key={i} className="thumb">
+                    <img src={dataUrl(p.part)} alt={p.name} />
+                    <button type="button" title={'Remove ' + p.name} onClick={() => setPending((was) => was.filter((x) => x !== p))}><Icon name="close" /></button>
+                  </span>
+                ))}
+                {refused && <p role="alert">{refused}</p>}
+              </div>
+            )}
+            <form
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                attach([...e.dataTransfer.files]);
+              }}
+              onSubmit={(e) => {
               e.preventDefault();
               const create = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'create';
               const box = e.currentTarget.elements.namedItem('ask') as HTMLTextAreaElement;
@@ -158,6 +237,12 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
                 name="ask"
                 aria-label="Ask the assistant"
                 placeholder="Ask about your world…"
+                onPaste={(e) => {
+                  const files = [...e.clipboardData.files];
+                  if (!files.length) return;
+                  e.preventDefault();
+                  attach(files);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -166,6 +251,19 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
                   }
                 }}
               />
+              <label className="attach" title="Attach images">
+                <Icon name="plus" />
+                <input
+                  type="file"
+                  multiple
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  aria-label="Attach images"
+                  onChange={(e) => {
+                    attach([...(e.target.files ?? [])]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
               {busy ? (
                 <button type="button" onClick={() => busy.abort()}>Stop</button>
               ) : (
@@ -180,6 +278,12 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
       ) : (
         <Proposals ctx={ctx} proposals={proposals} refresh={refresh} />
       )}
+      {zoom && (
+        <div className="source" role="dialog" aria-label="Image">
+          <button title="Close image" onClick={() => setZoom(undefined)}><Icon name="close" /></button>
+          <img src={zoom} alt="" />
+        </div>
+      )}
       {source && (
         <div className="source" role="dialog" aria-label="Rules source">
           <button title="Close source" onClick={() => setSource(undefined)}><Icon name="close" /></button>
@@ -187,6 +291,18 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
         </div>
       )}
     </section>
+  );
+}
+
+/** Images sent to or seen by the model; click to open larger. */
+function Thumbs({ urls, open }: { urls?: string[] | undefined; open: (url: string) => void }) {
+  if (!urls?.length) return null;
+  return (
+    <span className="thumbs">
+      {urls.map((url, i) => (
+        <button key={i} type="button" title="Show the image" onClick={() => open(url)}><img src={url} alt="" /></button>
+      ))}
+    </span>
   );
 }
 
@@ -227,7 +343,7 @@ function Proposals({ ctx, proposals, refresh }: { ctx: Context; proposals: Chang
 const NOUNS: Record<Op['kind'], [string, string]> = {
   edit: ['edit', 'edits'], entity: ['new entity', 'new entities'], type: ['new type', 'new types'], fields: ['field change', 'field changes'],
   page: ['page change', 'page changes'], rename: ['rename', 'renames'], trash: ['move to trash', 'moves to trash'],
-  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'], pins: ['pin', 'pins'],
+  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'], pins: ['pin', 'pins'], image: ['image', 'images'],
 };
 function summary(ops: Op[]): string {
   const counts = new Map<Op['kind'], number>();
@@ -238,7 +354,7 @@ function summary(ops: Op[]): string {
 }
 /** Page and field edits need the entity's permission; anything that changes the index needs world edit rights. */
 function allowed(ctx: Context, op: Op, entityId?: string): boolean {
-  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' || op.kind === 'pins' ? ctx.can(entityId) : ctx.can();
+  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' || op.kind === 'pins' || op.kind === 'image' ? ctx.can(entityId) : ctx.can();
 }
 
 function ChangeSetCard({ ctx, set, refresh, finish }: { ctx: Context; set: ChangeSet; refresh: () => void; finish: (items: Done[]) => void }) {
@@ -334,6 +450,8 @@ export function AssistantSettings({ ctx }: { ctx: Context }) {
           const f = new FormData(e.currentTarget);
           const key = String(f.get('key') ?? '');
           storeSettings(kind, { creative: String(f.get('creative')), precise: String(f.get('precise')), maxTokens: Number(f.get('maxTokens')) });
+          setSee(kind, String(f.get('creative')), f.get('seeCreative') === 'on');
+          setSee(kind, String(f.get('precise')), f.get('seePrecise') === 'on');
           run(async () => {
             await ai.configure(kind, String(f.get('base')), key || undefined);
             setStatus(await ai.status());
@@ -355,7 +473,9 @@ export function AssistantSettings({ ctx }: { ctx: Context }) {
         </label>
         <small>Stored in your system keychain. Changing the provider or endpoint asks for the key again.</small>
         <label>Model for creative work <input name="creative" required defaultValue={settings.creative} /></label>
+        <label><input type="checkbox" name="seeCreative" defaultChecked={canSee(kind, settings.creative)} /> This model can see images</label>
         <label>Model for questions and rules <input name="precise" required defaultValue={settings.precise} /></label>
+        <label><input type="checkbox" name="seePrecise" defaultChecked={canSee(kind, settings.precise)} /> This model can see images</label>
         <label>Output limit (tokens) <input name="maxTokens" type="number" min={256} required defaultValue={settings.maxTokens} /></label>
         <button className="primary">Save assistant settings</button>
       </form>
@@ -423,7 +543,7 @@ export function useMcp(ctx: Context, extend?: Extension) {
     let cancelled = false;
     ctx.run(async () => {
       const s = await mcp.start(config.port, config.token, (body) =>
-        handleMcp(body, [...toolsFor(live.current, 'mcp'), ...(ext.current?.tools ?? [])], { name: 'WorldStack', version: '0.1.0' }));
+        handleMcp(body, [...toolsFor(live.current, 'mcp', undefined, { images: imagePort(live.current.world) }), ...(ext.current?.tools ?? [])], { name: 'WorldStack', version: '0.1.0' }));
       if (cancelled) await s();
       else stop = s;
     });
