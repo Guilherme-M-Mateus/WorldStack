@@ -190,6 +190,9 @@ importers:
       '@tauri-apps/api':
         specifier: ^2.13.0
         version: 2.13.0
+      '@worldstack/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
       '@worldstack/storage':
         specifier: workspace:*
         version: link:../../packages/storage
@@ -397,6 +400,9 @@ importers:
       '@tiptap/starter-kit':
         specifier: ^3
         version: 3.35.2
+      '@worldstack/ai':
+        specifier: workspace:*
+        version: link:../ai
       '@worldstack/core':
         specifier: workspace:*
         version: link:../core

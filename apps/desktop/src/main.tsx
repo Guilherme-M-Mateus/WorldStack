@@ -1,14 +1,17 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { createRoot } from 'react-dom/client';
 import { App } from '@worldstack/ui';
 import type { Platform } from '@worldstack/storage';
 import type { Keychain } from '@worldstack/sync-client';
+import type { AiPort, McpPort } from '@worldstack/ai';
 
 declare global {
   interface Window {
     testStorage: <T>(input: { op: string; key: string; args: unknown[] }) => Promise<T>;
     testChoose: () => Promise<string | null>;
+    testAi?: AiPort;
   }
 }
 const encode = (v: unknown) =>
@@ -79,4 +82,52 @@ const onClose = async (close: () => Promise<void>) => {
     await win.destroy();
   });
 };
-createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, keychain, send }} />);
+const ai: AiPort | undefined = !isTauri()
+  ? window.testAi
+  : {
+      status: () => invoke('ai_status'),
+      configure: (kind, base, key) => invoke('ai_configure', { kind, base, key: key ?? null }),
+      async stream(body, onChunk, signal) {
+        const id = crypto.randomUUID();
+        let ended!: () => void;
+        const done = new Promise<void>((resolve) => (ended = resolve));
+        const on = new Channel<number[]>();
+        // Rust sends an empty chunk last; channel messages may arrive after the command returns.
+        on.onmessage = (bytes) => (bytes.length ? onChunk(new Uint8Array(bytes)) : ended());
+        const stop = () => void invoke('ai_cancel', { id });
+        signal.addEventListener('abort', stop, { once: true });
+        try {
+          await invoke('ai_stream', { id, body, on });
+          await done;
+        } finally {
+          signal.removeEventListener('abort', stop);
+        }
+        signal.throwIfAborted();
+      },
+    };
+const mcp: McpPort | undefined = !isTauri()
+  ? undefined
+  : {
+      async start(port, token, handle) {
+        const off = await getCurrentWebviewWindow().listen('mcp', async ({ payload }: { payload: { id: number; body: string } }) => {
+          let body = '';
+          try {
+            body = (await handle(payload.body)) ?? '';
+          } catch {
+            body = JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } });
+          }
+          await invoke('mcp_reply', { id: payload.id, body });
+        });
+        try {
+          await invoke('mcp_start', { port, token });
+        } catch (e) {
+          off();
+          throw e;
+        }
+        return async () => {
+          off();
+          await invoke('mcp_stop');
+        };
+      },
+    };
+createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, keychain, send, ai, mcp }} />);

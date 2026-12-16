@@ -8,6 +8,7 @@ import { BattleMapView } from './battlemap.js';
 import { Icon } from './icon.js';
 import { Page } from './page.js';
 import { Settings } from './settings.js';
+import type { AiPort, McpPort } from '@worldstack/ai';
 
 interface Props {
   world: WorldStore;
@@ -19,6 +20,8 @@ interface Props {
   account: string | undefined;
   error: string;
   mirror: Mirror | undefined;
+  ai: AiPort | undefined;
+  mcp: McpPort | undefined;
 }
 export interface Context extends Props {
   now: C.WorldDate | undefined;
