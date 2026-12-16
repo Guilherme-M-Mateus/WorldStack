@@ -310,6 +310,10 @@ function PinImage({
       const request = ++version;
       const snapshot = new Doc();
       try {
+        if (!C.manager(ctx.audience) && !C.getEntry(world.index,entity.id)) {
+          setImages([]);
+          return;
+        }
         await world.loadReplica(name, snapshot);
         if (request !== version) return;
         const base = snapshot.getMap('map').get('base');
@@ -336,7 +340,7 @@ function PinImage({
   }, [world, entity.id, entity.typeId, fields]);
 
   // Resolve the viewing date in memory. Only a different visible image needs a new blob.
-  const resolve = C.resolver(world.index);
+  const resolve = C.resolver(ctx.view.index);
   const visible = images.map((value) => (now ? C.valueAt(value, now.day, resolve) : value));
   const isHash = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
   const hash = visible.find(isHash) ?? visible.filter(Array.isArray).flat().find(isHash);

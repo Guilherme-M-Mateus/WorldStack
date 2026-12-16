@@ -713,3 +713,46 @@ describe('failed reindexes', () => {
     await world.close();
   });
 });
+
+it('reloads named docs, applies incoming changes live and preserves visibility',async()=>{
+  const {world:w,dir,person} = await newWorld();
+  const id = entityMeta(await w.createTableEntity(person.id,'Moth')).id;
+  expect(getEntry(w.index,id)).toBeUndefined();
+  const names = ['entity/'+id+'/gm','known/p','journal','notes/p'];
+  for (const name of names) {
+    const [a,b] = await Promise.all([w.named(name),w.named(name)]);
+    expect(a).toBe(b);
+    write(a,name);
+    const remote = new Y.Doc();
+    remote.getMap('test').set('n',1);
+    await w.receiveReplica(name,Y.encodeStateAsUpdate(remote));
+    expect(a.getMap('test').get('n')).toBe(1);
+  }
+  await w.setPublic(id,true);
+  expect(getEntry(w.index,id)?.name).toBe('Moth');
+  await w.setPublic(id,false);
+  await w.close();
+  const r = await WorldStore.open(dir,nodePlatform,quiet);
+  expect(getEntry(await r.named('gm-index'),id)?.name).toBe('Moth');
+  expect(getEntry(r.index,id)).toBeUndefined();
+  for (const name of names) expect(entityBody(await r.named(name)).toString()).toContain(name);
+  await r.trashEntity(id);
+  await r.restoreEntity(id);
+  expect(getEntry(r.index,id)).toBeUndefined();
+  expect(getEntry(await r.named('gm-index'),id)).toBeDefined();
+  await r.close();
+});
+
+it('does not publish either half of a failed move', async()=>{
+  const {platform,failing} = failingPlatform();
+  const w = await WorldStore.create(await tempDir(),{name:'I'},platform);
+  const t = addType(w.index,{name:'Hero',icon:'',color:'',fields:[]});
+  const id = entityMeta(await w.createTableEntity(t.id,'Hidden')).id;
+  await w.flush();
+  failing.exec.push('COMMIT');
+  await expect(w.setPublic(id,true)).rejects.toThrow('injected');
+  failing.exec.length = 0;
+  expect(getEntry(w.index,id)).toBeUndefined();
+  expect(getEntry(await w.named('gm-index'),id)?.name).toBe('Hidden');
+  await w.close();
+});

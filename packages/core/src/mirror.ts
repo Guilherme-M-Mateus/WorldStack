@@ -11,7 +11,8 @@ import { bodyChunks, bodyToMarkdown, markdownChunks } from './markdown.js';
 import type { MarkdownContext } from './markdown.js';
 import { parseDate } from './parse-date.js';
 import { ValidationError, newId } from './schema.js';
-import type { FieldDef, TypeDef } from './schema.js';
+import type { Snippet } from './audience.js';
+import type { IndexEntry, FieldDef, TypeDef } from './schema.js';
 import { isTimeline, sameValue } from './time.js';
 import type { Bound, Range } from './time.js';
 import { getType } from './types.js';
@@ -103,7 +104,7 @@ export function fileName(name: string): string {
   return safe || '_';
 }
 
-const RESERVED = new Set(['id', 'type', 'name', 'exists', 'gm']);
+const RESERVED = new Set(['id', 'type', 'name', 'exists', 'gm', 'revealed']);
 
 /** Frontmatter key → field, public and GM-only. A label that is taken (or reserved) gets ` (2)`, ` (3)`… */
 export function fieldKeys(type: TypeDef | undefined): { pub: Map<string, FieldDef>; gm: Map<string, FieldDef> } {
@@ -193,10 +194,11 @@ export function parseValue(ctx: MirrorContext, f: FieldDef, raw: unknown): Parse
 export interface EntityFile {
   front: Record<string, unknown>;
   body: string;
+  secret?: string;
 }
 
 /** An entity as a Markdown file. `withName` adds a `name` key, for when the file name can't carry the exact name. */
-export function entityToMarkdown(ctx: MirrorContext, doc: Y.Doc, withName: boolean): string {
+export function entityToMarkdown(ctx: MirrorContext, doc: Y.Doc, withName: boolean, parts:{gm?:Y.Doc;known?:string} = {}): string {
   const meta = entityMeta(doc);
   const type = getType(ctx.index, meta.typeId);
   const values = getFieldValues(doc);
@@ -205,9 +207,14 @@ export function entityToMarkdown(ctx: MirrorContext, doc: Y.Doc, withName: boole
   if (meta.exists) front.exists = ctx.bound(meta.exists);
   const { pub, gm } = fieldKeys(type);
   for (const [key, f] of pub) if (f.id in values) front[key] = formatValue(ctx, f, values[f.id]);
-  const secret = Object.fromEntries([...gm].filter(([, f]) => f.id in values).map(([key, f]) => [key, formatValue(ctx, f, values[f.id])]));
-  if (Object.keys(secret).length) front.gm = secret;
-  const body = bodyToMarkdown(entityBody(doc), ctx);
+  const privateValues = parts.gm ? getFieldValues(parts.gm) : {};
+  const hidden = Object.fromEntries([...gm].filter(([,f])=>f.id in privateValues)
+    .map(([key,f])=>[key,formatValue(ctx,f,privateValues[f.id])]));
+  const revealed = Object.fromEntries([...gm.values()].filter(f=>f.id in values)
+    .map(f=>[f.id,formatValue(ctx,f,values[f.id])]));
+  if (Object.keys(hidden).length) front.gm = hidden;
+  if (Object.keys(revealed).length) front.revealed = revealed;
+  const body = tableBody(bodyToMarkdown(entityBody(doc),ctx),ctx,parts);
   return `---\n${stringify(front, { lineWidth: 0 })}---\n${body ? `\n${body}\n` : ''}`;
 }
 
@@ -215,7 +222,7 @@ export function entityToMarkdown(ctx: MirrorContext, doc: Y.Doc, withName: boole
 export function parseEntityFile(text: string): EntityFile {
   const src = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   const m = /^---\n([\s\S]*?)\n?---[ \t]*(?:\n|$)/.exec(src);
-  if (!m) return { front: {}, body: src.trim() };
+  if (!m) return { front: {}, ...splitTable(src) };
   let front: unknown;
   try {
     front = parse(m[1]!) ?? {};
@@ -223,7 +230,7 @@ export function parseEntityFile(text: string): EntityFile {
     throw new MirrorParseError(e instanceof Error ? e.message : String(e));
   }
   if (!isObj(front)) throw new MirrorParseError('The frontmatter must be a list of key: value lines');
-  return { front, body: src.slice(m[0].length).trim() };
+  return { front, ...splitTable(src.slice(m[0].length)) };
 }
 
 const EMPTY: EntityFile = { front: {}, body: '' };
@@ -233,7 +240,7 @@ const EMPTY: EntityFile = { front: {}, body: '' };
  * (the file now) to the entity doc, keeping whatever else changed in the doc meanwhile. Values that don't
  * validate are skipped. Returns the problems, one line each.
  */
-export function applyEntityFile(ctx: MirrorContext, doc: Y.Doc, base: EntityFile | undefined, theirs: EntityFile): string[] {
+export function applyEntityFile(ctx: MirrorContext, doc: Y.Doc, base: EntityFile | undefined, theirs: EntityFile, parts:{gm?:Y.Doc;owner?:Y.Doc} = {}): string[] {
   const was = base ?? EMPTY;
   const problems: string[] = [];
   const meta = entityMeta(doc);
@@ -246,6 +253,8 @@ export function applyEntityFile(ctx: MirrorContext, doc: Y.Doc, base: EntityFile
   const sets: [Map<string, FieldDef>, Record<string, unknown>, Record<string, unknown>, string][] = [
     [pub, was.front, theirs.front, ''],
     [gm, gmOf(was), gmOf(theirs), 'gm.'],
+    [new Map([...gm.values()].map(f=>[f.id,f])), isObj(was.front.revealed)?was.front.revealed:{},
+      isObj(theirs.front.revealed)?theirs.front.revealed:{}, 'revealed.'],
   ];
   doc.transact(() => {
     for (const [fields, before, after, prefix] of sets) {
@@ -262,7 +271,9 @@ export function applyEntityFile(ctx: MirrorContext, doc: Y.Doc, base: EntityFile
           continue;
         }
         try {
-          setField(ctx.index, doc, f.id, parsed.value);
+          if (prefix==='gm.' && !parts.gm) throw new ValidationError('GM access required');
+          if (prefix==='revealed.' && !doc.getMap('fields').has(f.id)) throw new ValidationError('Reveal in the app');
+          setField(ctx.index,doc,f.id,parsed.value,prefix==='gm.' ? parts.gm : doc);
         } catch (e) {
           if (!(e instanceof ValidationError)) throw e;
           problems.push(`${prefix}${key}: ${e.message}`);
@@ -275,7 +286,7 @@ export function applyEntityFile(ctx: MirrorContext, doc: Y.Doc, base: EntityFile
       if (range === undefined) problems.push('exists: cannot read these dates');
       else {
         try {
-          setExistence(ctx.index, doc, range);
+          setExistence(parts.owner ?? ctx.index, doc, range);
         } catch (e) {
           if (!(e instanceof ValidationError)) throw e;
           problems.push(`exists: ${e.message}`);
@@ -283,6 +294,11 @@ export function applyEntityFile(ctx: MirrorContext, doc: Y.Doc, base: EntityFile
       }
     }
     if (was.body !== theirs.body) mergeBody(ctx, doc, was.body, theirs.body);
+    if ((was.secret ?? '') !== (theirs.secret ?? '')) {
+      if (!parts.gm) problems.push('GM access required');
+      else mergeBody(ctx,parts.gm,was.secret ?? '',theirs.secret ?? '');
+    }
+
   });
   return problems;
 }
@@ -406,4 +422,90 @@ export function applyMapSidecar(ctx: MirrorContext, doc: Y.Doc, base: MapFile | 
     for (const id of before.keys()) if (!kept.has(id)) map.delete(`pin:${id}`);
   });
   return problems;
+}
+
+function splitTable(src: string): Pick<EntityFile, 'body' | 'secret'> {
+  const lines = src.trim().split('\n');
+  let start = -1,
+    depth = 0,
+    code = '';
+  for (const [i, line] of lines.entries()) {
+    if (code) {
+      if (line.trim().startsWith(code) && !line.trim().slice(code.length).trim()) code = '';
+      continue;
+    }
+    const marker = /^ {0,3}(\x60{3,}|\x7e{3,})/.exec(line);
+    if (marker) {
+      code = marker[1]!;
+      continue;
+    }
+    if (/^ {0,3}:::(secret|known)\b/.test(line) && !/^:::(secret|known)\s*$/.test(line))
+      throw new MirrorParseError('Malformed table section');
+    if (/^:::(secret|known)\s*$/.test(line)) {
+      if (start >= 0) throw new MirrorParseError('Only one trailing table section is allowed');
+      start = i;
+    } else if (start >= 0 && /^:::when\b/.test(line)) depth++;
+    else if (start >= 0 && /^:::\s*$/.test(line)) {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      if (i !== lines.length - 1) throw new MirrorParseError('Table section must come last');
+      const body = lines.slice(0, start).join('\n').trim();
+      return lines[start]!.trim() === ':::known'
+        ? { body }
+        : {
+            body,
+            secret: lines
+              .slice(start + 1, i)
+              .join('\n')
+              .trim(),
+          };
+    }
+  }
+  if (start >= 0) throw new MirrorParseError('Unclosed table section');
+  return { body: src.trim() };
+}
+function tableBody(body: string, ctx: MirrorContext, parts: { gm?: Y.Doc; known?: string }) {
+  if (splitTable(body).body !== body.trim()) throw new MirrorParseError('Reserved table delimiter');
+  const text = parts.gm ? bodyToMarkdown(entityBody(parts.gm), ctx) : parts.known;
+  if (!text) return body;
+  const result = [body, ':::' + (parts.gm ? 'secret' : 'known') + '\n' + text + '\n:::']
+    .filter(Boolean)
+    .join('\n\n');
+  splitTable(result);
+  return result;
+}
+export function knownMarkdown(ctx: MirrorContext, e: IndexEntry, snippets: Snippet[]): string {
+  const fields = getType(ctx.index, e.typeId)?.fields ?? [];
+  return snippets
+    .filter((s) => s.entityId === e.id && s.kind !== 'entity')
+    .map((s) => {
+      if (s.kind === 'text' && s.body) return bodyToMarkdown(s.body, ctx);
+      const f = fields.find((x) => x.id === s.fieldId);
+      return f ? f.label + ' — ' + JSON.stringify(formatValue(ctx, f, s.value)) : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export function playerMarkdown(
+  ctx: MirrorContext,
+  e: IndexEntry,
+  doc: Y.Doc,
+  snippets: Snippet[],
+  snapshot: boolean,
+  withName: boolean,
+) {
+  const extra = knownMarkdown(
+    ctx,
+    e,
+    snippets.filter((s) => !s.fieldId || !doc.getMap('fields').has(s.fieldId)),
+  );
+  if (!snapshot) return entityToMarkdown(ctx, doc, withName, { known: extra });
+  const empty = new Y.Doc();
+  for (const [key, x] of doc.getMap('meta')) empty.getMap('meta').set(key, x);
+  return entityToMarkdown(ctx, empty, withName, {
+    known: [entityToMarkdown(ctx, doc, true), extra].filter(Boolean).join('\n\n'),
+  });
 }

@@ -36,7 +36,7 @@ export function entityMeta(doc: Y.Doc): EntityMeta {
 }
 
 /** Creates the index entry and a fresh entity doc. The caller persists the doc (storage package). */
-export function createEntity(index: Y.Doc, typeId: string, name: string): { entry: IndexEntry; doc: Y.Doc } {
+export function createEntity(index: Y.Doc, typeId: string, name: string, target = index): { entry: IndexEntry; doc: Y.Doc } {
   if (!getType(index, typeId)) throw new ValidationError(`Unknown type: ${typeId}`);
   if (typeof name !== 'string' || !name.trim()) throw new ValidationError('Entity name is required');
   const id = newId();
@@ -48,8 +48,8 @@ export function createEntity(index: Y.Doc, typeId: string, name: string): { entr
     meta.set('name', name.trim());
   });
   const e = new Y.Map<unknown>();
-  index.transact(() => {
-    entriesOf(index).set(id, e);
+  target.transact(() => {
+    entriesOf(target).set(id, e);
     e.set('typeId', typeId);
     e.set('name', name.trim());
     e.set('updated', Date.now());
@@ -73,13 +73,13 @@ export function listEntries(index: Y.Doc, typeId?: string): IndexEntry[] {
  * Re-adds the index entry of an entity whose entry was removed (restoring from trash), with its existence
  * range, so event anchors to it resolve again. Owners are not kept across trash and restore; the GM reassigns them.
  */
-export function restoreEntry(index: Y.Doc, doc: Y.Doc): IndexEntry {
+export function restoreEntry(index: Y.Doc, doc: Y.Doc, target = index): IndexEntry {
   const { id, typeId, name, exists } = entityMeta(doc);
-  if (entriesOf(index).has(id)) throw new ValidationError(`Entity already in index: ${id}`);
+  if (entriesOf(target).has(id)) throw new ValidationError(`Entity already in index: ${id}`);
   if (!getType(index, typeId)) throw new ValidationError(`Unknown type: ${typeId}`);
   const e = new Y.Map<unknown>();
-  index.transact(() => {
-    entriesOf(index).set(id, e);
+  target.transact(() => {
+    entriesOf(target).set(id, e);
     e.set('typeId', typeId);
     e.set('name', name);
     e.set('updated', Date.now());
@@ -184,7 +184,7 @@ function linkIssue(index: Y.Doc, field: FieldDef, value: unknown): string | unde
  * Sets a field's value (null clears it; so does an empty timeline). The value is copied first and the copy is what
  * gets validated and stored, so getters or prototypes can't show validation one thing and storage another.
  */
-export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, input: unknown): void {
+export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, input: unknown, target = doc): void {
   const { id, typeId } = entityMeta(doc);
   const field = getType(index, typeId)?.fields.find((f) => f.id === fieldId);
   if (!field) throw new ValidationError(`Unknown field: ${fieldId}`);
@@ -199,13 +199,13 @@ export function setField(index: Y.Doc, doc: Y.Doc, fieldId: string, input: unkno
   if (err) throw new ValidationError(`${field.label} ${err}`);
   const issue = linkIssue(index, field, value);
   if (issue) throw new ValidationError(`${field.label}: ${issue}`);
-  doc.transact(() => {
-    const values = doc.getMap<unknown>('fields');
+  target.transact(() => {
+    const values = target.getMap<unknown>('fields');
     if (value === null) values.delete(fieldId);
     else values.set(fieldId, value);
-    doc.getMap('attention').delete(fieldId);
+    if (target === doc) doc.getMap('attention').delete(fieldId);
   });
-  touch(index, id);
+  if (target === doc) touch(index, id);
 }
 
 export function getFieldValues(doc: Y.Doc): Record<string, unknown> {

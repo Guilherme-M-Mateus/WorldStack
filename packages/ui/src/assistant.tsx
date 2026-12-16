@@ -28,7 +28,7 @@ export function toolsFor(ctx: Context, author: string, onProposal?: () => void,
   extra: { images?: ImagePort | undefined; attachments?: () => { hash: string; name: string }[] } = {}): Tool[] {
   const ids = new Set(ctx.entries.map((e) => e.id));
   return worldTools({
-    world: ctx.world,
+    world: ctx.world, audience:ctx.audience, ...(ctx.now && {day:ctx.now.day}),
     visible: (e) => ids.has(e.id),
     ...(extra.images && { images: extra.images }),
     ...(extra.attachments && { attachments: extra.attachments }),
@@ -546,7 +546,7 @@ export function useMcp(ctx: Context, extend?: Extension) {
   useEffect(() => {
     const { mcp, world } = ctx;
     const config = mcpConfig(C.getWorldMeta(world.index).id);
-    if (!mcp || !config.on) return;
+    if (ctx.preview || !mcp || !config.on) return;
     let stop: (() => Promise<void>) | undefined;
     let cancelled = false;
     ctx.run(async () => {

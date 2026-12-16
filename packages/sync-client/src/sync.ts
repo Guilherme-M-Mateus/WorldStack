@@ -6,6 +6,7 @@ import { Channel, Denied, Rejected } from './transport.js';
 import { syncAssets } from './assets.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export interface Member {userId:string; username:string; role:Role; notesShared:boolean}
 type Role = 'owner' | 'gm' | 'player' | 'viewer';
 type State = 'connecting' | 'online' | 'offline' | 'revoked' | 'rejected' | 'sign-in-required' | 'stopped';
 const local = Symbol('persisted');
@@ -42,7 +43,7 @@ export class WorldSync {
         try { Y.applyUpdate(channel.doc, update, local); }
         catch (error) { this.#fail(error); }
       }
-      if (!channel || !update || name === 'index') this.#schedule(100);
+      if (!channel || !update || name === 'index' || name === 'gm-index') this.#schedule(100);
     });
     session.signal.addEventListener('abort', this.stop, { once: true });
     store.closing.addEventListener('abort', this.stop, { once: true });
@@ -64,7 +65,14 @@ export class WorldSync {
 
   /** Number of active documents still awaiting synchronization. */
   get pending() {
-    return [...this.#channels].filter(([name, channel]) => channel.pending(this.canWrite(name))).length;
+    return this.store.pendingWrites + [...this.#channels].filter(([name, channel]) => channel.pending(this.canWrite(name))).length;
+  }
+
+  get userId() { return this.session.userId!; }
+  async members():Promise<Member[]> {
+    const r = await this.session.request('/api/worlds/'+this.id+'/members');
+    if (!r.ok) throw Error('Cannot load members');
+    return await r.json() as Member[];
   }
 
   canWrite(name: string) {
@@ -175,8 +183,7 @@ export class WorldSync {
     if (manager) {
       const gm = await this.#document('gm-index');
       for (const entry of listEntries(gm.doc)) names.add('entity/' + entry.id);
-      gm.close();
-      this.#channels.delete('gm-index');
+      names.add('gm-index');
     }
     for (const name of ancillary) if (name !== 'gm-index') names.add(name);
     for (const [name, channel] of this.#channels) {
@@ -184,6 +191,7 @@ export class WorldSync {
     }
     const references = new Map<string, string>();
     for (const name of names) {
+      if (name === 'gm-index') continue;
       this.#abort.signal.throwIfAborted();
       const [kind, key, suffix] = name.split('/');
       if (name !== 'journal' && (!key || !uuid.test(key) || !['known', 'notes', 'entity'].includes(kind!) ||

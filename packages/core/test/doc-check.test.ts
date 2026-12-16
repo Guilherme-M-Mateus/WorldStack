@@ -150,3 +150,22 @@ describe('checkEntityDoc', () => {
     expect(checkEntityDoc(received(doc), id)).toEqual([]);
   });
 });
+
+it('accepts GM scratch and records only on the GM doc',async()=>{
+  const C = await import('../src/index.js');
+  const Y = await import('yjs');
+  const g = new Y.Doc();
+  g.getXmlFragment('scratch').insert(0,[new Y.XmlElement('paragraph')]);
+  g.getMap('reveals').set('s',{snippetId:'s',kind:'text',userId:'p',sourceHash:'abc',at:1});
+  expect(C.checkGmDoc(g)).toEqual([]);
+  expect(C.checkEntityDoc(g,'x')).not.toEqual([]);
+  g.getMap('fields').set('bad',new Y.Map());
+  expect(C.checkGmDoc(g)).not.toEqual([]);
+});
+
+it('rejects invalid reveal records even with valid GM field values', async () => {
+  const {checkGmDoc} = await import('../src/index.js');
+  const g = new Y.Doc();
+  g.getMap('reveals').set('a',{snippetId:'b'});
+  expect(checkGmDoc(g)).toContain('Invalid reveal a');
+});

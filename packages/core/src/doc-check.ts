@@ -198,6 +198,13 @@ export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
         out.push('Invalid public map feature');
     }
   }
+  out.push(...checkValues(doc));
+  for (const [fieldId, v] of doc.getMap<unknown>('attention')) if (!isText(v)) out.push(`attention ${fieldId} must be text`);
+  return out;
+}
+
+function checkValues(doc: Y.Doc) {
+  const out: string[] = [];
   for (const [fieldId, v] of doc.getMap<unknown>('fields')) {
     if (v instanceof Y.AbstractType) out.push(`field ${fieldId}: values must be plain data`);
     else if (isObj(v) && 'timeline' in v) {
@@ -205,6 +212,23 @@ export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
       else if (v.timeline.length > MAX_TIMELINE_ENTRIES) out.push(`field ${fieldId}: too many dated values`);
     }
   }
-  for (const [fieldId, v] of doc.getMap<unknown>('attention')) if (!isText(v)) out.push(`attention ${fieldId} must be text`);
   return out;
+}
+export function checkGmDoc(doc: Y.Doc): string[] {
+  const errors = checkRoots(doc, { fields: 'map', body: 'xml', scratch: 'xml', reveals: 'map' });
+  if (errors.length) return errors;
+  for (const [id, r] of doc.getMap('reveals')) {
+    if (
+      !isObj(r) ||
+      r instanceof Y.AbstractType ||
+      r.snippetId !== id ||
+      !isText(r.userId) ||
+      !isText(r.sourceHash) ||
+      !Number.isSafeInteger(r.at) ||
+      !['field', 'entity', 'text'].includes(String(r.kind)) ||
+      (r.kind === 'field' && !isText(r.fieldId))
+    )
+      errors.push('Invalid reveal ' + id);
+  }
+  return errors.concat(checkValues(doc));
 }

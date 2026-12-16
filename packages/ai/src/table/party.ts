@@ -8,17 +8,17 @@ export interface PartyMember {
   level: number;
 }
 
-export async function loadParty(world: WorldStore): Promise<PartyMember[]> {
+export async function loadParty(world: WorldStore, index = world.index): Promise<PartyMember[]> {
   const [row] = (await world.listLocal('party')) as { members?: PartyMember[] }[];
-  return (row?.members ?? []).filter((m) => C.getEntry(world.index, m.entityId));
+  return (row?.members ?? []).filter((m) => C.getEntry(index, m.entityId));
 }
 export const saveParty = (world: WorldStore, members: PartyMember[]) => world.putLocal('party', 'party', { members });
 
 /** Each member's level: the number in a field labelled Level (the latest dated value), else the stored level. */
-export async function partyLevels(world: WorldStore): Promise<number[]> {
+export async function partyLevels(world: WorldStore, index = world.index): Promise<number[]> {
   const out: number[] = [];
-  for (const m of await loadParty(world)) {
-    const entry = C.getEntry(world.index, m.entityId)!;
+  for (const m of await loadParty(world,index)) {
+    const entry = C.getEntry(index, m.entityId)!;
     const field = C.getType(world.index, entry.typeId)?.fields.find((f) => f.kind === 'number' && f.label.trim().toLowerCase() === 'level');
     const value = field
       ? await world.withEntity(m.entityId, (doc) => {

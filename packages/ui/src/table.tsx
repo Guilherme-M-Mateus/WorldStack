@@ -24,9 +24,9 @@ export function useTable(ctx: Context, onCard: (card: Card) => void): Extension 
   useEffect(() => {
     ctx.run(async () => {
       const rules = rulesOn() ? await rulesDb(ctx) : undefined;
-      const levels = await partyLevels(ctx.world);
+      const levels = await partyLevels(ctx.world,ctx.view.index);
       setExt({
-        tools: tableTools({ world: ctx.world, ...(rules && { rules }), images: imagePort(ctx.world), levels: () => partyLevels(ctx.world), onCard: (c) => onCard(c) }),
+        tools: tableTools({ world: ctx.world, ...(rules && { rules }), images: imagePort(ctx.world), levels: () => partyLevels(ctx.world,ctx.view.index), onCard: (c) => onCard(c) }),
         prompt: [tablePrompt(levels)],
       });
     });
@@ -36,7 +36,7 @@ export function useTable(ctx: Context, onCard: (card: Card) => void): Extension 
 
 export function seedsFor(ctx: Context) {
   const ids = new Set(ctx.entries.map((e) => e.id));
-  return drawSeeds(mulberry32(crypto.getRandomValues(new Uint32Array(1))[0]!), worldFacts(ctx.world.index, (e) => ids.has(e.id)));
+  return drawSeeds(mulberry32(crypto.getRandomValues(new Uint32Array(1))[0]!), worldFacts(ctx.view.index, (e) => ids.has(e.id)));
 }
 
 export function CardView({ ctx, card, reroll, placed }: {
@@ -46,14 +46,14 @@ export function CardView({ ctx, card, reroll, placed }: {
   placed: (map: C.BattleMap) => void;
 }) {
   const [nudge, setNudge] = useState('');
-  const types = C.listTypes(ctx.world.index);
+  const types = C.listTypes(ctx.view.index);
   const [type, setType] = useState(types.find((t) => t.name === 'Character')?.id ?? types[0]?.id ?? '');
   const keepNpc = (c: Extract<Card, { kind: 'npc' }>) => ctx.run(async () => {
-    if (ctx.sync && !confirm('Players in this synced world will see this new entity. Secret entities arrive with Plan 9. Keep it anyway?')) return;
-    const doc = await ctx.world.createEntity(type, c.name);
+    if (!ctx.can()) return;
+    const doc = await ctx.world.createTableEntity(type, c.name);
     const body = [`*${c.role}*`, `**Look.** ${c.look}`, `**Voice.** ${c.voice}`, `**Wants.** ${c.want}`, `**Secret.** ${c.secret}`, `**To stall the party.** ${c.stall}`,
       ...(c.links.length ? [`Linked to ${c.links.map((n) => `[[${n}]]`).join(', ')}.`] : [])].join('\n\n');
-    const problems = C.applyEntityFile(C.mirrorContext(ctx.world.index), doc, undefined, { front: {}, body });
+    const problems = C.applyEntityFile(C.mirrorContext(ctx.view.index), doc, undefined, { front: {}, body });
     ctx.visit(C.entityMeta(doc).id);
     if (problems.length) throw new Error(problems.join('; '));
   });
@@ -138,7 +138,7 @@ async function sizesOf(ctx: Context, ids: string[]): Promise<Map<string, string 
 
 export function PartySettings({ ctx }: { ctx: Context }) {
   const [members, setMembers] = useState<PartyMember[]>([]);
-  useEffect(() => ctx.run(async () => setMembers(await loadParty(ctx.world))), [ctx.world]);
+  useEffect(() => ctx.run(async () => setMembers(await loadParty(ctx.world,ctx.view.index))), [ctx.world]);
   const save = (next: PartyMember[]) => {
     setMembers(next);
     ctx.run(async () => {
@@ -146,7 +146,7 @@ export function PartySettings({ ctx }: { ctx: Context }) {
       window.dispatchEvent(new Event('worldstack-party'));
     });
   };
-  const characters = ctx.entries.filter((e) => C.getType(ctx.world.index, e.typeId)?.name === 'Character');
+  const characters = ctx.entries.filter((e) => C.getType(ctx.view.index, e.typeId)?.name === 'Character');
   return (
     <fieldset>
       <legend>Party</legend>

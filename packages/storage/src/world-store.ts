@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import {
-  createEntity, entityMeta, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity, restoreEntry,
+  moveEntry, createEntity, entityMeta, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity, restoreEntry,
   isBattleMap, syncEntry, worldAccess, type BattleMap,
 } from '@worldstack/core';
 import { Assets, copyAssets } from './assets.js';
@@ -43,6 +43,73 @@ const internal = (dir: string) => join(dir, '.worldstack');
  * `.worldstack/assets/`, `.worldstack/snapshots/`. Loads the index doc eagerly and entity docs on demand.
  */
 export class WorldStore {
+  #named = new Map<string, { doc: Y.Doc; detach: () => void }>();
+  #opening = new Map<string, Promise<Y.Doc>>();
+  named(name: string): Promise<Y.Doc> {
+    this.#assertOpen();
+    if (!/^(gm-index|journal|(?:known|notes)\/[^/]+|entity\/[^/]+\/gm)$/.test(name))
+      throw new StorageError('Invalid table document');
+    const current = this.#named.get(name);
+    if (current) return Promise.resolve(current.doc);
+    const pending = this.#opening.get(name);
+    if (pending) return pending;
+    const load = this.queue
+      .run(async () => {
+        const doc = new Y.Doc();
+        await this.store.load(name, doc);
+        this.#assertOpen();
+        const detach = this.access === 'readwrite' ? this.store.attach(name, doc) : () => {};
+        this.#named.set(name, { doc, detach });
+        this.#notify(name);
+        return doc;
+      })
+      .finally(() => this.#opening.delete(name));
+    this.#opening.set(name, load);
+    return load;
+  }
+  async createTableEntity(type: string, name: string, visibility: 'secret' | 'public' = 'secret') {
+    return this.createEntity(type, name, visibility === 'public' ? this.index : await this.named('gm-index'));
+  }
+  async setPublic(id: string, publish: boolean) {
+    const gm = await this.named('gm-index');
+    await this.#commitDocs(
+      [
+        ['index', this.index],
+        ['gm-index', gm],
+      ],
+      (copies) => moveEntry(copies[publish ? 1 : 0]!, copies[publish ? 0 : 1]!, id),
+    );
+  }
+  async #commitDocs(pairs: readonly (readonly [string, Y.Doc])[], edit: (copies: Y.Doc[]) => void) {
+    await this.flush();
+    await this.queue.run(async () => {
+      this.#assertWritable();
+      const copies = pairs.map(([, live]) => {
+        const copy = new Y.Doc();
+        Y.applyUpdate(copy, Y.encodeStateAsUpdate(live));
+        return copy;
+      });
+      const deltas = new Map<number, Uint8Array>();
+      copies.forEach((d, i) =>
+        d.on('update', (u: Uint8Array) => {
+          const old = deltas.get(i);
+          deltas.set(i, old ? Y.mergeUpdates([old, u]) : u);
+        }),
+      );
+      try {
+        edit(copies);
+        await this.#transaction(async () => {
+          for (const [i, u] of deltas)
+            await this.db.run('INSERT INTO updates (doc,data) VALUES (?,?)', [pairs[i]![0], u]);
+        });
+        for (const [i, u] of deltas) Y.applyUpdate(pairs[i]![1], u, FROM_STORAGE);
+        for (const [i, u] of deltas) this.#notify(pairs[i]![0], u);
+      } finally {
+        for (const d of copies) d.destroy();
+      }
+    });
+  }
+
   readonly #docs = new Map<string, { doc: Y.Doc; detach: () => void }>();
   /** Entity loads in progress, so concurrent callers share one doc. */
   readonly #loading = new Map<string, Promise<Y.Doc>>();
@@ -53,7 +120,9 @@ export class WorldStore {
   #closed = false;
   #revoked = false;
   #closing = new AbortController();
-  get closing() { return this.#closing.signal; }
+  get closing() {
+    return this.#closing.signal;
+  }
   #listeners = new Set<(name: string, update?: Uint8Array) => void>();
   #notify(name: string, update?: Uint8Array) {
     for (const listener of this.#listeners) listener(name, update);
@@ -67,23 +136,35 @@ export class WorldStore {
   async setRevoked(value: boolean) {
     if (this.#revoked === value) return;
     this.#revoked = value;
-    await this.queue.run(() => value
-      ? this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('revoked','1')")
-      : this.db.run("DELETE FROM meta WHERE key='revoked'"));
+    await this.queue.run(() =>
+      value
+        ? this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('revoked','1')")
+        : this.db.run("DELETE FROM meta WHERE key='revoked'"),
+    );
   }
 
   async syncBinding(): Promise<string | undefined> {
-    return this.queue.run(async () => (await this.db.all<{ value: string }>("SELECT value FROM meta WHERE key='sync'"))[0]?.value);
+    return this.queue.run(
+      async () => (await this.db.all<{ value: string }>("SELECT value FROM meta WHERE key='sync'"))[0]?.value,
+    );
   }
 
   setSyncBinding(value: string | null) {
-    return this.queue.run(() => value === null
-      ? this.db.run("DELETE FROM meta WHERE key='sync'")
-      : this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('sync',?)", [value]));
+    return this.queue.run(() =>
+      value === null
+        ? this.db.run("DELETE FROM meta WHERE key='sync'")
+        : this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('sync',?)", [value]),
+    );
+  }
+
+  get pendingWrites() {
+    return this.store.pendingWrites;
   }
 
   isOpenDocument(name: string) {
-    return name === INDEX || (name.startsWith('entity/') && this.#docs.has(name.slice(7)));
+    return (
+      this.#named.has(name) || name === INDEX || (name.startsWith('entity/') && this.#docs.has(name.slice(7)))
+    );
   }
 
   /** A provider uses a separate replica so sync replies cannot include uncommitted edits. */
@@ -96,14 +177,21 @@ export class WorldStore {
 
   async receiveReplica(name: string, update: Uint8Array) {
     this.#assertWritable();
-    if (name === INDEX) {
-      Y.applyUpdate(this.index, update, this.store);
-      return;
+    if (name === INDEX || name === 'gm-index') {
+      await this.#opening.get(name);
+      return this.queue.run(async () => {
+        this.#assertWritable();
+        const doc = name === INDEX ? this.index : this.#named.get(name)?.doc;
+        if (doc) Y.applyUpdate(doc, update, this.store);
+        else this.store.append(name, update);
+      });
     }
+    await this.#opening.get(name);
+
     const id = /^entity\/([^/]+)$/.exec(name)?.[1];
     if (id && this.#loading.has(id)) await this.#loading.get(id)?.catch(() => {});
     this.#assertWritable();
-    const open = id ? this.#docs.get(id) : undefined;
+    const open = id ? this.#docs.get(id) : this.#named.get(name);
     if (open) Y.applyUpdate(open.doc, update, this.store);
     else {
       this.store.append(name, update);
@@ -116,9 +204,11 @@ export class WorldStore {
   }
 
   async listAssets() {
-    const rows = await this.queue.run(() => this.db.all<{ hash: string; ext: string }>('SELECT hash,ext FROM assets'));
+    const rows = await this.queue.run(() =>
+      this.db.all<{ hash: string; ext: string }>('SELECT hash,ext FROM assets'),
+    );
     const files = new Set(await this.platform.fs.readdir(join(internal(this.dir), 'assets')));
-    return rows.filter(row => files.has(row.hash + '.' + row.ext));
+    return rows.filter((row) => files.has(row.hash + '.' + row.ext));
   }
 
   async readAsset(hash: string) {
@@ -128,7 +218,8 @@ export class WorldStore {
   }
 
   static async fromIndex(dir: string, index: Y.Doc, platform: Platform) {
-    if (await platform.fs.exists(join(internal(dir), 'world.sqlite'))) throw new StorageError('World already exists');
+    if (await platform.fs.exists(join(internal(dir), 'world.sqlite')))
+      throw new StorageError('World already exists');
     if (worldAccess(index) === 'readonly') throw new StorageError('Unsupported world version');
     const world = await WorldStore.#openDb(dir, platform, {});
     try {
@@ -157,8 +248,8 @@ export class WorldStore {
     private readonly detachIndex: () => void,
   ) {
     store.onPersisted = (name, update) => this.#notify(name, update);
-    index.getMap('entities').observe(event => {
-      if (event.transaction.origin !== store) return;
+    index.getMap('entities').observe((event) => {
+      if (event.transaction.origin !== store && event.transaction.origin !== FROM_STORAGE) return;
       for (const [id, change] of event.changes.keys) {
         if (change.action !== 'delete') {
           this.queue.push(async () => {
@@ -179,8 +270,14 @@ export class WorldStore {
   }
 
   /** Creates a new, empty world in `dir` (which must not already contain one). */
-  static async create(dir: string, opts: { name: string; description?: string }, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
-    if (await platform.fs.exists(join(internal(dir), 'world.sqlite'))) throw new StorageError(`A world already exists in ${dir}`);
+  static async create(
+    dir: string,
+    opts: { name: string; description?: string },
+    platform: Platform,
+    options: OpenOptions = {},
+  ): Promise<WorldStore> {
+    if (await platform.fs.exists(join(internal(dir), 'world.sqlite')))
+      throw new StorageError(`A world already exists in ${dir}`);
     const world = await WorldStore.#openDb(dir, platform, options);
     try {
       initWorld(world.index, opts);
@@ -193,7 +290,8 @@ export class WorldStore {
 
   /** Opens an existing world folder. */
   static async open(dir: string, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
-    if (!(await platform.fs.exists(join(internal(dir), 'world.sqlite')))) throw new StorageError(`No world in ${dir}`);
+    if (!(await platform.fs.exists(join(internal(dir), 'world.sqlite'))))
+      throw new StorageError(`No world in ${dir}`);
     const world = await WorldStore.#openDb(dir, platform, options);
     try {
       getWorldMeta(world.index); // throws if the index is missing or empty
@@ -209,10 +307,17 @@ export class WorldStore {
   }
 
   /** Copies a snapshot into `newDir` as a separate world with a new id. Never touches the source world. */
-  static async restoreSnapshot(sourceDir: string, snapshot: string, newDir: string, platform: Platform, options: OpenOptions = {}): Promise<WorldStore> {
+  static async restoreSnapshot(
+    sourceDir: string,
+    snapshot: string,
+    newDir: string,
+    platform: Platform,
+    options: OpenOptions = {},
+  ): Promise<WorldStore> {
     const { fs } = platform;
     if (snapshotTime(snapshot) === undefined) throw new StorageError(`Not a snapshot: ${snapshot}`);
-    if (await fs.exists(join(internal(newDir), 'world.sqlite'))) throw new StorageError(`A world already exists in ${newDir}`);
+    if (await fs.exists(join(internal(newDir), 'world.sqlite')))
+      throw new StorageError(`A world already exists in ${newDir}`);
     const created = !(await fs.exists(internal(newDir)));
     try {
       await fs.mkdir(join(internal(newDir), 'assets'));
@@ -221,7 +326,8 @@ export class WorldStore {
       const world = await WorldStore.open(newDir, platform, { ...options, snapshotOnOpen: false });
       try {
         await world.setRevoked(false);
-        if (world.access === 'readonly') throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
+        if (world.access === 'readonly')
+          throw new StorageError('This snapshot was saved by a newer WorldStack; update to restore it');
         await world.setSyncBinding(null);
         // the new folder has none of the old files; without this the mirror would read them as deleted
         await world.queue.run(() => world.db.run('DELETE FROM mirror'));
@@ -275,7 +381,9 @@ export class WorldStore {
 
   /** Failed while some doc update or reindex is not yet written; `flush()` retries them. */
   get health(): Health {
-    return this.store.unwritten === 0 && this.#indexer.failed === 0 ? { ok: true } : { ok: false, error: this.#lastError };
+    return this.store.unwritten === 0 && this.#indexer.failed === 0
+      ? { ok: true }
+      : { ok: false, error: this.#lastError };
   }
 
   /** Queues full-state writes for failed docs and reindexes for entities whose reindex failed. */
@@ -295,27 +403,51 @@ export class WorldStore {
   #assertWritable(): void {
     this.#assertOpen();
     if (this.#revoked) throw new StorageError('Access to this world was revoked');
-    if (this.access === 'readonly') throw new StorageError('This world was saved by a newer WorldStack; update to edit it');
+    if (this.access === 'readonly')
+      throw new StorageError('This world was saved by a newer WorldStack; update to edit it');
   }
 
   /** Reads an entity without keeping it loaded; `fn` must not edit it (edits to an unloaded doc are not saved). */
   async withEntity<T>(id: string, fn: (doc: Y.Doc) => T): Promise<T> {
     this.#assertOpen();
     let out: T;
-    await this.queue.run(() => this.#withDoc(id, async (doc) => {
-      out = fn(doc);
-    }));
+    await this.queue.run(() =>
+      this.#withDoc(id, async (doc) => {
+        out = fn(doc);
+      }),
+    );
     return out!;
   }
 
   /** The Markdown mirror of this world's folder (plan 7). Call `start()` on it, and `stop()` before closing the world. */
   mirror(options: MirrorOptions = {}): Mirror {
     this.#assertOpen();
-    return new Mirror(this, this.platform.fs, {
-      rows: () => this.queue.run(() => this.db.all<MirrorRow>('SELECT path, entity, text FROM mirror')),
-      put: (r) => this.queue.run(() => this.db.run('INSERT OR REPLACE INTO mirror (path, entity, text) VALUES (?, ?, ?)', [r.path, r.entity, r.text])),
-      remove: (path) => this.queue.run(() => this.db.run('DELETE FROM mirror WHERE path = ?', [path])),
-    }, options);
+    return new Mirror(
+      this,
+      this.platform.fs,
+      {
+        audience: () =>
+          this.queue.run(
+            async () =>
+              (await this.db.all<{ value: string }>("SELECT value FROM meta WHERE key='mirror-role'"))[0]?.value,
+          ),
+        remember: (key) =>
+          this.queue.run(() =>
+            this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('mirror-role',?)", [key]),
+          ),
+        rows: () => this.queue.run(() => this.db.all<MirrorRow>('SELECT path, entity, text FROM mirror')),
+        put: (r) =>
+          this.queue.run(() =>
+            this.db.run('INSERT OR REPLACE INTO mirror (path, entity, text) VALUES (?, ?, ?)', [
+              r.path,
+              r.entity,
+              r.text,
+            ]),
+          ),
+        remove: (path) => this.queue.run(() => this.db.run('DELETE FROM mirror WHERE path = ?', [path])),
+      },
+      options,
+    );
   }
 
   /** Loads (or returns the already-loaded) entity doc. Throws EntityLoadError if its data is corrupt. */
@@ -366,7 +498,8 @@ export class WorldStore {
     if (open) return fn(open.doc);
     const doc = new Y.Doc();
     try {
-      if ((await this.store.load(entityDocName(id), doc)) === 0) throw new StorageError(`No stored data for ${id}`);
+      if ((await this.store.load(entityDocName(id), doc)) === 0)
+        throw new StorageError(`No stored data for ${id}`);
       entityMeta(doc);
     } catch (e) {
       doc.destroy();
@@ -388,7 +521,8 @@ export class WorldStore {
     const onUpdate = (_u: Uint8Array, origin: unknown) => {
       if (origin === FROM_STORAGE) return;
       // Synchronously, so the index update is persisted even if the world closes before the reindex runs.
-      if (origin !== this.store) syncEntry(this.index, doc);
+      if (origin !== this.store)
+        syncEntry(getEntry(this.index, id) ? this.index : (this.#named.get('gm-index')?.doc ?? this.index), doc);
       this.#indexer.schedule(id);
     };
     doc.on('update', onUpdate);
@@ -402,9 +536,9 @@ export class WorldStore {
   }
 
   /** Creates an entity of `typeId`, persists it and indexes it. */
-  async createEntity(typeId: string, name: string): Promise<Y.Doc> {
+  async createEntity(typeId: string, name: string, target = this.index): Promise<Y.Doc> {
     this.#assertWritable();
-    const { entry, doc } = createEntity(this.index, typeId, name);
+    const { entry, doc } = createEntity(this.index, typeId, name, target);
     this.store.saveFull(entityDocName(entry.id), doc);
     this.#track(entry.id, doc);
     this.#indexer.schedule(entry.id);
@@ -426,7 +560,7 @@ export class WorldStore {
     this.#assertOpen();
     const docs: Y.Doc[] = [];
     const failed: EntityLoadError[] = [];
-    for (const e of listEntries(this.index, typeId)) {
+    for (const e of [...listEntries(this.index, typeId), ...listEntries(await this.named('gm-index'), typeId)]) {
       try {
         docs.push(await this.entity(e.id));
       } catch (err) {
@@ -458,17 +592,25 @@ export class WorldStore {
   /** Removes the entity from the index into the trash. Its doc is kept so it can be restored. */
   async trashEntity(id: string): Promise<void> {
     this.#assertWritable();
-    const entry = getEntry(this.index, id);
+    const owner = getEntry(this.index, id) ? this.index : await this.named('gm-index');
+    const entry = getEntry(owner, id);
     if (!entry) throw new StorageError(`No entity ${id}`);
     // The entity leaves the index only once its trash row is committed, so a failure leaves it where it was.
     await this.queue.run(async () => {
       await this.#transaction(async () => {
-        await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [id, entry.typeId, entry.name, Date.now()]);
+        if (owner !== this.index)
+          await this.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?,'1')", ['secret-trash/' + id]);
+        await this.db.run('INSERT OR REPLACE INTO trash (id, type_id, name, deleted_at) VALUES (?, ?, ?, ?)', [
+          id,
+          entry.typeId,
+          entry.name,
+          Date.now(),
+        ]);
         await this.db.run('DELETE FROM links WHERE src = ?', [id]);
         await this.db.run('DELETE FROM anchors WHERE src = ?', [id]);
         await this.db.run('DELETE FROM search WHERE id = ?', [id]);
       });
-      removeEntity(this.index, id);
+      removeEntity(owner, id);
       this.#indexer.forget(id);
       this.releaseEntity(id);
     });
@@ -489,23 +631,31 @@ export class WorldStore {
   async listTrash(): Promise<TrashItem[]> {
     this.#assertOpen();
     await this.queue.idle();
-    return this.db.all<TrashItem>('SELECT id, type_id AS typeId, name, deleted_at AS deletedAt FROM trash ORDER BY deleted_at DESC');
+    return this.db.all<TrashItem>(
+      'SELECT id, type_id AS typeId, name, deleted_at AS deletedAt FROM trash ORDER BY deleted_at DESC',
+    );
   }
 
   async restoreEntity(id: string): Promise<Y.Doc> {
     this.#assertWritable();
     const doc = await this.entity(id);
+    const gm = await this.named('gm-index');
+    let owner = this.index;
     // Back into the index only together with removing the trash row.
     await this.queue.run(async () => {
       let restored = false;
       try {
         await this.#transaction(async () => {
           await this.db.run('DELETE FROM trash WHERE id = ?', [id]);
-          restoreEntry(this.index, doc);
+          if ((await this.db.all('SELECT 1 FROM meta WHERE key=?', ['secret-trash/' + id])).length) {
+            owner = gm;
+            await this.db.run('DELETE FROM meta WHERE key=?', ['secret-trash/' + id]);
+          }
+          restoreEntry(this.index, doc, owner);
           restored = true;
         });
       } catch (e) {
-        if (restored) removeEntity(this.index, id); // the commit failed after the index changed
+        if (restored) removeEntity(owner, id); // the commit failed after the index changed
         throw e;
       }
     });
@@ -516,10 +666,18 @@ export class WorldStore {
   /** Permanently deletes a trashed entity's stored data. Cannot be undone. */
   async purgeEntity(id: string): Promise<void> {
     this.#assertWritable();
-    if (getEntry(this.index, id)) throw new StorageError('Only trashed entities can be purged');
+    if (getEntry(this.index, id) || getEntry(await this.named('gm-index'), id))
+      throw new StorageError('Only trashed entities can be purged');
     this.releaseEntity(id);
     // Rows first, then the trash row: if the second step fails the entity stays in the trash and can be purged again.
+    const key = entityDocName(id) + '/gm';
+    const open = this.#named.get(key);
+    open?.detach();
+    open?.doc.destroy();
+    this.#named.delete(key);
+    await this.store.purge(key);
     await this.store.purge(entityDocName(id));
+    await this.queue.run(() => this.db.run('DELETE FROM meta WHERE key=?', ['secret-trash/' + id]));
     await this.queue.run(() => this.db.run('DELETE FROM trash WHERE id = ?', [id]));
   }
 
@@ -558,10 +716,13 @@ export class WorldStore {
   async saveBattleMap(map: BattleMap): Promise<void> {
     this.#assertWritable();
     if (!isBattleMap(map)) throw new StorageError('Invalid battle map');
-    await this.queue.run(() => this.db.run(
-      'INSERT OR REPLACE INTO battlemaps(id, data, updated) VALUES (?, ?, ?)',
-      [map.id, JSON.stringify(map), Date.now()],
-    ));
+    await this.queue.run(() =>
+      this.db.run('INSERT OR REPLACE INTO battlemaps(id, data, updated) VALUES (?, ?, ?)', [
+        map.id,
+        JSON.stringify(map),
+        Date.now(),
+      ]),
+    );
   }
 
   async deleteBattleMap(id: string): Promise<void> {
@@ -573,7 +734,8 @@ export class WorldStore {
   async listLocal(kind: string): Promise<unknown[]> {
     this.#assertOpen();
     const rows = await this.queue.run(() =>
-      this.db.all<{ data: string }>('SELECT data FROM local WHERE kind = ? ORDER BY seq', [kind]));
+      this.db.all<{ data: string }>('SELECT data FROM local WHERE kind = ? ORDER BY seq', [kind]),
+    );
     return rows.map((r) => JSON.parse(r.data) as unknown);
   }
 
@@ -583,11 +745,13 @@ export class WorldStore {
     if (!/^[a-z-]{1,40}$/.test(kind) || !id || id.length > 200 || data.length > 1_000_000)
       throw new StorageError('Invalid local row');
     // Replacing keeps the row's original position, so edits don't reorder lists.
-    await this.queue.run(() => this.db.run(
-      `INSERT INTO local (kind, id, data, seq) VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM local))
+    await this.queue.run(() =>
+      this.db.run(
+        `INSERT INTO local (kind, id, data, seq) VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM local))
        ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data`,
-      [kind, id, data],
-    ));
+        [kind, id, data],
+      ),
+    );
   }
 
   async deleteLocal(kind: string, id: string): Promise<void> {
@@ -641,6 +805,11 @@ export class WorldStore {
     this.#closing.abort();
     try {
       for (const id of [...this.#docs.keys()]) this.releaseEntity(id);
+      for (const { doc, detach } of this.#named.values()) {
+        detach();
+        doc.destroy();
+      }
+      this.#named.clear();
       this.detachIndex();
       this.#unwatch();
       this.#retry();

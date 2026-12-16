@@ -18,3 +18,5 @@ export * from './blocks.js';
 export * from './doc-check.js';
 export * from './markdown.js';
 export * from './mirror.js';
+export * from './audience.js';
+export * from './reveals.js';

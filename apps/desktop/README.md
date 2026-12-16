@@ -69,7 +69,7 @@ SRD 5.1 and SRD 5.2 are © Wizards of the Coast LLC under CC-BY 4.0; other books
 Set up the party under **Assistant → Party** (characters and levels; a number field named Level on the character is used when present). Type what you need and press **Create** (Ctrl+Enter) instead of **Ask**:
 
 - "The party went somewhere I didn't expect, I need a fight." The assistant reads the place, picks monsters from your enabled rules books, balances them against the party with the SRD 5.2 XP budget, and shows an encounter card with tactics, terrain, a twist and its difficulty. **Place on battle map** copies the battle map it chose (tag your battle maps so it can pick) with the creatures placed as tokens linked to their stat blocks.
-- "I need something to stall them." You get an NPC card with a look, a voice, a want, a secret and a way to keep the party busy. **Keep** saves it as an entity (visible to players in a synced world until secrets arrive).
+- "I need something to stall them." You get an NPC card with a look, a voice, a want, a secret and a way to keep the party busy. **Keep** saves it as an entity that starts secret.
 - "Is this encounter fair?" and "Is this item too strong?" get the budget numbers and warnings, or a comparison with items of the same rarity.
 
 Every result is built around random facts from your world and an inspiration prompt drawn by the app, and avoids the names, monsters and twists of your last 30 results. **Reroll** draws again; type a nudge first to steer it.
@@ -92,3 +92,11 @@ pnpm --filter @worldstack/desktop bundle --debug --bundles deb
 Set `CHROMIUM` to an existing Chromium executable to skip the browser install. The browser test injects the Node storage adapter into an isolated page. The native test uses real SQLite and the Tauri webview with temporary directories and a substitute credential store. It starts a disposable loopback server and exercises registration, upload, invitation, download and a live role downgrade. Native tests need a display and can also run without Xvfb on a graphical desktop.
 
 Advanced calendar rules use the core calendar JSON format. When a passage is hidden the body is read-only to protect it during edits. The desktop currently uses one world per process. Native menus, automatic updates, presence, general server administration and deep links are outside this build.
+
+## Secrets and reveals
+
+Upgrade the sync server first. Update every GM client before enabling the folder mirror. Older clients may import a `:::secret` section as public text. Keep GM folders private. Type names, field labels and definitions remain public, including the GM-only flag.
+
+Existing public pages stay public. New pages, file imports and kept NPCs start secret. **Reveal to everyone** publishes the page. Publish a GM field or selected GM prose separately. **View as** opens a read-only preview. Local worlds can preview a Viewer and publish to everyone.
+
+In synced worlds, share an entity snapshot before sending its private fields to a player. Use **Update reveal** to refresh changed entity or field snapshots. Text is a one-time copy. Image permissions stay separate, so media can be unavailable. Player exports put snapshots in a write-only `:::known` block. Removing a reveal or making a page secret again cannot erase copies already delivered.

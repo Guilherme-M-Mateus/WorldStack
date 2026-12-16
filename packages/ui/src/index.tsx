@@ -36,6 +36,7 @@ export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [theme, setTheme] = useState(localStorage.theme ?? 'system');
+  const preview = useRef(false);
   const [mirror, setMirror] = useState<Mirror>();
   const liveSync = useRef(sync);
   liveSync.current = sync;
@@ -98,6 +99,11 @@ export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules 
   useEffect(() => {
     if (!world) return;
     const m = world.mirror({
+      audience: () => {
+        const s = liveSync.current;
+        if (preview.current || (s && (!s.role || !['online','offline','connecting'].includes(s.state)))) return;
+        return s?.role === 'player' ? {role:'player',userId:s.userId} : {role:s?.role ?? 'owner'};
+      },
       canWrite: (id) => {
         const s = liveSync.current;
         return world.access === 'readwrite' && (!s || s.canWrite(id ? 'entity/' + id : 'index'));
@@ -168,7 +174,7 @@ export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules 
       )}
       <div inert={busy} aria-busy={busy}>
         {world ? (
-          <Workspace
+          <Workspace previewRef={preview}
             account={session?.origin}
             {...{ world, sync, run, themeMenu, error, mirror, ai, mcp, rules }}
             close={() => run(() => exclusive(close))}

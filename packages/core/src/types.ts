@@ -164,6 +164,8 @@ export function changeFieldKind(
   kind: FieldKind,
   options: FieldOptions,
   entityDocs: Y.Doc[],
+  gmDocs: Y.Doc[] = [],
+  lookup = index,
 ): { converted: number; flagged: number } {
   const f = fieldMap(index, typeId, fieldId);
   const before = readField(f);
@@ -177,21 +179,21 @@ export function changeFieldKind(
   const dates: DateText | undefined = cal && { parse: (t) => parseDate(cal, t), format: (d) => formatDate(cal, d) };
   let converted = 0;
   let flagged = 0;
-  for (const doc of entityDocs) {
-    if (doc.getMap('meta').get('typeId') !== typeId) continue;
+  for (const doc of [...entityDocs.filter(d=>d.getMap('meta').get('typeId')===typeId),...gmDocs]) {
+    const privateValue = !doc.share.has('meta');
     const values = doc.getMap<unknown>('fields');
     if (!values.has(fieldId)) continue;
     let r = convertValue(values.get(fieldId), before.kind, after, dates);
     const allowed = after.kind === 'link' ? after.options.allowedTypes ?? [] : [];
-    const typeOf = (id: string) => index.getMap<YMap>('entities').get(id)?.get('typeId') as string | undefined;
+    const typeOf = (id: string) => lookup.getMap<YMap>('entities').get(id)?.get('typeId') as string | undefined;
     if (r.ok && allowed.length && (r.value as string[] | null)?.some((t) => !allowed.includes(typeOf(t) ?? ''))) r = { ok: false };
     doc.transact(() => {
       if (r.ok) {
         values.set(fieldId, r.value);
-        doc.getMap('attention').delete(fieldId);
+        if (!privateValue) doc.getMap('attention').delete(fieldId);
         converted++;
       } else {
-        doc.getMap('attention').set(fieldId, `Could not convert ${before.kind} to ${kind}; original value kept`);
+        if (!privateValue) doc.getMap('attention').set(fieldId, `Could not convert ${before.kind} to ${kind}; original value kept`);
         flagged++;
       }
     });

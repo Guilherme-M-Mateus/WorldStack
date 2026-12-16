@@ -18,7 +18,7 @@ export function worldPrompt(i: WorldPromptInput): string {
     'Check suggestions against everything recorded: geography, factions, history, dates and existing characters. Point out contradictions you notice.',
     'Write entity names as [[Name]] so the app can link them.',
     i.canPropose
-      ? 'You cannot change the world directly. Group related changes in one answer so the GM can review them as one change set. Prefer propose_fields and propose_page to full-file edits with propose_edit. Use propose_entity or propose_type for new entities or types. Never claim a change was made. It is only proposed until the GM accepts it. Propose only what the user asked for.'
+      ? 'You cannot change the world directly. Group related changes in one answer so the GM can review them as one change set. New entities start secret. Use gm: for private fields and one trailing :::secret block closed by ::: for GM prose. Use propose_edit for private changes. propose_page writes public prose only. Prefer propose_fields and propose_page to full-file edits with propose_edit. Use propose_entity or propose_type for new entities or types. Never claim a change was made. It is only proposed until the GM accepts it. Propose only what the user asked for.'
       : 'You cannot propose changes in this world; answer and suggest only.',
     i.canPropose ? 'Use read_map before proposing pins with propose_pins. Measure x and y as fractions of image width and height from the top left, and remember that pins are visible to players in a synced world.' : '',
     i.vision ? 'Images cost tokens. Look only when it helps. When a map has an image, use view_map before placing pins. Read x and y from the labelled grid and use region to zoom into dense areas.' : '',

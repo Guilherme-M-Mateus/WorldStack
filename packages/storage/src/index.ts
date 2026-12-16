@@ -6,3 +6,4 @@ export * from './text.js';
 export * from './snapshots.js';
 export * from './world-store.js';
 export * from './mirror.js';
+export * from './table-view.js';

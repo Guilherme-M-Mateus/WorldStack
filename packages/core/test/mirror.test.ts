@@ -36,7 +36,7 @@ function world() {
   setExistence(index, flood.doc, { from: date('340'), to: date('341') });
   const aria = createEntity(index, person.id, 'Aria Varn');
   const field = (label: string, n = 0) => getType(index, person.id)!.fields.filter((f) => f.label === label)[n]!.id;
-  return { index, cal, date, place, person, port, flood, aria, field };
+  return { gm:new Y.Doc(), index, cal, date, place, person, port, flood, aria, field };
 }
 
 const fill = (w: ReturnType<typeof world>) => {
@@ -56,7 +56,7 @@ const fill = (w: ReturnType<typeof world>) => {
   });
   setField(index, d, field('id'), 'reserved label');
   setField(index, d, field('Title', 1), 'second title');
-  setField(index, d, field('Motive'), 'Revenge');
+  setField(index, d, field('Motive'), 'Revenge',w.gm);
   setExistence(index, d, { from: date('300'), to: { event: flood.entry.id, edge: 'start' } });
   const ctx = mirrorContext(index);
   entityBody(d).insert(0, markdownToBody('Keeps the [[Port Sel]] light.\n\n:::when from="@The Flood"\nShe drowned.\n:::', ctx));
@@ -66,7 +66,7 @@ describe('entity files', () => {
   it('writes every field kind, anchors and GM-only fields', () => {
     const w = world();
     fill(w);
-    const text = entityToMarkdown(mirrorContext(w.index), w.aria.doc, false);
+    const text = entityToMarkdown(mirrorContext(w.index), w.aria.doc, false,{gm:w.gm});
     expect(text).toBe(`---
 id: ${w.aria.entry.id}
 type: Character
@@ -108,12 +108,14 @@ She drowned.
     const w = world();
     fill(w);
     const ctx = mirrorContext(w.index);
-    const text = entityToMarkdown(ctx, w.aria.doc, false);
+    const text = entityToMarkdown(ctx, w.aria.doc, false,{gm:w.gm});
     const fresh = createEntity(w.index, w.person.id, 'Copy');
-    expect(applyEntityFile(ctx, fresh.doc, undefined, parseEntityFile(text))).toEqual([]);
+    const gm = new Y.Doc();
+    expect(applyEntityFile(ctx, fresh.doc, undefined, parseEntityFile(text),{gm})).toEqual([]);
+    expect(getFieldValues(gm)[w.field('Motive')]).toBe('Revenge');
     expect(getFieldValues(fresh.doc)).toEqual(getFieldValues(w.aria.doc));
     expect(entityMeta(fresh.doc).exists).toEqual(entityMeta(w.aria.doc).exists);
-    expect(entityToMarkdown(ctx, fresh.doc, false).replace(fresh.entry.id, w.aria.entry.id)).toBe(text);
+    expect(entityToMarkdown(ctx, fresh.doc, false,{gm}).replace(fresh.entry.id, w.aria.entry.id)).toBe(text);
   });
 
   it('names duplicates and odd names by id, and falls back to raw dates without a calendar', () => {
@@ -248,4 +250,31 @@ describe('map sidecars', () => {
     expect(entries[0]![0]).toMatch(/^pin:[a-f0-9-]{36}$/);
     expect(entries[0]![1]).toEqual({ type: 'Point', coordinates: [0.1, 0.2], entityId: aria.entry.id });
   });
+});
+
+it('round trips a private body and fields separately and discards known input',()=>{
+  const {index,aria,field} = world(), ctx = mirrorContext(index);
+  const g = new Y.Doc(), dest = new Y.Doc();
+  setField(index,aria.doc,field('Motive'),'Crown',g);
+  entityBody(g).insert(0,markdownToBody('**Hidden** [[Port Sel]]',ctx));
+  entityBody(aria.doc).insert(0,markdownToBody('Public',ctx));
+  const md = entityToMarkdown(ctx,aria.doc,false,{gm:g});
+  expect(md).toContain('gm:\n  Motive: Crown');
+  expect(md).toContain(':::secret\n');
+  const file = parseEntityFile(md);
+  expect(file.body).toBe('Public');
+  expect(file.secret).toContain('[[Port Sel]]');
+  const copy = createEntity(index,aria.entry.typeId,'Copy');
+  expect(applyEntityFile(ctx,copy.doc,undefined,file,{gm:dest})).toEqual([]);
+  expect(dest.getMap('fields').get(field('Motive'))).toBe('Crown');
+  expect(entityBody(dest).toString()).toBe(entityBody(g).toString());
+  expect(copy.doc.getMap('fields').has(field('Motive'))).toBe(false);
+  const player = entityToMarkdown(ctx,aria.doc,false,{known:'A clue'});
+  expect(player).not.toContain('Crown');
+  expect(player).toContain(':::known\nA clue\n:::');
+  expect(parseEntityFile(player).body).toBe('Public');
+  expect(()=>parseEntityFile('Public\n:::secret\nleak')).toThrow(MirrorParseError);
+  expect(()=>parseEntityFile('Public\n:::secret extra\nleak\n:::')).toThrow(MirrorParseError);
+  expect(parseEntityFile('```\n:::secret\n```').body).toContain(':::secret');
+  expect(parseEntityFile('A\n:::secret\n:::when from="300"\nx\n:::\n:::').secret).toContain('x\n:::');
 });
