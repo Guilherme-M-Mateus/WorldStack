@@ -93,7 +93,7 @@ impl Storage {
                 }
             }
             "open" => {
-                if self.dbs.contains_key(key) || !key.ends_with("/.worldstack/world.sqlite") {
+                if self.dbs.contains_key(key) || !(key.ends_with("/.worldstack/world.sqlite") || key == "app/rules.sqlite") {
                     return Err("already open or invalid database".into());
                 }
                 let db = Connection::open(path)?;
@@ -193,6 +193,12 @@ fn persistence_and_locking() -> ResultV<()> {
     };
     let key = "0/.worldstack/world.sqlite";
     let other = "1/.worldstack/world.sqlite";
+    // The shared rules database opens from the app folder; nothing else there does.
+    s.app = Some(root.join("app"));
+    s.call("open", "app/rules.sqlite", &[])?;
+    s.call("exec", "app/rules.sqlite", &[json!("CREATE TABLE t(a); CREATE VIRTUAL TABLE f USING fts5(b)")])?;
+    s.call("close", "app/rules.sqlite", &[])?;
+    assert!(s.call("open", "app/other.sqlite", &[]).is_err());
     assert!(s.path("0/.worldstack/../other").is_err());
     s.call("mkdir", "0/.worldstack/snapshots", &[])?;
     s.call("open", key, &[])?;

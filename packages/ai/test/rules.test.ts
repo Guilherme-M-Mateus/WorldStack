@@ -87,6 +87,8 @@ describe('import', () => {
     const evil = async (path: string) =>
       JSON.stringify({ results: [], next: path.startsWith('creatures') ? 'https://evil.example/v2/creatures/?page=2' : null });
     await expect(importDocument(db, evil, 'srd-2024')).rejects.toThrow('Unexpected');
+    // A reply without a results list is an error, not an empty last page.
+    await expect(importDocument(db, async () => '{}', 'srd-2024')).rejects.toThrow('Unexpected');
     await db.close();
   });
 });
@@ -119,6 +121,15 @@ describe('tools', () => {
     await expect(run('get_rule', { id: 'tob_ash-drake' })).rejects.toThrow('not in the enabled');
     await setEnabled(db, 'tob', true);
     expect(await run('get_statblock', { id: 'tob_ash-drake' })).toContain('CR 4 (1100 XP)');
+    await db.close();
+  });
+
+  it('caps result counts at 1 to 20', async () => {
+    const { db, run } = await loaded();
+    const query = 'grappled ooze drake';
+    expect((JSON.parse(await run('search_rules', { query })) as unknown[]).length).toBeGreaterThan(1);
+    expect(JSON.parse(await run('search_rules', { query, limit: -1 }))).toHaveLength(1);
+    expect(JSON.parse(await run('search_rules', { query, limit: 0.5 }))).toHaveLength(1);
     await db.close();
   });
 

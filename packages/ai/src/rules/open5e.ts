@@ -13,7 +13,9 @@ async function* pages(fetch: Fetch, first: string): AsyncGenerator<O[]> {
   let path: string | null = first;
   while (path) {
     const page = JSON.parse(await fetch(path)) as { results?: O[]; next?: string | null };
-    yield page.results ?? [];
+    // A reply without a results list must not count as an empty last page: that would replace a book with part of it.
+    if (!Array.isArray(page.results)) throw new Error('Unexpected reply from Open5e');
+    yield page.results;
     if (!page.next) break;
     if (!page.next.startsWith(API)) throw new Error('Unexpected link from Open5e: ' + page.next);
     path = page.next.slice(API.length);

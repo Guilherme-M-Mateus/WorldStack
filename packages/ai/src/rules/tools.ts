@@ -6,6 +6,9 @@ import { citation, crText } from './attribution.js';
 import { entryText } from './statblock.js';
 
 /** Any word may match; ranking prefers entries matching more words and names. */
+/** A whole number from 1 to 20: SQLite reads a negative LIMIT as no limit. */
+const cap = (n: number) => Math.min(Math.max(Math.trunc(n) || 1, 1), 20);
+
 export function orQuery(input: string): string | null {
   const terms = input.split(/\s+/).map((t) => t.replace(/["\p{Cc}]/gu, '')).filter(Boolean);
   return terms.length ? terms.map((t) => `"${t}"`).join(' OR ') : null;
@@ -40,7 +43,7 @@ export function rulesTools(db: Db): Tool[] {
         const q = orQuery(arg<string>(input, 'query', 'string'));
         if (!q) return '[]';
         const kinds = (arg<string[]>(input, 'kinds', 'array', true) ?? []).filter((k) => typeof k === 'string');
-        const limit = Math.min(arg<number>(input, 'limit', 'number', true) ?? 8, 20);
+        const limit = cap(arg<number>(input, 'limit', 'number', true) ?? 8);
         const rows = await db.all<Row & { snippet: string }>(
           `SELECT e.id, e.name, e.kind, e.document, d.name AS docname, snippet(rules_search, 2, '', '', '…', 24) AS snippet
            FROM rules_search s JOIN entries e ON e.id = s.id JOIN documents d ON d.key = e.document
@@ -92,7 +95,7 @@ export function rulesTools(db: Db): Tool[] {
         if (env) where.push("(',' || e.environments || ',') LIKE ?"), params.push(`%,${env.toLowerCase()},%`);
         const skip = ids(input);
         if (skip.length) where.push(`e.id NOT IN (${marks(skip.length)})`), params.push(...skip);
-        const limit = Math.min(arg<number>(input, 'limit', 'number', true) ?? 10, 20);
+        const limit = cap(arg<number>(input, 'limit', 'number', true) ?? 10);
         const rows = await db.all<Row>(`${SELECT} AND ${where.join(' AND ')} ORDER BY random() LIMIT ?`, [...params, limit] as never);
         return JSON.stringify(rows.map((r) => ({ id: r.id, name: r.name, cr: crText(r.cr ?? 0), xp: r.xp, type: r.type, size: r.size, cite: cite(r) })));
       },
@@ -114,7 +117,7 @@ export function rulesTools(db: Db): Tool[] {
         }
         const skip = ids(input);
         if (skip.length) where.push(`e.id NOT IN (${marks(skip.length)})`), params.push(...skip);
-        const limit = Math.min(arg<number>(input, 'limit', 'number', true) ?? 5, 20);
+        const limit = cap(arg<number>(input, 'limit', 'number', true) ?? 5);
         const rows = await db.all<Row>(`${SELECT} AND ${where.join(' AND ')} ORDER BY random() LIMIT ?`, [...params, limit] as never);
         return JSON.stringify(rows.map((r) => ({ id: r.id, name: r.name, rarity: r.rarity, category: r.category, cite: cite(r) })));
       },
