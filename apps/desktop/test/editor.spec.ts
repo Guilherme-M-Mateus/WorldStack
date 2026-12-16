@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -377,6 +378,27 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.getByLabel('Feet per cell')).toHaveValue('10');
     await expect(page.getByLabel('Tags')).toHaveValue('docks, night');
     await expect(page.locator('.pins')).not.toContainText('Orc');
+    // A world saved by a newer WorldStack opens read-only: battle maps show but cannot be changed.
+    await page.getByTitle('Close world').click();
+    const file = join(dir, '.worldstack', 'world.sqlite');
+    await nodePlatform.fs.copyFile(file, file + '.bak');
+    const newer = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    const meta = newer.index.getMap('meta');
+    meta.set('schemaVersion', (meta.get('schemaVersion') as number) + 1);
+    await newer.close();
+    await click('Open world folder');
+    await expect(page.locator('nav footer')).toContainText('Read only');
+    await expect(page.getByTitle('New battle map')).toHaveCount(0);
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    await expect(tokens).toHaveCount(2);
+    await expect(page.getByLabel('Grid', { exact: true })).toBeDisabled();
+    await expect(page.getByLabel('Tags')).toBeDisabled();
+    for (const name of ['Place token', 'Delete battle map', 'Remove'])
+      await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+    await page.getByTitle('Close world').click();
+    await nodePlatform.fs.rename(file + '.bak', file);
+    await click('Open world folder');
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
     page.once('dialog', (dialog) => dialog.accept());
     await click('Delete battle map');
     await expect(page.locator('nav')).not.toContainText('Dockside');
