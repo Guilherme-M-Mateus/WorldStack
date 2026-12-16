@@ -612,7 +612,17 @@ export function Workspace(props: Props) {
           </div>
         )}
       </main>
-      {assistant && <Assistant ctx={ctx} close={() => showAssistant(false)} focusRef={askBox} extend={rules} />}
+      {assistant && <Assistant
+          ctx={ctx}
+          close={() => showAssistant(false)}
+          focusRef={askBox}
+          extend={rules}
+          placed={(map) => {
+            setBattles((list) => [...list, map].sort((a, b) => a.name.localeCompare(b.name)));
+            setBattle(map.id);
+            hideDrawer();
+          }}
+        />}
       {drawer && (
         <section
           className={'drawer' + (expanded ? ' expanded' : '') + (leaving ? ' leaving' : '')}

@@ -1583,3 +1583,13 @@ dialog[open]::backdrop {
 }
 .assistant .source pre { white-space: pre-wrap; font: 13px/1.45 'Lora Variable', serif; }
 .rules-settings details summary { display: flex; align-items: center; gap: 6px; }
+
+.assistant .card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.assistant .card h3 { margin: 0 0 4px; font-family: 'Cinzel Variable', serif; }
+.assistant .card dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0; }
+.assistant .card dt { font-weight: 600; }
+.assistant .card dd { margin: 0; }
+.assistant .card .row { flex-wrap: wrap; gap: 6px; }
+.assistant .card input[aria-label='Nudge'] { flex: 1; min-width: 10em; }
+.assistant .rating { font-size: 13px; }
+.assistant .rating.beyond-high, .assistant .rating.high { color: #a3392f; }

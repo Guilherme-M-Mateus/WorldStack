@@ -3,14 +3,15 @@ import { useEffect, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import {
   applyProposal, dropProposal, handleMcp, listProposals, loadSettings, previewProposal, providerChat, runAgent,
-  saveProposal, storeSettings, worldPrompt, worldTools, type Extension, type Message, type Preview, type Proposal,
-  type ProviderKind, type ProviderStatus, type Tool,
+  createRequest, recentGenerated, saveProposal, storeSettings, worldPrompt, worldTools, type Card, type Extension, type Message,
+  type Preview, type Proposal, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import type { Context } from './workspace.js';
 import { RulesSettings } from './rules.js';
+import { CardView, PartySettings, seedsFor, useTable } from './table.js';
 
-type Line = { kind: 'user' | 'assistant' | 'tool' | 'note'; text: string };
+type Line = { kind: 'user' | 'assistant' | 'tool' | 'note'; text: string } | { kind: 'card'; card: Card; request: string; text: string };
 
 export function toolsFor(ctx: Context, author: string, onProposal?: () => void): Tool[] {
   const ids = new Set(ctx.entries.map((e) => e.id));
@@ -53,11 +54,12 @@ const describe = (name: string, input: unknown) => {
   return `${name.replace(/_/g, ' ')}${i.query ? ': ' + String(i.query) : i.id ? ': ' + String(i.id) : ''}`;
 };
 
-export function Assistant({ ctx, close, extend, focusRef }: {
+export function Assistant({ ctx, close, extend, focusRef, placed }: {
   ctx: Context;
   close: () => void;
   extend?: Extension;
   focusRef?: React.RefObject<HTMLTextAreaElement | null>;
+  placed?: (map: C.BattleMap) => void;
 }) {
   const { ai, world, run } = ctx;
   const [tab, setTab] = useState<'Chat' | 'Proposals'>('Chat');
@@ -66,9 +68,12 @@ export function Assistant({ ctx, close, extend, focusRef }: {
   const [history, setHistory] = useState<Message[]>([]);
   const [busy, setBusy] = useState<AbortController>();
   const [source, setSource] = useState<string>();
+  const lastRequest = useRef('');
+  const table = useTable(ctx, (card) => setLines((l) => [...l, { kind: 'card', card, request: lastRequest.current, text: '' }]));
+  const all: Extension = { tools: [...(extend?.tools ?? []), ...table.tools], prompt: [...(extend?.prompt ?? []), ...table.prompt] };
   // Reads the text with the same tool the model used, so the GM sees exactly what the model saw.
   const openRule = (id: string) => {
-    const tool = extend?.tools.find((t) => t.name === 'get_rule');
+    const tool = all.tools.find((t) => t.name === 'get_rule');
     if (tool) run(async () => setSource(await tool.run({ id })));
   };
   const [proposals, setProposals] = useState<Proposal[]>([]);
@@ -78,12 +83,12 @@ export function Assistant({ ctx, close, extend, focusRef }: {
     refresh();
   }, [ai, world]);
 
-  function send(text: string) {
+  function send(text: string, mode: 'ask' | 'create' = 'ask') {
     if (!ai || !status || busy || !text.trim()) return;
     const settings = loadSettings(status.kind);
     const abort = new AbortController();
     setBusy(abort);
-    const messages: Message[] = [...history, { role: 'user', parts: [{ type: 'text', text }] }];
+    const task = mode === 'create' ? 'creative' : 'precise';
     setLines((l) => [...l, { kind: 'user', text }, { kind: 'assistant', text: '' }]);
     const append = (t: string) => setLines((l) => {
       const last = l[l.length - 1]!;
@@ -92,18 +97,22 @@ export function Assistant({ ctx, close, extend, focusRef }: {
     const meta = C.getWorldMeta(world.index);
     run(async () => {
       try {
+        lastRequest.current = text;
+        // Create mode adds code-drawn seeds and recent results to the user turn, so the system prompt stays cacheable.
+        const content = mode === 'create' ? createRequest(text, seedsFor(ctx), await recentGenerated(world)) : text;
+        const messages: Message[] = [...history, { role: 'user', parts: [{ type: 'text', text: content }] }];
         const result = await runAgent({
           chat: providerChat(ai, status.kind),
           system: worldPrompt({
             world: meta.name,
             ...(ctx.now && { date: C.mirrorContext(world.index).dateText(ctx.now) }),
             canPropose: ctx.can(),
-            ...(extend && { extra: extend.prompt }),
+            extra: all.prompt,
           }),
-          tools: [...toolsFor(ctx, 'chat', refresh), ...(extend?.tools ?? [])],
+          tools: [...toolsFor(ctx, 'chat', refresh), ...all.tools],
           messages,
-          model: settings.precise,
-          task: 'precise',
+          model: settings[task],
+          task,
           maxTokens: settings.maxTokens,
           signal: abort.signal,
           onText: append,
@@ -140,14 +149,25 @@ export function Assistant({ ctx, close, extend, focusRef }: {
         ) : (
           <>
             <div className="log" role="log" aria-live="polite">
-              {lines.filter((l) => l.text).map((l, i) => (
-                <p key={i} className={l.kind}>{l.kind === 'assistant' ? <Rich ctx={ctx} text={l.text} openRule={openRule} /> : l.text}</p>
-              ))}
+              {lines.filter((l) => l.kind === 'card' || l.text).map((l, i) =>
+                l.kind === 'card' ? (
+                  <CardView
+                    key={i}
+                    ctx={ctx}
+                    card={l.card}
+                    placed={(map) => placed?.(map)}
+                    reroll={(nudge) => send(`${l.request}\nMake a different one from "${l.card.kind === 'npc' ? l.card.name : l.card.title}".${nudge ? ' ' + nudge : ''}`, 'create')}
+                  />
+                ) : (
+                  <p key={i} className={l.kind}>{l.kind === 'assistant' ? <Rich ctx={ctx} text={l.text} openRule={openRule} /> : l.text}</p>
+                ),
+              )}
             </div>
             <form onSubmit={(e) => {
               e.preventDefault();
+              const create = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'create';
               const box = e.currentTarget.elements.namedItem('ask') as HTMLTextAreaElement;
-              send(box.value);
+              send(box.value, create ? 'create' : 'ask');
               box.value = '';
             }}>
               <textarea
@@ -158,11 +178,19 @@ export function Assistant({ ctx, close, extend, focusRef }: {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
+                    const form = e.currentTarget.form;
+                    form?.requestSubmit(e.ctrlKey || e.metaKey ? form.querySelector<HTMLButtonElement>('button[value=create]') : undefined);
                   }
                 }}
               />
-              {busy ? <button type="button" onClick={() => busy.abort()}>Stop</button> : <button className="primary">Send</button>}
+              {busy ? (
+                <button type="button" onClick={() => busy.abort()}>Stop</button>
+              ) : (
+                <>
+                  <button className="primary" value="ask" title="Ask (Enter)">Ask</button>
+                  <button value="create" title="Create an encounter, NPC or idea (Ctrl Enter)">Create</button>
+                </>
+              )}
             </form>
           </>
         )
@@ -263,6 +291,7 @@ export function AssistantSettings({ ctx }: { ctx: Context }) {
         <label>Output limit (tokens) <input name="maxTokens" type="number" min={256} required defaultValue={settings.maxTokens} /></label>
         <button className="primary">Save assistant settings</button>
       </form>
+      <PartySettings ctx={ctx} />
       <McpSettings ctx={ctx} />
       <RulesSettings ctx={ctx} />
     </>
