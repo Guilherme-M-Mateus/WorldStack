@@ -24,3 +24,4 @@ export * from './table/cards.js';
 export * from './table/history.js';
 export * from './table/party.js';
 export * from './table/tools.js';
+export * from './markdown.js';
