@@ -373,7 +373,7 @@ export interface MapFile {
 /** A map's features as the `<name>.map.json` sidecar (features spec §C). */
 export function mapSidecar(ctx: MirrorContext, doc: Y.Doc): string {
   const base = doc.share.has('map') ? doc.getMap('map').get('base') : undefined;
-  const pins = mapPins(doc).map(([key, pin]) => ({ id: key.slice(4), at: pin.coordinates, entity: `[[${ctx.ref(pin.entityId)}]]` }));
+  const pins = mapPins(doc).map(([key, { coordinates, entityId, from, to }]) => ({ id: key.slice(4), at: coordinates, entity: `[[${ctx.ref(entityId)}]]`, from, to }));
   return JSON.stringify({ base: isMapBase(base) ? base : null, pins }, null, 2) + '\n';
 }
 
@@ -415,8 +415,10 @@ export function applyMapSidecar(ctx: MirrorContext, doc: Y.Doc, base: MapFile | 
       if (known && sameValue(before.get(raw.id as string), raw)) continue;
       const entityId = typeof raw.entity === 'string' ? ctx.lookup(unwrap(raw.entity)) : undefined;
       const pin: MapPin = { type: 'Point', coordinates: raw.at as [number, number], entityId: entityId ?? '' };
+      if (raw.from !== undefined) pin.from = raw.from as NonNullable<MapPin['from']>;
+      if (raw.to !== undefined) pin.to = raw.to as NonNullable<MapPin['to']>;
       if (!entityId) problems.push(`pins: no entity named ${String(raw.entity)}`);
-      else if (!isMapPin(pin)) problems.push(`pins: ${String(raw.entity)} needs "at": [x, y] between 0 and 1`);
+      else if (!isMapPin(pin)) problems.push(`pins: ${String(raw.entity)} needs "at": [x, y] between 0 and 1 and valid "from"/"to" dates`);
       else map.set(`pin:${known || (typeof raw.id === 'string' && PIN_ID.test(raw.id)) ? (raw.id as string) : newId()}`, pin);
     }
     for (const id of before.keys()) if (!kept.has(id)) map.delete(`pin:${id}`);

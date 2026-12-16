@@ -73,19 +73,23 @@ async function changePins(store: Store, op: Extract<Op, { kind: 'pins' }>, refs:
     current(pin);
     changes.set(pin, null);
   });
+  // An entity may have several pins only when their ranges don't overlap; a timeless pin overlaps everything.
   const pinned = new Set<string>();
+  const timeless = new Set<string>();
   for (const [pin, p] of existing) {
     if (changes.has(pin)) continue;
-    if (pinned.has(p.entityId)) problems.push('Entity pinned twice on this map');
+    const open = p.from === undefined && p.to === undefined;
+    if (timeless.has(p.entityId) || (open && pinned.has(p.entityId))) problems.push('Entity pinned twice on this map');
     pinned.add(p.entityId);
+    if (open) timeless.add(p.entityId);
   }
-  function place(pin: string, entityId: string, x: number, y: number) {
+  function place(pin: string, entityId: string, x: number, y: number, range: C.Range = {}) {
     if (!C.getEntry(index, entityId)) throw new Error('Unknown entity');
-    const p: C.MapPin = { type: 'Point', coordinates: [x, y], entityId };
+    const p: C.MapPin = { type: 'Point', coordinates: [x, y], entityId, ...range };
     if (!C.isMapPin(p)) throw new Error('Invalid pin coordinates');
     changes.set(pin, p);
   }
-  check('move', op.move, ({ pin, x, y }) => place(pin, current(pin).entityId, x, y));
+  check('move', op.move, ({ pin, x, y }) => { const p = current(pin); place(pin, p.entityId, x, y, C.rangeOf(p)); });
   check('add', op.add, ({ pin, entity, x, y }) => {
     if (!/^[a-f0-9-]{36}$/.test(pin) || map.has('pin:' + pin) || changes.has(pin)) throw new Error('Invalid or duplicate pin id');
     const id = resolve(entity, refs);

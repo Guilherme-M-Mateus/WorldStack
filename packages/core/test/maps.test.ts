@@ -29,3 +29,22 @@ it('merges independent public pins and exposes only the map image as an asset', 
   doc.getMap('map').set('pin:' + newId(), { type: 'Point', coordinates: [NaN, 2], entityId: 'west' });
   expect(checkEntityDoc(doc, entry.id)).toContain('Invalid public map feature');
 });
+
+it('validates pin ranges and splits a pin when it moves', async () => {
+  const { movePinAt, mapPins, isMapPin, resolver, inRange } = await import('../src/index.js');
+  const pt = { type: 'Point', coordinates: [0.5, 0.5], entityId: 'cullet' };
+  expect(isMapPin({ ...pt, from: { day: 3, precision: 'day', circa: false }, to: { event: 'e', edge: 'end' } })).toBe(true);
+  expect(isMapPin({ ...pt, from: 3 })).toBe(false);
+  expect(isMapPin({ ...pt, when: 3 })).toBe(false);
+  const index = new Y.Doc();
+  initWorld(index, { name: 'Marches' });
+  const { doc } = createEntity(index, ensureMapType(index).id, 'Atlas');
+  const key = 'pin:' + newId();
+  doc.getMap('map').set(key, pt);
+  movePinAt(index, doc, key, [0.1, 0.2], { day: 10, precision: 'day', circa: false });
+  const pins = mapPins(doc).map(([, p]) => p);
+  expect(pins).toHaveLength(2);
+  const at = (day: number) => pins.filter((p) => inRange(p, day, resolver(index))).map((p) => p.coordinates);
+  expect(at(9)).toEqual([[0.5, 0.5]]);
+  expect(at(10)).toEqual([[0.1, 0.2]]);
+});
