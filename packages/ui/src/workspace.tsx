@@ -8,6 +8,7 @@ import { BattleMapView } from './battlemap.js';
 import { Icon } from './icon.js';
 import { Page } from './page.js';
 import { Settings } from './settings.js';
+import { Assistant, AssistantSettings, useMcp } from './assistant.js';
 import type { AiPort, McpPort } from '@worldstack/ai';
 
 interface Props {
@@ -49,6 +50,8 @@ export function Workspace(props: Props) {
   const [leaving, setLeaving] = useState(false);
   const [focus, setFocus] = useState(false);
   const [panel, setPanel] = useState('');
+  const [assistant, showAssistant] = useState(false);
+  const askBox = useRef<HTMLTextAreaElement>(null);
   const [alphabetical, sortByName] = useState(false);
   const [query, search] = useState('');
   const [hits, setHits] = useState<string[]>([]);
@@ -185,6 +188,7 @@ export function Workspace(props: Props) {
     if (layout !== 'Normal') toggleNav(false);
   }
   const ctx = { ...props, entries, now, can, visit, revision };
+  useMcp(ctx);
   function selectDate(date?: C.WorldDate) {
     if (restricted && date && (!campaign || date.day > campaign.day))
       throw Error('Choose the campaign date or earlier');
@@ -225,6 +229,11 @@ export function Workspace(props: Props) {
         else hideDrawer();
       }
       if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        showAssistant(true);
+        requestAnimationFrame(() => askBox.current?.focus());
+      }
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setFocus(false);
@@ -350,6 +359,9 @@ export function Workspace(props: Props) {
             onClick={() => toggleNav(!nav)}
           >
             <Icon name="sidebar" />
+          </button>
+          <button title="Assistant (Ctrl Space)" aria-pressed={assistant} onClick={() => showAssistant(!assistant)}>
+            <Icon name="sticky-note" />
           </button>
         </header>
         <label className="search">
@@ -597,6 +609,7 @@ export function Workspace(props: Props) {
           </div>
         )}
       </main>
+      {assistant && <Assistant ctx={ctx} close={() => showAssistant(false)} focusRef={askBox} />}
       {drawer && (
         <section
           className={'drawer' + (expanded ? ' expanded' : '') + (leaving ? ' leaving' : '')}
@@ -804,6 +817,9 @@ export function Workspace(props: Props) {
             <button onClick={() => setPanel('Calendar')}>
               <Icon name="calendar" /> Calendar
             </button>
+            <button onClick={() => setPanel('Assistant')}>
+              <Icon name="sticky-note" /> Assistant
+            </button>
             {manager && (
               <>
                 <button onClick={() => setPanel('Types')}>
@@ -840,6 +856,7 @@ export function Workspace(props: Props) {
             </button>
           </>
         )}
+        {panel === 'Assistant' && <AssistantSettings ctx={ctx} />}
         {panel && (
           <Settings
             key={panel}
