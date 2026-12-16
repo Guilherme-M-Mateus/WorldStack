@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
 test('create, link, date, snapshot and reopen', async ({ page }) => {
+  // One long walk through the app; the assistant steps alone take several seconds on a CI runner.
+  test.setTimeout(120_000);
   const root = await mkdtemp(join(tmpdir(), 'worldstack-'));
   let failing = false;
   let dir = join(root, 'world');
