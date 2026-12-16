@@ -89,7 +89,7 @@ describe('changes', () => {
     expect(C.listEntries(w.index).map((e) => e.name)).toEqual(['Velk']);
     await applyOp(w, entity, new Map());
     await applyOp(w, type, new Map());
-    expect(C.listEntries(w.index).map((e) => e.name).sort()).toEqual(['Mira', 'Velk']);
+    expect([...C.listEntries(w.index),...C.listEntries(await w.named('gm-index'))].map((e) => e.name).sort()).toEqual(['Mira', 'Velk']);
     expect(C.listTypes(w.index).map((t) => t.name)).toContain('Ship');
     await saveChangeSet(w, { ...meta, id: 'p5', ops: [type] });
     await w.putLocal('proposal', 'junk', { kind: 'nope' });
@@ -127,12 +127,13 @@ it('groups, validates and persists each add, then previews and applies dependenc
   const partial = await applyChangeSet(w, set, ['op2', 'op5'], () => true);
   expect(partial[1]).toMatchObject({ status: 'skipped', message: expect.stringContaining('op1') });
   expect(remainingOps(set, partial)).toEqual(set.ops.slice(0, 4));
-  const result = await applyChangeSet(w, set, ['op1', 'op2', 'op3'], (_, id) => !id || !!C.getEntry(w.index, id));
+  const hidden = await w.named('gm-index');
+  const result = await applyChangeSet(w, set, ['op1', 'op2', 'op3'], (_, id) => !id || !!C.getEntry(w.index, id) || !!C.getEntry(hidden,id));
   expect(result.slice(0, 3).map(r => r.status)).toEqual(['applied', 'applied', 'applied']);
   const pending = { ...set, ops: remainingOps(set, result) };
   expect(isChangeSet(pending)).toBe(true);
   await applyChangeSet(w, pending, ['op4'], () => true);
-  const mira = C.listEntries(w.index).find(e => e.name === 'Lady Mira')!;
+  const mira = C.listEntries(hidden).find(e => e.name === 'Lady Mira')!;
   expect(mira.exists?.from).toMatchObject({ day: 1 });
   const doc = await w.entity(mira.id);
   const read = () => C.entityToMarkdown(C.mirrorContext(w.index), doc, true);
@@ -303,4 +304,36 @@ it('resolves pin refs during draft replay, selection and partial acceptance', as
   const last = await WorldStore.open(w.dir, nodePlatform, { snapshotOnOpen: false });
   expect(C.mapPins(await last.entity(mapId))[0]?.[1].entityId).toBe(results[0]!.message);
   await last.close();
+});
+
+it('drafts a private NPC, edits GM prose and gates reads',async()=>{
+  const {w,person} = await world();
+  try {
+    const {worldTools} = await import('../src/world-tools.js');
+    const f = C.addField(w.index,person.id,{label:'Lie',kind:'text',gmOnly:true});
+    const op:Op = {kind:'entity',id:'a',ref:'e1',typeId:person.id,
+      proposed:'---\nname: Luna\ngm:\n  Lie: Crown\n---\nPublic\n\n:::secret\nMoon\n:::'};
+    expect((await previewOp(w,{...meta,ops:[]},op)).problems).toEqual([]);
+    const gm = await w.named('gm-index');
+    expect(C.listEntries(gm)).toHaveLength(0);
+    const refs = new Map<string,string>();
+    expect(await applyOp(w,op,refs)).toEqual([]);
+    const id = refs.get('e1')!;
+    expect(C.getEntry(w.index,id)).toBeUndefined();
+    expect(C.getEntry(gm,id)?.name).toBe('Luna');
+    const g = await w.named('entity/'+id+'/gm');
+    expect(C.getFieldValues(g)[f.id]).toBe('Crown');
+    const tools = worldTools({world:w,visible:()=>true,audience:{role:'gm'}});
+    const read = ()=>tools.find(t=>t.name==='read_entity')!.run({id});
+    const base = String(await read());
+    expect(base).toContain(':::secret\nMoon');
+    const edit:Op = {kind:'edit',id:'b',entityId:id,base,proposed:base.replace('Moon','Sun')};
+    expect((await previewOp(w,{...meta,ops:[]},edit)).problems).toEqual([]);
+    expect(C.entityBody(g).toString()).toContain('Moon');
+    expect(await applyOp(w,edit,refs)).toEqual([]);
+    expect(await read()).toContain('Sun');
+    expect(C.entityBody(await w.entity(id)).toString()).not.toContain('Sun');
+    const viewer = worldTools({world:w,visible:()=>true,audience:{role:'viewer'}});
+    await expect(viewer.find(t=>t.name==='read_entity')!.run({id})).rejects.toThrow();
+  } finally { await w.close(); }
 });

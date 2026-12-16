@@ -260,3 +260,23 @@ it('refuses oversized assets', async () => {
   });
   expect(result.status).toBe(413);
 });
+
+it('lists members, uploads private roots and follows the live GM index',async()=>{
+  const t = await setup();
+  const p = await t.invite('player');
+  const gm = await t.join(await t.invite('gm'),'second-gm');
+  expect((await t.sync.members()).find(m=>m.userId===p.userId)).toMatchObject({role:'player',notesShared:false});
+  const id = entityMeta(await t.store.createTableEntity(t.type.id,'Spy')).id;
+  const key = 'entity/'+id+'/gm';
+  (await t.store.named(key)).getMap('fields').set('motive','gold');
+  await t.store.flush();
+  await until(async()=>{
+    await t.sync.syncNow();
+    await gm.syncNow();
+    return (await gm.store.named(key)).getMap('fields').get('motive')==='gold';
+  },10000);
+  expect((await gm.store.named('gm-index')).getMap('entities').has(id)).toBe(true);
+  const player = await t.join(p,'player-cache');
+  expect(player.canWrite('entity/'+id)).toBe(false);
+  expect((await player.store.replicaNames()).map(r=>r.doc)).not.toContain(key);
+});

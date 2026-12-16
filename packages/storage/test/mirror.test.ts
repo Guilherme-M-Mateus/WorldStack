@@ -132,7 +132,8 @@ describe('mirror import', () => {
     const { dir, world, file, mirror } = await setup();
     await writeFile(join(dir, 'Location/Ember Hold.md'), 'A fortress on [[Port Sel]].\n');
     await mirror.scan();
-    const hold = listEntries(world.index).find((e) => e.name === 'Ember Hold')!;
+    const hold = listEntries(await world.named('gm-index')).find((e) => e.name === 'Ember Hold')!;
+    expect(getEntry(world.index,hold.id)).toBeUndefined();
     expect(hold.typeId).toBe(listTypeId(world, 'Location'));
     expect(await file('Location/Ember Hold.md')).toBe(`---\nid: ${hold.id}\ntype: Location\n---\n\nA fortress on [[Port Sel]].\n`);
     await mirror.stop();
@@ -222,4 +223,49 @@ describe('mirror import', () => {
     await mirror.stop();
     await world.close();
   });
+});
+
+it('tracks private files without publishing the entry',async()=>{
+  const C = await import('@worldstack/core');
+  const {WorldStore} = await import('../src/index.js');
+  const {nodePlatform} = await import('../src/node.js');
+  const {tempDir} = await import('./helpers.js');
+  const dir = await tempDir();
+  const w = await WorldStore.create(dir,{name:'I'},nodePlatform);
+  const t = C.addType(w.index,{name:'Hero',icon:'',color:'',fields:[]});
+  const id = C.entityMeta(await w.createTableEntity(t.id,'East')).id;
+  const g = await w.named('entity/'+id+'/gm');
+  C.entityBody(g).insert(0,C.markdownToBody('Cipher',C.mirrorContext(w.index)));
+  const m = w.mirror({canWrite:()=>true});
+  try {
+    await m.start();
+    await m.stop();
+    const text = new TextDecoder().decode(await nodePlatform.fs.readFile(dir+'/Hero/East.md'));
+    expect(text).toContain(':::secret\nCipher');
+    expect(C.getEntry(w.index,id)).toBeUndefined();
+  } finally { await w.close(); }
+});
+
+it('regenerates player snapshots on a role change without importing the GM export', async () => {
+  const C = await import('@worldstack/core');
+  let audience: import('@worldstack/core').Audience = {role:'owner'};
+  const {world,person,mirror,file,settle} = await setup({audience:()=>audience});
+  try {
+    const doc = await world.createTableEntity(person.id,'Moth');
+    const id = C.entityMeta(doc).id;
+    const g = await world.named('entity/'+id+'/gm');
+    const entry = C.getEntry(await world.named('gm-index'),id)!;
+    C.entityBody(doc).insert(0,markdownToBody('Snapshot',mirrorContext(world.index)));
+    await C.share(g,await world.named('known/p'),'p',id,{kind:'entity',entry,doc});
+    C.entityBody(g).insert(0,markdownToBody('Private',mirrorContext(world.index)));
+    await settle();
+    expect(await file('Character/Moth.md')).toContain('Private');
+    audience = {role:'player',userId:'p'};
+    await mirror.scan();
+    const text = await file('Character/Moth.md');
+    expect(text).toContain(':::known');
+    expect(text).toContain('Snapshot');
+    expect(text).not.toContain('Private');
+    expect(C.getEntry(world.index,id)).toBeUndefined();
+  } finally { await mirror.stop(); await world.close(); }
 });

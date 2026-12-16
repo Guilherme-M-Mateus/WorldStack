@@ -1,6 +1,6 @@
 // packages/ai/src/world-tools.ts
 import * as C from '@worldstack/core';
-import type { WorldStore } from '@worldstack/storage';
+import { tableView, type TableView, type WorldStore } from '@worldstack/storage';
 import { arg, num, schema, str } from './args.js';
 import { imageSize } from './image-size.js';
 import { draft } from './changes/engine.js';
@@ -11,6 +11,8 @@ import type { ImagePort, Tool } from './types.js';
 
 export interface WorldAccess {
   world: WorldStore;
+  audience?: C.Audience;
+  day?: number;
   images?: ImagePort;
   attachments?: () => { hash: string; name: string }[];
   /** Same filter as the navigator: hides entries outside the viewing date for restricted users. */
@@ -26,24 +28,44 @@ const fieldDefs = { type: 'array', items: schema({ label: str('Field label'), ki
 const json = (v: unknown) => JSON.stringify(v);
 
 export function worldTools(a: WorldAccess): Tool[] {
+  // The pending proposal belongs to the conversation. Each call gets its own current audience projection.
+  const state: { current?: ChangeSet } = {};
+  return buildTools(a, state).map(tool => ({
+    ...tool,
+    async run(input, signal) {
+      const view = await tableView(a.world, a.audience ?? { role: 'viewer' }, a.day, a.visible);
+      for (const e of view.entries) if (!a.visible(e)) C.removeEntity(view.index, e.id);
+      return buildTools(a, state, view).find(t => t.name === tool.name)!.run(input, signal);
+    },
+  }));
+}
+
+function buildTools(a: WorldAccess, state: { current?: ChangeSet }, view?: TableView): Tool[] {
   const { world, images } = a;
-  const index = world.index;
+  const audience = a.audience ?? { role: 'viewer' };
+  const index = view?.index ?? world.index;
   const typeName = (id: string) => C.getType(index, id)?.name ?? id;
   const visibleEntry = (id: string) => {
     const e = C.getEntry(index, id);
     if (!e || !a.visible(e)) throw new Error(`There is no entity with id ${id}. Use search or list_entities.`);
     return e;
   };
-  const markdown = (id: string) => world.withEntity(id, (doc) => C.entityToMarkdown(C.mirrorContext(index), doc, true));
+  async function markdown(id:string) {
+    const e = visibleEntry(id);
+    const doc = await view!.doc(id,true);
+    const ctx = C.mirrorContext(index);
+    return view!.gm ? C.entityToMarkdown(ctx,doc,true,{gm:await world.named('entity/'+id+'/gm')})
+      : C.playerMarkdown(ctx,e,doc,view!.k?.snippets ?? [],!C.getEntry(world.index,id),true);
+  }
   const findType = (wanted: string) => {
     const t = C.listTypes(index).find((t) => t.id === wanted || t.name.toLowerCase() === wanted.trim().toLowerCase());
     if (!t) throw new Error(`No type "${wanted}". Types: ${C.listTypes(index).map((t) => t.name).join(', ')}`);
     return t;
   };
-  let current: ChangeSet | undefined;
   async function pending() {
+    if (!C.manager(audience) || !a.propose) throw Error('No proposals available');
     const copy = await draft(world);
-    for (const op of current?.ops ?? []) await copy.preview(op);
+    for (const op of state.current?.ops ?? []) await copy.preview(op);
     return copy;
   }
   type Draft = Awaited<ReturnType<typeof pending>>;
@@ -60,7 +82,7 @@ export function worldTools(a: WorldAccess): Tool[] {
     const copy = await pending();
     const ops: Input[] = [];
     const problems: string[] = [];
-    let n = current?.ops.filter(op => op.kind === 'entity').length ?? 0;
+    let n = state.current?.ops.filter(op => op.kind === 'entity').length ?? 0;
     for (const [i, item] of items.entries()) {
       try {
         const op = await build(item, copy);
@@ -76,7 +98,7 @@ export function worldTools(a: WorldAccess): Tool[] {
     }
     if (problems.length) throw new Error('Not proposed. Fix these and try again: ' + problems.join('; '));
     const { set, refs } = await a.propose!.writer.add(ops, why);
-    current = set;
+    state.current = set;
     return `Proposed. The GM will review it in the Proposals tab (id ${set.id}).` +
       (refs.length ? ' Use ' + refs.map(ref => 'ref:' + ref).join(', ') + ' in later calls.' : '');
   }
@@ -100,7 +122,7 @@ export function worldTools(a: WorldAccess): Tool[] {
     return entry;
   }
   function mapData(id: string) {
-    return world.withEntity(id, doc => {
+    return view!.doc(id,true).then(doc => {
       const base = doc.getMap('map').get('base');
       const pins = C.mapPins(doc).flatMap(([key, { entityId, coordinates: [x, y] }]) => {
         const e = C.getEntry(index, entityId);
@@ -117,7 +139,7 @@ export function worldTools(a: WorldAccess): Tool[] {
       schema: schema({ query: str('Words to find'), limit: num('Maximum results, default 20, at most 50') }, ['query']),
       async run(input) {
         const limit = Math.min(arg<number>(input, 'limit', 'number', true) ?? 20, 50);
-        const hits = await world.search(arg<string>(input, 'query', 'string'), limit * 2);
+        const hits = await view!.search(arg<string>(input, 'query', 'string'), limit * 2);
         return json(hits.flatMap((h) => {
           const e = C.getEntry(index, h.id);
           return e && a.visible(e) ? [{ id: h.id, name: h.name, type: typeName(e.typeId), snippet: h.snippet }] : [];
@@ -131,7 +153,7 @@ export function worldTools(a: WorldAccess): Tool[] {
       async run() {
         return json(C.listTypes(index).map((t) => ({
           id: t.id, name: t.name,
-          fields: [...C.fieldKeys(t).pub].map(([label, f]) => ({ label, kind: f.kind, ...(Object.keys(f.options).length && { options: f.options }) })),
+          fields: [...C.fieldKeys(t).pub,...(C.manager(audience)?C.fieldKeys(t).gm:[])].map(([label, f]) => ({ label, kind: f.kind, ...(f.gmOnly && {gmOnly:true}), ...(Object.keys(f.options).length && { options: f.options }) })),
         })));
       },
     },
@@ -183,10 +205,10 @@ export function worldTools(a: WorldAccess): Tool[] {
           if (e.exists && overlaps(e.exists)) out.push({ entity: e.name, id: id ?? e.id, type: typeName(e.typeId), what: 'exists', ...ctx.bound(e.exists) });
         if (id) {
           const type = C.getType(source, entries[0]!.typeId);
-          const values = copy ? C.getFieldValues(await copy.entity(copy.lookup(id))) : await world.withEntity(id, C.getFieldValues);
+          const values = copy ? C.getFieldValues(await copy.entity(copy.lookup(id))) : C.getFieldValues(await view!.projected(id,false));
           for (const f of type?.fields ?? []) {
             const v = values[f.id];
-            if (f.gmOnly || !C.isTimeline(v)) continue;
+            if (!C.isTimeline(v)) continue;
             for (const t of v.timeline)
               if (overlaps(t)) out.push({ field: f.label, value: C.formatValue(ctx, f, t.value), ...ctx.bound(C.rangeOf(t)) });
           }
@@ -205,7 +227,7 @@ export function worldTools(a: WorldAccess): Tool[] {
         const source = copy?.index ?? index;
         const out = [];
         for (const e of C.listEntries(source).filter(a.visible)) {
-          const links = copy ? C.extractLinks(source, await copy.entity(e.id)) : await world.withEntity(e.id, doc => C.extractLinks(index, doc));
+          const links = copy ? C.extractLinks(source, await copy.entity(e.id)) : C.extractLinks(index,await view!.projected(e.id));
           if (links.includes(wanted)) out.push({ id: copy?.publicId(e.id) ?? e.id, name: e.name });
           if (out.length === 100) break;
         }
@@ -260,11 +282,11 @@ export function worldTools(a: WorldAccess): Tool[] {
             throw new Error('Region must be within 0 to 1 and at least 0.05 wide and tall.');
           region = { x0, y0, x1, y1 };
         }
-        const { hash, pins } = await world.withEntity(id, doc => {
+        const { hash, pins } = await view!.doc(id,true).then(doc => {
           const base = doc.getMap('map').get('base');
           if (!C.isMapBase(base)) throw new Error('This map has no image. Use read_map for its pins.');
           const pins = C.mapPins(doc).flatMap(([, { entityId, coordinates: [x, y] }]) => {
-            const e = C.getEntry(index, entityId);
+            const e = view!.entries.find(e=>e.id===entityId);
             return e ? [{ x, y, ...(a.visible(e) && { name: e.name }) }] : [];
           });
           return { hash: base.hash, pins };
@@ -285,7 +307,7 @@ export function worldTools(a: WorldAccess): Tool[] {
         const fields = [...C.fieldKeys(C.getType(index, entry.typeId)).pub].filter(([key, f]) =>
           f.kind === 'image' && (!label || key === label));
         if (!fields.length) throw new Error('No such public image field. Use list_types.');
-        const values = await world.withEntity(entry.id, C.getFieldValues);
+        const values = C.getFieldValues(await view!.doc(entry.id,true));
         for (const [key, f] of fields) {
           const raw = values[f.id];
           const value = C.isTimeline(raw) ? raw.timeline[imageEntry(index, raw.timeline)]?.value : raw;
@@ -301,7 +323,7 @@ export function worldTools(a: WorldAccess): Tool[] {
       },
     },
   );
-  if (!a.propose) return tools;
+  if (!a.propose || !C.manager(audience)) return tools;
   // Trashed names can be spoilers, and only editors can restore.
   tools.push(
     {

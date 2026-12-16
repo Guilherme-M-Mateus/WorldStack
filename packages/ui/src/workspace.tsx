@@ -1,3 +1,6 @@
+import {tableView,type TableView} from '@worldstack/storage';
+import {ViewAs} from './secrets.js';
+import type {Member} from '@worldstack/sync-client';
 import { useEffect, useState, useRef, useReducer, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import * as C from '@worldstack/core';
@@ -13,6 +16,7 @@ import { useRules } from './rules.js';
 import type { AiPort, McpPort, RulesPort } from '@worldstack/ai';
 
 interface Props {
+  previewRef: {current:boolean};
   world: WorldStore;
   sync: WorldSync | undefined;
   run: Run;
@@ -26,19 +30,99 @@ interface Props {
   mcp: McpPort | undefined;
   rules: RulesPort | undefined;
 }
-export interface Context extends Props {
+interface Viewing extends Props {
+  audience: C.Audience;
+  view: TableView;
+  preview: boolean;
+  members: Member[];
+  setAudience: (v: C.Audience) => void;
+  revision: number;
+}
+export interface Context extends Viewing {
   now: C.WorldDate | undefined;
   entries: C.IndexEntry[];
   can: (id?: string) => boolean;
   visit: (id: string, right?: boolean) => void;
-  revision: number;
 }
 export function Workspace(props: Props) {
-  const { world, sync, run, close, themeMenu, publish } = props;
-  const { index } = world;
-  const meta = C.getWorldMeta(index);
+  const { world, sync, run, previewRef } = props;
+  const [selected, select] = useState<C.Audience>();
+  const [members, setMembers] = useState<Member[]>([]);
   const [revision, update] = useReducer((x) => x + 1, 0);
   const [, tick] = useReducer((x) => x + 1, 0);
+  const [loaded, setLoaded] = useState<{ view: TableView; key: string; revision: number }>();
+  const role = sync ? sync.role : 'owner';
+  const manager = role === 'owner' || role === 'gm';
+  const audience: C.Audience = manager
+    ? (selected ?? { role })
+    : role === 'player'
+      ? { role, userId: sync!.userId }
+      : { role: 'viewer' };
+  const key = JSON.stringify([role, audience]);
+  const preview = manager && !C.manager(audience);
+  previewRef.current = preview;
+  useEffect(() => {
+    const off = world.onReplicaChange((name, u) => {
+      if (u || name === 'assets') update();
+    });
+    const timer = setInterval(tick, 500);
+    world.index.on('update', update);
+    return () => {
+      off();
+      clearInterval(timer);
+      world.index.off('update', update);
+      previewRef.current = false;
+    };
+  }, [world]);
+  useEffect(() => {
+    let live = true;
+    if (role && ['owner', 'gm', 'viewer', 'player'].includes(role))
+      run(async () => {
+        const view = await tableView(world, audience);
+        if (live) setLoaded({ view, key, revision });
+      });
+    return () => {
+      live = false;
+    };
+  }, [world, key, revision]);
+  useEffect(() => {
+    if (!manager || !sync) return;
+    let live = true;
+    const refresh = () =>
+      run(async () => {
+        const m = await sync.members();
+        if (live) setMembers(m);
+      });
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [sync, role]);
+  if (!role || loaded?.key !== key)
+    return (
+      <main>
+        Checking permissions… <button onClick={props.close}>Close world</button>
+      </main>
+    );
+  return (
+    <WorkspaceView
+      key={key}
+      {...props}
+      {...{ audience, preview, members, view: loaded.view, revision: loaded.revision }}
+      setAudience={(v) => {
+        previewRef.current = !C.manager(v);
+        select(C.manager(v) ? undefined : v);
+      }}
+    />
+  );
+}
+function WorkspaceView(props: Viewing) {
+  const { world, sync, run, close, themeMenu, publish } = props;
+  const {index} = props.view;
+  const {revision,preview} = props;
+  const meta = C.getWorldMeta(index);
   const [mode, setMode] = useState(localStorage[meta.id] ?? 'Normal');
   const [small, resize] = useState(innerWidth < 990);
   const layout = small ? 'Compact' : mode;
@@ -108,13 +192,13 @@ export function Workspace(props: Props) {
     types = C.listTypes(index);
   const campaign = C.campaignDate(index),
     cal = C.defaultCalendar(index);
-  const restricted = !!sync && sync.role !== 'gm' && sync.role !== 'owner';
+  const restricted = !C.manager(props.audience);
   const now = restricted && (!campaign || (pin && pin.day > campaign.day)) ? campaign : (pin ?? campaign);
   const entries = all.filter((e) =>
     now ? C.existsAt(e, now.day, C.resolver(index)) : !restricted || !e.exists,
   );
   const can = (id?: string) =>
-    world.health.ok &&
+    !preview && !props.previewRef.current && world.health.ok &&
     world.access === 'readwrite' &&
     (!sync ||
       (['online', 'offline', 'connecting'].includes(sync.state) &&
@@ -132,6 +216,7 @@ export function Workspace(props: Props) {
   useEffect(() => {
     let live = true;
     run(async () => {
+      if (restricted) return;
       const list = await world.listBattleMaps();
       if (live) setBattles(list);
     });
@@ -155,7 +240,7 @@ export function Workspace(props: Props) {
     });
   }
   function matches(e: C.IndexEntry) {
-    return !query || (manager ? hits.includes(e.id) : e.name.toLowerCase().includes(query.toLowerCase()));
+    return !query || hits.includes(e.id);
   }
   const results = manager && query ? all : entries;
   // Keep the drawer mounted until its exit animation ends; reduced motion still runs a short fade.
@@ -206,17 +291,11 @@ export function Workspace(props: Props) {
     if (map?.id !== id) world.releaseEntity(id);
   }
   useEffect(() => {
-    index.on('update', update);
-    const off = world.onReplicaChange(update);
-    const timer = setInterval(tick, 600);
     function size() {
       resize(innerWidth < 990);
     }
     window.addEventListener('resize', size);
     return () => {
-      clearInterval(timer);
-      off();
-      index.off('update', update);
       window.removeEventListener('resize', size);
     };
   }, [world]);
@@ -232,7 +311,7 @@ export function Workspace(props: Props) {
         else hideDrawer();
       }
       if (!(e.ctrlKey || e.metaKey)) return;
-      if (e.code === 'Space') {
+      if (!preview && e.code === 'Space') {
         e.preventDefault();
         showAssistant(true);
         requestAnimationFrame(() => askBox.current?.focus());
@@ -255,15 +334,15 @@ export function Workspace(props: Props) {
   }, [expanded]);
   useEffect(() => {
     let live = true;
-    if (query && manager)
+    if (query)
       run(async () => {
-        const rows = await world.search(query);
+        const rows = await (await tableView(world,props.audience,now?.day)).search(query);
         if (live) setHits(rows.map((r) => r.id));
       });
     return () => {
       live = false;
     };
-  }, [query, manager, revision]);
+  }, [query, manager, revision,now?.day]);
   useEffect(() => {
     if (panel) dialog.current?.showModal();
     else dialog.current?.close();
@@ -298,7 +377,7 @@ export function Workspace(props: Props) {
           ))}
         </div>
         {entry ? (
-          <Page key={id} {...{ entry, ctx, dismiss, links: links && !second }} />
+          <Page key={id+String(!!C.getEntry(world.index,id))} {...{ entry, ctx, dismiss, links: links && !second }} />
         ) : (
           <div className="empty">
             <h1>{second ? 'Facing page' : meta.name}</h1>
@@ -329,7 +408,7 @@ export function Workspace(props: Props) {
   function setCampaign(day: number) {
     run(() => {
       if (!can()) return;
-      C.setCampaignDate(index, { day, precision: 'day', circa: false });
+      C.setCampaignDate(world.index, { day, precision: 'day', circa: false });
       setPin(undefined);
     });
   }
@@ -363,10 +442,11 @@ export function Workspace(props: Props) {
           >
             <Icon name="sidebar" />
           </button>
-          <button title="Assistant (Ctrl Space)" aria-pressed={assistant} onClick={() => showAssistant(!assistant)}>
+          {!preview && <button title="Assistant (Ctrl Space)" aria-pressed={assistant} onClick={() => showAssistant(!assistant)}>
             <Icon name="sticky-note" />
-          </button>
+          </button>}
         </header>
+        <ViewAs ctx={ctx}/>
         <label className="search">
           <Icon name="search" />
           <input
@@ -390,7 +470,7 @@ export function Workspace(props: Props) {
           </div>
         )}
         <div className="tree">
-          {query && <small>{manager ? 'Campaign date · all eras' : 'Name search'}</small>}
+          {query && <small>Visible at viewing date</small>}
           <div className="row section-label">
             <small>Maps</small>
             {manager && (
@@ -409,7 +489,8 @@ export function Workspace(props: Props) {
                 onClick={() => visit(e.id)}
               >
                 <Icon name="map" />
-                {e.name}
+                <span>{e.name}</span>
+                {!C.getEntry(world.index,e.id) && <small>{restricted?'Known to you':'🔒 Secret'}</small>}
               </button>
             ))}
           {!maps.length && !query && <p>No maps yet</p>}
@@ -469,14 +550,15 @@ export function Workspace(props: Props) {
                       className={drawer && e.id === left ? 'active' : ''}
                       onClick={(ev) => visit(e.id, ev.shiftKey)}
                     >
-                      <Icon name={t.icon} /> {e.name}
+                      <Icon name={t.icon} /> <span>{e.name}</span>
+                      {!C.getEntry(world.index,e.id) && <small>{restricted?'Known to you':'🔒 Secret'}</small>}
                     </button>
                   ))}
                 </details>
               );
             })}
         </div>
-        <div className="preferences">
+        {!preview && <div className="preferences">
           <button data-world title="Settings" onClick={() => setPanel('World')}>
             <Icon name="settings" />
             <span>Settings</span>
@@ -485,7 +567,7 @@ export function Workspace(props: Props) {
             <Icon name="user" />
             <span>Account</span>
           </button>
-        </div>
+        </div>}
         <footer>
           {!world.health.ok ? (
             <strong role="alert">Save failed · {String(world.health.error)}</strong>
@@ -499,7 +581,7 @@ export function Workspace(props: Props) {
           ) : (
             'Local world'
           )}
-          {props.mirror?.problems.size ? (
+          {!preview && props.mirror?.problems.size ? (
             <span
               role="status"
               title={[...props.mirror.problems].map(([path, problems]) => `${path}: ${problems.join('; ')}`).join('\n')}
@@ -510,7 +592,7 @@ export function Workspace(props: Props) {
           ) : null}
           <span className="space" />
           {saved}
-          <button
+          {!preview && <button
             onClick={() =>
               run(async () => {
                 await world.flush();
@@ -519,13 +601,13 @@ export function Workspace(props: Props) {
             }
           >
             <Icon name="save" /> {world.health.ok ? 'Save' : 'Retry save'}
-          </button>
+          </button>}
         </footer>
       </nav>
       <main className="canvas" inert={drawer && !leaving && (expanded || layout === 'Spread')}>
         {cal && (!restricted || campaign) && (
           <div className="timeline">
-            <button className="current-date" title="Open calendar" onClick={() => setPanel('Calendar')}>
+            <button disabled={preview} className="current-date" title="Open calendar" onClick={() => setPanel('Calendar')}>
               <Icon name="calendar" />
               {now ? C.formatDate(cal, now) : 'Set date'}
               <Icon name="down" />
@@ -575,7 +657,7 @@ export function Workspace(props: Props) {
           <BattleMapView key={active.id} ctx={ctx} map={active} save={saveBattle} remove={() => removeBattle(active)} />
         ) : map ? (
           <>
-            <Page key={map.id} entry={map} ctx={ctx} dismiss={dismiss} links={false} canvas />
+            <Page key={map.id+String(!!C.getEntry(world.index,map.id))} entry={map} ctx={ctx} dismiss={dismiss} links={false} canvas />
             <button
               data-entity={map.id}
               className="floating map-name"
@@ -738,10 +820,10 @@ export function Workspace(props: Props) {
               run(async () => {
                 if (!can()) return;
                 const type = String(f.get('type'));
-                if (type === C.MAP_TYPE) C.ensureMapType(index);
-                const doc = await world.createEntity(type, String(f.get('name')));
+                if (type === C.MAP_TYPE) C.ensureMapType(world.index);
+                const doc = await world.createTableEntity(type, String(f.get('name')));
                 if (now && C.getType(index, type)?.name === 'Event')
-                  C.setExistence(index, doc, { from: now });
+                  C.setExistence(props.view.gm!, doc, { from: now });
                 const id = C.entityMeta(doc).id;
                 if (type === C.MAP_TYPE) selectMap(id);
                 else openPage(id);

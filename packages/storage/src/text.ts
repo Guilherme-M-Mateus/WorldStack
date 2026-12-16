@@ -24,10 +24,10 @@ export function plainText(node: Y.XmlFragment | Y.XmlElement | Y.XmlText | Y.Xml
  * Entities that don't exist at the campaign date are still indexed: GMs search across all time. Without a default
  * calendar dates have no written form, so they aren't searchable until one is added.
  */
-export function searchableText(index: Y.Doc, doc: Y.Doc): string {
+export function searchableText(index: Y.Doc, doc: Y.Doc, day = campaignDate(index)?.day): string {
   const values = getFieldValues(doc);
   const fields = getType(index, entityMeta(doc).typeId)?.fields ?? [];
-  const day = campaignDate(index)?.day;
+
   const resolve = resolver(index);
   const cal = defaultCalendar(index);
   const parts: string[] = [];

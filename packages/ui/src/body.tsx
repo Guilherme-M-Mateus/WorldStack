@@ -11,14 +11,22 @@ import { Icon } from './icon.js';
 import type { Context } from './workspace.js';
 
 export function Body({ ctx, doc, entry }: { ctx: Context; doc: Y.Doc; entry: C.IndexEntry }) {
-  const fragment = C.entityBody(doc);
-  const resolve = C.resolver(ctx.world.index);
+  return <RichBody ctx={ctx} fragment={C.entityBody(doc)} label="public" writable={()=>ctx.can(entry.id)} id={entry.id}/>;
+}
+
+export function RichBody({ctx,fragment,writable,label,onEditor,id}:{
+  ctx:Context;fragment:Y.XmlFragment;writable:()=>boolean;label:string;
+  onEditor?:(e:import('@tiptap/core').Editor|null)=>void;id?:string;
+}) {
+  const write = useRef(writable);
+  write.current = writable;
+  const resolve = C.resolver(ctx.view.index);
   const day = ctx.now?.day;
-  const restricted = !!ctx.sync && !ctx.sync.canWrite('index');
+  const restricted = !C.manager(ctx.audience);
   const concealed = (range: unknown) =>
     C.isRange(range) && (day === undefined ? restricted : !C.inRange(range, day, resolve));
   const hidden = fragment.toArray().some((b) => b instanceof Y.XmlElement && concealed(C.blockRange(b)));
-  const editable = ctx.can(entry.id) && !hidden;
+  const editable = write.current() && !hidden;
   const live = useRef(ctx);
   live.current = ctx;
   const editor = useEditor(
@@ -75,7 +83,7 @@ export function Body({ ctx, doc, entry }: { ctx: Context; doc: Y.Doc; entry: C.I
             return [
               new Plugin({
                 filterTransaction: (tr) =>
-                  !tr.docChanged || !!tr.getMeta('y-sync$') || (live.current.can(entry.id) && editable),
+                  !tr.docChanged || !!tr.getMeta('y-sync$') || (write.current() && editable),
                 props: {
                   decorations(state) {
                     const decorations: Decoration[] = [];
@@ -93,24 +101,25 @@ export function Body({ ctx, doc, entry }: { ctx: Context; doc: Y.Doc; entry: C.I
         Collaboration.configure({ fragment }),
       ],
     },
-    [doc, day, editable, restricted, JSON.stringify(ctx.entries.map((e) => [e.id, e.name]))],
+    [fragment, day, editable, restricted, JSON.stringify(ctx.entries.map((e) => [e.id, e.name]))],
   );
   useEffect(() => {
     if (editor && !editor.isDestroyed) editor.view.updateState(editor.state);
   }, [ctx.revision, editor]);
+  useEffect(()=>{onEditor?.(editor);return ()=>onEditor?.(null);},[editor,onEditor]);
   if (!editor) return null;
   function date(end: boolean) {
     const b = fragment.get(editor!.state.selection.$from.index(0));
-    if (b instanceof Y.XmlElement && ctx.now && ctx.can(entry.id))
+    if (b instanceof Y.XmlElement && ctx.now && write.current())
       C.setBlockRange(b, { ...C.blockRange(b), [end ? 'to' : 'from']: ctx.now });
   }
   return (
-    <div className="body">
+    <div className="body" data-body={label} aria-label={label}>
       {hidden && <p>Some passages are hidden at this date. Change date to edit the full text.</p>}
       {editable && (
         <div className="tools">
           <select
-            aria-label="Mention entity"
+            aria-label={label==='public'?'Mention entity':'Mention entity in '+label}
             value=""
             onChange={(e) =>
               editor
@@ -124,7 +133,7 @@ export function Body({ ctx, doc, entry }: { ctx: Context; doc: Y.Doc; entry: C.I
               Mention…
             </option>
             {ctx.entries
-              .filter((t) => t.id !== entry.id)
+              .filter((t) => t.id !== id)
               .map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}

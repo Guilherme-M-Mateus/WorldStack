@@ -727,3 +727,16 @@ describe('losing access', () => {
     await until(async () => (await readdir(join(t.s.dir, 'worlds'))).length === 0);
   });
 });
+
+it('persists GM roots and isolates a second player',async()=>{
+  const t = await table();
+  const invite = (await t.s.api('POST','/api/worlds/'+W+'/invites',{role:'player'},t.owner.token)).json.token;
+  const other = (await t.s.api('POST','/api/auth/register',{username:'second',password:PASSWORD,invite})).json.user.id;
+  const key = W+'/entity/'+t.aria+'/gm';
+  const g = t.s.connect(key,t.gm.token);
+  await g.ready();
+  g.doc.getXmlFragment('scratch').insert(0,[new Y.XmlElement('paragraph')]);
+  await until(async()=>await t.s.serverDoc(key,d=>d.getXmlFragment('scratch').length)===1);
+  for (const path of [key,W+'/gm-index',W+'/known/'+other,W+'/notes/'+other])
+    expect(await t.s.connect(path,t.player.token).denied()).toBeTruthy();
+});

@@ -5,7 +5,7 @@ import { Hocuspocus } from '@hocuspocus/server';
 import type { Connection, Document, Extension } from '@hocuspocus/server';
 import crossws from 'crossws/adapters/node';
 import * as Y from 'yjs';
-import { checkEntityDoc, checkIndexDoc, getType, imageHashes, syncEntry } from '@worldstack/core';
+import { checkGmDoc, checkEntityDoc, checkIndexDoc, getType, imageHashes, syncEntry } from '@worldstack/core';
 import type { Db, Platform, Queue } from '@worldstack/storage';
 import { lookupAccessTokenHash } from './app.js';
 import type { Role } from './app.js';
@@ -305,7 +305,7 @@ export function createSync(opts: SyncOptions): Sync {
       const check =
         doc.kind === 'index' || doc.kind === 'gm-index'
           ? checkIndexDoc
-          : doc.kind === 'entity' || doc.kind === 'entity-gm'
+          : doc.kind === 'entity-gm' ? checkGmDoc : doc.kind === 'entity'
             ? (d: Y.Doc) => checkEntityDoc(d, doc.id!)
             : undefined; // journal, notes, known: no structure is defined for them yet (plan 9); size is capped below
       await throttle(connection); // before reading ownership, so the wait can't make that stale

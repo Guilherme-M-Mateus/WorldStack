@@ -31,19 +31,23 @@ it('reads only visible entities and proposes instead of writing', async () => {
   const tools = worldTools({
     world,
     visible: (e) => e.id !== hidden,
-    propose: { author: 'chat', writer },
+    audience:{role:'owner'}, propose: { author: 'chat', writer },
   });
   const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input).then(textResult);
 
   expect(tools.map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map', 'list_trash',
     'propose_image', 'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change', 'propose_pins']);
   expect(JSON.parse(await run('list_entities', {}))).toEqual([{ id: velk, name: 'Velk', type: 'Character' }]);
-  expect(JSON.parse(await run('list_types', {}))[0].fields).toEqual([{ label: 'Title', kind: 'text' }]);
+  expect(JSON.parse(await run('list_types', {}))[0].fields).toEqual([{ label: 'Title', kind: 'text' },{label:'Secret',kind:'text',gmOnly:true}]);
   expect(await run('read_entity', { id: velk })).toContain('name: Velk');
   await expect(run('read_entity', { id: hidden })).rejects.toThrow('no entity');
   await expect(run('read_entity', {})).rejects.toThrow('id must be');
   expect(JSON.parse(await run('search', { query: 'Velk' })).map((h: { id: string }) => h.id)).toEqual([velk]);
 
+  const reader = worldTools({world,visible:()=>true,propose:{author:'chat',writer}});
+  expect(reader.some(t=>t.name.startsWith('propose_'))).toBe(false);
+  expect(await reader.find(t=>t.name==='list_types')!.run({})).not.toContain('Secret');
+  await expect(run('propose_page',{items:[{entity:velk,mode:'append',markdown:':::secret\nHidden\n:::'}]})).rejects.toThrow('propose_edit');
   const file = await run('read_entity', { id: velk });
   expect(await run('propose_edit', { entityId: velk, markdown: file.replace('---\n', '---\nTitle: Baron\n'), note: 'Give him a title' })).toMatch(/^Proposed/);
   await expect(run('propose_edit', { entityId: velk, markdown: file.replace('---\n', '---\nrank: 2\n') })).rejects.toThrow('rank: no such field');
@@ -67,7 +71,7 @@ async function setup() {
   const hidden = C.entityMeta(await world.createEntity(person.id, 'Hidden')).id;
   const gone = C.entityMeta(await world.createEntity(person.id, 'Gone')).id;
   await world.trashEntity(gone);
-  const tools = worldTools({ world, visible: e => e.id !== hidden, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const tools = worldTools({ world, visible: e => e.id !== hidden, audience:{role:'owner'}, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
   const run = (name: string, input: unknown) => tools.find(t => t.name === name)!.run(input).then(textResult);
   return { world, person, entity, hidden, gone, run };
 }
@@ -154,7 +158,7 @@ it('treats entities created earlier in the same change set as visible', async ()
   C.addType(world.index, { name: 'Character', icon: 'user', color: '#000000', fields: [] });
   // Like the UI: only entities that existed when the tools were built pass the filter.
   const known = new Set(C.listEntries(world.index).map((e) => e.id));
-  const tools = worldTools({ world, visible: (e) => known.has(e.id), propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const tools = worldTools({ world, visible: (e) => known.has(e.id), audience:{role:'owner'}, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
   const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input).then(textResult);
   expect(await run('propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\n' })).toContain('ref:e1');
   await run('propose_rename', { items: [{ entity: 'ref:e1', name: 'Saltmere Keeper' }] });
@@ -184,7 +188,7 @@ it('lists visible maps, filters pins, rounds fractions and tolerates missing or 
   expect(JSON.parse(await run('list_maps', {}))[0].hasImage).toBe(true);
   await expect(run('read_map', { map: entity })).rejects.toThrow('Expected a map');
   await expect(run('read_map', {})).rejects.toThrow('map must be');
-  const restricted = worldTools({ world, visible: e => e.id !== id, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const restricted = worldTools({ world, visible: e => e.id !== id, audience:{role:'owner'}, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
   const call = (name: string) => restricted.find(t => t.name === name)!.run({ map: id });
   expect(await call('list_maps')).toBe('[]');
   for (const name of ['read_map', 'propose_pins']) await expect(call(name)).rejects.toThrow('no entity');
@@ -306,7 +310,7 @@ it('checks attachment numbers and applies reviewed images to refs and galleries'
   const input = { entity, field: 'Album', attachment: 1, note: 'Art' };
   await expect(run('propose_image', input)).rejects.toThrow('No images attached');
   const attachments = await Promise.all([1, 2].map(async n => ({ hash: await world.putAsset(Uint8Array.of(n), 'png'), name: String(n) })));
-  const tools = worldTools({ world, visible: () => true, attachments: () => attachments, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const tools = worldTools({ world, visible: () => true, attachments: () => attachments, audience:{role:'owner'}, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
   const propose = (args = {}) => tools.find(t => t.name === 'propose_image')!.run({ ...input, ...args });
   for (const attachment of [0, 1.5, 3]) await expect(propose({ attachment })).rejects.toThrow('1 to 2');
   await expect(propose({ field: 'Secret' })).rejects.toThrow('public image field');

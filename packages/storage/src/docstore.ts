@@ -33,10 +33,13 @@ export class DocStore {
   }
 
   /** Persists every future update of `doc`. Returns a function that stops persisting. */
+  pendingWrites = 0;
+
   attach(name: string, doc: Y.Doc): () => void {
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === FROM_STORAGE) return;
-      this.queue.push(() => this.#write(name, update));
+      this.pendingWrites++;
+      this.queue.push(() => this.#write(name, update).finally(() => { this.pendingWrites--; }));
     };
     doc.on('update', onUpdate);
     return () => doc.off('update', onUpdate);

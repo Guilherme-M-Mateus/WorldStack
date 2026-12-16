@@ -1,3 +1,5 @@
+import { tableView } from './table-view.js';
+import { playerMarkdown, manager, type Audience } from '@worldstack/core';
 import { stringify } from 'yaml';
 import {
   MAP_TYPE, MirrorParseError, applyEntityFile, applyMapSidecar, entityToMarkdown, fileName, getEntry, listEntries,
@@ -17,12 +19,15 @@ export interface MirrorRow {
 }
 
 export interface MirrorRows {
+  audience():Promise<string|undefined>;
+  remember(key:string):Promise<void>;
   rows(): Promise<MirrorRow[]>;
   put(row: MirrorRow): Promise<void>;
   remove(path: string): Promise<void>;
 }
 
 export interface MirrorOptions {
+  audience?:()=>Audience|undefined;
   /** Whether file edits to this entity (undefined: creating one) may be imported. Default: the world is writable. */
   canWrite?: (entityId?: string) => boolean;
   /** Wait after a change before writing files (default 1000 ms). */
@@ -88,7 +93,38 @@ export class Mirror {
     private readonly store: MirrorRows,
     private readonly options: MirrorOptions = {},
   ) {
-    this.#canWrite = options.canWrite ?? (() => world.access === 'readwrite');
+    this.#canWrite = (id) =>
+      this.#current() &&
+      (options.canWrite?.(id) ?? world.access === 'readwrite') &&
+      (manager(this.#audience) ||
+        (this.#audience.role === 'player' &&
+          !!id &&
+          !!getEntry(world.index, id)?.owners.includes(this.#audience.userId)));
+  }
+  #audience: Audience = { role: 'owner' };
+  #actual() {
+    return this.options.audience ? this.options.audience() : ({ role: 'owner' } as const);
+  }
+  #current() {
+    return JSON.stringify(this.#actual()) === JSON.stringify(this.#audience);
+  }
+  async #refresh(scan: boolean) {
+    const audience = this.#actual();
+    if (!audience) {
+      this.#all = true;
+      return;
+    }
+    this.#audience = audience;
+    const key = JSON.stringify(audience);
+    const previous = await this.store.audience();
+    const changed = previous ? previous !== key : !manager(audience);
+    if (changed) {
+      this.#all = true;
+      for (const path of this.#rows.keys()) this.#force.add(path);
+    } else if (scan) await this.#import();
+    if (!this.#current()) return;
+    await this.#write();
+    if (this.#current() && previous !== key) await this.store.remember(key);
   }
 
   /** Loads what was last written, then writes every file that is missing or out of date. */
@@ -98,10 +134,14 @@ export class Mirror {
       if (!update) return; // a doc was loaded or released, nothing changed
       if (name === 'index') {
         // names and types appear in other entities' files too: rewrite everything when they change
-        const sig = JSON.stringify([listEntries(this.world.index).map((e) => [e.id, e.name, e.typeId, e.exists]), listTypes(this.world.index)]);
+        const sig = JSON.stringify([
+          listEntries(this.world.index).map((e) => [e.id, e.name, e.typeId, e.exists]),
+          listTypes(this.world.index),
+        ]);
         if (sig !== this.#sig) this.#all = true;
         this.#sig = sig;
-      } else if (name.startsWith('entity/')) this.#dirty.add(name.slice(7));
+      } else if (name === 'gm-index' || name.startsWith('known/')) this.#all = true;
+      else if (name.startsWith('entity/')) this.#dirty.add(name.split('/')[1]!);
       else return;
       this.#schedule();
     });
@@ -133,15 +173,12 @@ export class Mirror {
   /** Writes every pending change now. */
   flush(): Promise<void> {
     clearTimeout(this.#timer);
-    return this.#serial(() => this.#write());
+    return this.#serial(() => this.#refresh(false));
   }
 
   /** Imports files changed outside the app, then writes what is pending. Call on window focus and every few seconds. */
   scan(): Promise<void> {
-    return this.#serial(async () => {
-      await this.#import();
-      await this.#write();
-    });
+    return this.#serial(() => this.#refresh(true));
   }
 
   async #read(path: string): Promise<string | undefined> {
@@ -151,11 +188,13 @@ export class Mirror {
 
   /** Writes `text` to `path` unless the user changed the file since the mirror last wrote it. */
   async #put(path: string, entity: string, text: string): Promise<void> {
+    if (!this.#current()) return;
     const row = this.#rows.get(path);
     const force = this.#force.delete(path);
     if (!force && row?.text === text && row.entity === entity) return;
     const disk = await this.#read(path);
-    if (!force && (this.#hold.has(path) || (row ? disk !== row.text : disk !== undefined && disk !== text))) return;
+    if (!force && (this.#hold.has(path) || (row ? disk !== row.text : disk !== undefined && disk !== text)))
+      return;
     const abs = join(this.world.dir, path);
     await this.fs.mkdir(abs.slice(0, abs.lastIndexOf('/')));
     // a whole file or none: other programs may be reading it
@@ -169,7 +208,7 @@ export class Mirror {
   /** Removes a file the mirror wrote, unless the user changed it since. */
   async #drop(path: string): Promise<void> {
     const row = this.#rows.get(path);
-    if (!row) return;
+    if (!row || !this.#current()) return;
     if ((await this.#read(path)) === row.text) await this.fs.remove(join(this.world.dir, path));
     this.#rows.delete(path);
     this.#hold.delete(path);
@@ -177,8 +216,8 @@ export class Mirror {
   }
 
   async #write(): Promise<void> {
-    const { index } = this.world;
-    const entries = listEntries(index);
+    const view = await tableView(this.world, this.#audience);
+    const { index, entries } = view;
     const types = listTypes(index);
     const { paths } = layout(entries, types);
     const ctx = mirrorContext(index);
@@ -187,16 +226,23 @@ export class Mirror {
     this.#all = false;
     this.#dirty.clear();
     for (const id of ids) {
+      if (!this.#current()) {
+        this.#all = true;
+        return;
+      }
       const at = paths.get(id);
       if (!at) continue;
       const entry = getEntry(index, id)!;
       let files: [string, string][];
       try {
-        files = await this.world.withEntity(id, (doc) => {
-          const out: [string, string][] = [[at.path, entityToMarkdown(ctx, doc, at.withName)]];
-          if (entry.typeId === MAP_TYPE) out.push([sidecarOf(at.path), mapSidecar(ctx, doc)]);
-          return out;
-        });
+        const doc = await view.doc(id, true);
+        const snapshot = !getEntry(this.world.index, id);
+        const text = view.gm
+          ? entityToMarkdown(ctx, doc, at.withName, { gm: await this.world.named('entity/' + id + '/gm') })
+          : playerMarkdown(ctx, entry, doc, view.k?.snippets ?? [], snapshot, at.withName);
+        files = [[at.path, text]];
+        if (entry.typeId === MAP_TYPE && (!snapshot || view.gm))
+          files.push([sidecarOf(at.path), mapSidecar(ctx, doc)]);
       } catch (e) {
         this.options.onError?.(e); // a corrupt entity: the rest of the mirror still works
         continue;
@@ -206,7 +252,7 @@ export class Mirror {
       }
       for (const [path, text] of files) await this.#put(path, id, text);
     }
-    if (!full) return;
+    if (!full || !this.#current()) return;
     const live = new Set(entries.map((e) => e.id));
     for (const t of types) live.add(`type:${t.id}`);
     for (const row of [...this.#rows.values()]) if (!live.has(row.entity)) await this.#drop(row.path);
@@ -214,8 +260,13 @@ export class Mirror {
       const fields = t.fields.map((f) => ({ label: f.label, kind: f.kind, options: f.options, gmOnly: f.gmOnly }));
       const def = { id: t.id, name: t.name, icon: t.icon, color: t.color, fields };
       const path = `${TYPES}/${fileName(t.name)}.yaml`;
-      for (const row of [...this.#rows.values()]) if (row.entity === `type:${t.id}` && row.path !== path) await this.#drop(row.path);
-      await this.#put(path, `type:${t.id}`, `# Written by WorldStack for reference; edit types in the app.\n${stringify(def, { lineWidth: 0 })}`);
+      for (const row of [...this.#rows.values()])
+        if (row.entity === `type:${t.id}` && row.path !== path) await this.#drop(row.path);
+      await this.#put(
+        path,
+        `type:${t.id}`,
+        `# Written by WorldStack for reference; edit types in the app.\n${stringify(def, { lineWidth: 0 })}`,
+      );
     }
   }
 
@@ -226,11 +277,21 @@ export class Mirror {
   }
 
   /** Applies a file's changes; renames the entity only when the user changed the name (file name or `name:`). */
-  async #applyEntity(ctx: MirrorContext, id: string, base: { path: string; file: EntityFile } | undefined, path: string, theirs: EntityFile): Promise<string[]> {
+  async #applyEntity(
+    ctx: MirrorContext,
+    id: string,
+    base: { path: string; file: EntityFile } | undefined,
+    path: string,
+    theirs: EntityFile,
+  ): Promise<string[]> {
     const doc = await this.#doc(id);
-    const problems = applyEntityFile(ctx, doc, base?.file, theirs);
+    const gm = manager(this.#audience) ? await this.world.named('entity/' + id + '/gm') : undefined;
+    const owner = getEntry(this.world.index, id) ? this.world.index : await this.world.named('gm-index');
+    if (!this.#canWrite(id)) return ['Editing permission lost'];
+    const problems = applyEntityFile(ctx, doc, base?.file, theirs, { owner, ...(gm && { gm }) });
     const name = nameOf(theirs, path);
-    if (name !== (base && nameOf(base.file, base.path)) && name !== getEntry(this.world.index, id)?.name) renameEntity(this.world.index, doc, name);
+    if (name !== (base && nameOf(base.file, base.path)) && name !== getEntry(owner, id)?.name)
+      renameEntity(owner, doc, name);
     return problems;
   }
 
@@ -245,7 +306,6 @@ export class Mirror {
   }
 
   async #import(): Promise<void> {
-    const { index } = this.world;
     const writable = this.world.access === 'readwrite';
     const untracked = await this.#untracked();
     const mds = [...this.#rows.values()].filter((r) => r.path.endsWith('.md') && !r.path.startsWith(TYPES + '/'));
@@ -255,11 +315,13 @@ export class Mirror {
     const gone = mds.length > 1 && missing === mds.length && untracked.length === 0;
     // renamed and new files first, so a renamed file is not taken for a deleted one
     if (writable) await this.#adopt(untracked);
+    const { index } = await tableView(this.world, this.#audience);
     const tracked = [...this.#rows.values()];
     const disk = new Map<string, string | undefined>();
     for (const r of tracked) disk.set(r.path, await this.#read(r.path));
     let ctx = mirrorContext(index);
     for (const row of tracked) {
+      if (!this.#current()) return;
       const text = disk.get(row.path);
       if (text === row.text || row.path.startsWith(TYPES + '/')) continue;
       const id = row.entity;
@@ -286,7 +348,13 @@ export class Mirror {
       try {
         const problems = row.path.endsWith('.map.json')
           ? applyMapSidecar(ctx, await this.#doc(id), parseMapSidecar(row.text), parseMapSidecar(text))
-          : await this.#applyEntity(ctx, id, { path: row.path, file: parseEntityFile(row.text) }, row.path, parseEntityFile(text));
+          : await this.#applyEntity(
+              ctx,
+              id,
+              { path: row.path, file: parseEntityFile(row.text) },
+              row.path,
+              parseEntityFile(text),
+            );
         this.#report(row.path, problems);
       } catch (e) {
         if (!(e instanceof MirrorParseError)) throw e;
@@ -316,8 +384,9 @@ export class Mirror {
   }
 
   async #adopt(files: [string, string][]): Promise<void> {
-    const { index } = this.world;
     for (const [typeId, path] of files) {
+      if (!this.#current()) return;
+      const { index } = await tableView(this.world, this.#audience);
       const text = (await this.#read(path)) ?? '';
       let theirs: EntityFile;
       try {
@@ -338,7 +407,13 @@ export class Mirror {
           continue;
         }
         if (!this.#canWrite(entry.id)) continue;
-        const problems = await this.#applyEntity(ctx, entry.id, old && { path: old.path, file: parseEntityFile(old.text) }, path, theirs);
+        const problems = await this.#applyEntity(
+          ctx,
+          entry.id,
+          old && { path: old.path, file: parseEntityFile(old.text) },
+          path,
+          theirs,
+        );
         if (old) {
           this.#rows.delete(old.path);
           this.#hold.delete(old.path);
@@ -353,9 +428,15 @@ export class Mirror {
         continue;
       }
       if (!this.#canWrite(undefined)) continue;
-      const doc = await this.world.createEntity(typeId, nameOf(theirs, path));
+      const doc = await this.world.createTableEntity(typeId, nameOf(theirs, path));
       const id = doc.getMap('meta').get('id') as string;
-      const problems = applyEntityFile(mirrorContext(index), doc, undefined, theirs);
+      const problems = await this.#applyEntity(
+        mirrorContext((await tableView(this.world, this.#audience)).index),
+        id,
+        undefined,
+        path,
+        theirs,
+      );
       await this.#adopted(path, id, text, problems);
     }
   }

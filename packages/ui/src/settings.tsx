@@ -164,11 +164,11 @@ export function Settings({
             </button>
           )}
           {t.fields
-            .filter((f) => !f.gmOnly)
+            .filter((f) => !f.gmOnly || can())
             .map((f) => (
               <div key={f.id}>
                 <div className="row">
-                  <input
+                  {f.gmOnly && <small>GM only</small>}<input
                     aria-label="Field label"
                     defaultValue={f.label}
                     onBlur={(e) => {
@@ -185,6 +185,8 @@ export function Settings({
                       run(async () => {
                         const { docs, failed } = await world.entityDocsOfType(type);
                         try {
+                          const privateDocs = f.gmOnly ? await Promise.all(docs.map(d=>
+                            world.named('entity/'+C.entityMeta(d).id+'/gm'))) : [];
                           if (failed.length || !can()) throw Error('Cannot convert every entity');
                           C.changeFieldKind(
                             index,
@@ -192,7 +194,7 @@ export function Settings({
                             f.id,
                             k,
                             k === 'select' ? { choices: ['Unknown'] } : {},
-                            docs,
+                            docs, privateDocs, ctx.view.index,
                           );
                         } finally {
                           for (const d of docs) {
@@ -280,7 +282,7 @@ export function Settings({
               const data = new FormData(form);
               run(() => {
                 C.addField(index, type, {
-                  label: String(data.get('label')),
+                  label: String(data.get('label')), gmOnly:data.has('gmOnly'),
                   kind,
                   options:
                     kind === 'select'
@@ -298,7 +300,7 @@ export function Settings({
               });
             }}
           >
-            <input name="label" placeholder="Field name" required />
+            <input name="label" placeholder="Field name" required /><label><input type="checkbox" name="gmOnly" /> GM only</label>
             <select
               aria-label="Field kind"
               value={kind}

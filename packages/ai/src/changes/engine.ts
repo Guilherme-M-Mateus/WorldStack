@@ -11,7 +11,7 @@ function clone(doc: Y.Doc) {
   return copy;
 }
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
-type Store = Pick<WorldStore, 'index' | 'createEntity' | 'entity' | 'trashEntity' | 'restoreEntity' | 'listTrash'>
+type Store = Pick<WorldStore, 'index' | 'createTableEntity' | 'named' | 'entity' | 'trashEntity' | 'restoreEntity' | 'listTrash'>
   & Partial<Pick<WorldStore, 'readAsset'>>;
 
 function resolve(id: string, refs: Map<string, string>) {
@@ -19,6 +19,12 @@ function resolve(id: string, refs: Map<string, string>) {
   const target = refs.get(id.slice(4));
   if (!target) throw new Error(`Unknown reference ${id}`);
   return target;
+}
+
+async function lookupIndex(store:Store) {
+  const index = clone(store.index);
+  for (const e of C.listEntries(await store.named('gm-index'))) if (!C.getEntry(index,e.id)) C.putEntry(index,e);
+  return index;
 }
 
 function changeType(index: Y.Doc, op: Extract<Op, { kind: 'type_change' }>) {
@@ -41,7 +47,7 @@ type PinRows = Partial<Record<'add' | 'move' | 'remove', number[]>>;
 
 async function changePins(store: Store, op: Extract<Op, { kind: 'pins' }>, refs: Map<string, string>,
   rows?: PinRows): Promise<OpPreview> {
-  const { index } = store;
+  const index = await lookupIndex(store);
   const { mapId } = op;
   const entry = C.getEntry(index, mapId);
   if (entry?.typeId !== C.MAP_TYPE) throw new Error('Unknown map');
@@ -113,22 +119,23 @@ async function changePins(store: Store, op: Extract<Op, { kind: 'pins' }>, refs:
 }
 
 export async function execute(store: Store, op: Op, refs: Map<string, string>): Promise<string[]> {
-  const { index } = store;
+  const { index: publicIndex } = store;
   if (op.kind === 'type') {
-    C.addType(index, op.def);
+    C.addType(publicIndex, op.def);
     return [];
   }
   if (op.kind === 'type_change') {
-    changeType(clone(index), op); // Validate the entire change before removing any definitions.
-    changeType(index, op);
+    changeType(clone(publicIndex), op); // Validate the entire change before removing any definitions.
+    changeType(publicIndex, op);
     return [];
   }
   if (op.kind === 'entity') {
     const file = C.parseEntityFile(op.proposed);
     const name = file.front.name;
     if (typeof name !== 'string' || !name.trim()) throw new Error('the file needs a name: line');
-    const doc = await store.createEntity(op.typeId, name.trim());
-    const problems = C.applyEntityFile(C.mirrorContext(index), doc, undefined, file);
+    const doc = await store.createTableEntity(op.typeId, name.trim());
+    const problems = C.applyEntityFile(C.mirrorContext(await lookupIndex(store)), doc, undefined, file,
+      {gm:await store.named('entity/'+C.entityMeta(doc).id+'/gm'),owner:await store.named('gm-index')});
     if (!problems.length) refs.set(op.ref, C.entityMeta(doc).id);
     return problems;
   }
@@ -139,6 +146,8 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     await store.restoreEntity(id);
     return [];
   }
+  const index = await lookupIndex(store);
+  const owner = C.getEntry(publicIndex,id) ? publicIndex : await store.named('gm-index');
   const entry = C.getEntry(index, id);
   if (!entry) throw new Error('the entity no longer exists or is in the trash');
   if (op.kind === 'trash') {
@@ -153,9 +162,9 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     const theirs = C.parseEntityFile(op.proposed);
     if ('name' in theirs.front && (typeof theirs.front.name !== 'string' || !theirs.front.name.trim()))
       return ['the file needs a valid name: line'];
-    const problems = C.applyEntityFile(ctx, doc, base, theirs);
+    const problems = C.applyEntityFile(ctx, doc, base, theirs,{owner,gm:await store.named('entity/'+id+'/gm')});
     const name = theirs.front.name;
-    if (typeof name === 'string' && name.trim() && name !== base.front.name) C.renameEntity(index, doc, name.trim());
+    if (typeof name === 'string' && name.trim() && name !== base.front.name) C.renameEntity(owner, doc, name.trim());
     return problems;
   }
   if (op.kind === 'image') {
@@ -181,7 +190,7 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
         if (label === 'exists') {
           const range = raw === null ? null : typeof raw === 'object' && !Array.isArray(raw) ? ctx.parseBound(raw) : undefined;
           if (range === undefined) throw new Error('cannot read these dates');
-          C.setExistence(index, doc, range);
+          C.setExistence(owner, doc, range);
         } else {
           const field = keys.get(label);
           if (!field) throw new Error('no such field');
@@ -195,9 +204,10 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     }
     return problems;
   }
-  if (op.kind === 'rename') C.renameEntity(index, doc, op.name);
+  if (op.kind === 'rename') C.renameEntity(owner, doc, op.name);
   else {
     const body = C.entityBody(doc);
+    if (/^:::(secret|known)\s*$/m.test(op.markdown)) throw Error('Use propose_edit for private sections');
     const nodes = C.markdownToBody(op.markdown, ctx);
     doc.transact(() => {
       if (op.mode === 'replace') body.delete(0, body.length);
@@ -216,22 +226,32 @@ export async function draft(world: WorldStore) {
   const docs = new Map<string, Y.Doc>();
   const refs = new Map<string, string>();
   const trash = new Map((await world.listTrash()).map(t => [t.id, t]));
+  const side = new Map<string, Y.Doc>();
+  async function named(key: string) {
+    if (!side.has(key)) side.set(key, clone(await world.named(key)));
+    return side.get(key)!;
+  }
+  const hidden = await named('gm-index');
+  for (const e of C.listEntries(hidden)) if (!C.getEntry(index, e.id)) C.putEntry(index, e);
+  async function createTableEntity(type: string, name: string) {
+    const { entry, doc } = C.createTableEntity(index, hidden, type, name);
+    docs.set(entry.id, doc);
+    C.putEntry(index, entry);
+    return doc;
+  }
   const store: Store = {
+    named, createTableEntity,
     index,
     async entity(id) {
       if (!docs.has(id)) docs.set(id, await world.withEntity(id, clone));
       return docs.get(id)!;
-    },
-    async createEntity(typeId, name) {
-      const { doc, entry } = C.createEntity(index, typeId, name);
-      docs.set(entry.id, doc);
-      return doc;
     },
     async listTrash() { return [...trash.values()]; },
     async trashEntity(id) {
       const { typeId, name } = C.getEntry(index, id)!;
       trash.set(id, { id, typeId, name, deletedAt: Date.now() });
       C.removeEntity(index, id);
+      C.removeEntity(hidden,id);
     },
     async restoreEntity(id) {
       const doc = await store.entity(id);
@@ -243,7 +263,7 @@ export async function draft(world: WorldStore) {
   const lookup = (id: string) => resolve(id, refs);
   async function markdown(id: string) {
     const doc = await store.entity(lookup(id));
-    const file = C.entityToMarkdown(C.mirrorContext(index), doc, true);
+    const file = C.entityToMarkdown(C.mirrorContext(index), doc, true,{gm:await named('entity/'+lookup(id)+'/gm')});
     return id.startsWith('ref:') ? file.replace(`id: ${lookup(id)}`, `id: ${id}`) : file;
   }
   async function preview(op: Op, rows?: PinRows): Promise<OpPreview> {
