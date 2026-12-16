@@ -97,6 +97,8 @@ Advanced calendar rules use the core calendar JSON format. When a passage is hid
 
 Upgrade the sync server first. Update every GM client before enabling the folder mirror. Older clients may import a `:::secret` section as public text. Keep GM folders private. Type names, field labels and definitions remain public, including the GM-only flag.
 
+Worlds from before Plan 9 kept GM-only field values in the public page (the mirror's `gm:` block and assistant imports wrote them there), so synced players' devices may already hold them. The first time a GM opens such a world with write access (in a synced world, once sync is online and idle), the app moves those values into the GM documents once and records that in `gm-index`. Players stop seeing them, but copies they already received stay on their devices.
+
 Existing public pages stay public. New pages, file imports and kept NPCs start secret. **Reveal to everyone** publishes the page. Publish a GM field or selected GM prose separately. **View as** opens a read-only preview. Local worlds can preview a Viewer and publish to everyone.
 
 In synced worlds, share an entity snapshot before sending its private fields to a player. Use **Update reveal** to refresh changed entity or field snapshots. Text is a one-time copy. Image permissions stay separate, so media can be unavailable. Player exports put snapshots in a write-only `:::known` block. Removing a reveal or making a page secret again cannot erase copies already delivered.

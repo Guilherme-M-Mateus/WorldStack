@@ -76,6 +76,14 @@ export function Workspace(props: Props) {
       previewRef.current = false;
     };
   }, [world]);
+  // Pre-Plan 9 worlds stored GM-only values publicly; move them once, after sync has caught up so none are missed
+  const settled = manager && world.access === 'readwrite' && (!sync || (sync.state === 'online' && sync.pending === 0));
+  const moving = useRef<WorldStore | undefined>(undefined);
+  useEffect(() => {
+    if (!settled || moving.current === world) return;
+    moving.current = world;
+    run(async () => { if ((await world.moveGmValues()) > 0) update(); });
+  }, [settled, world]);
   useEffect(() => {
     let live = true;
     if (role && ['owner', 'gm', 'viewer', 'player'].includes(role))

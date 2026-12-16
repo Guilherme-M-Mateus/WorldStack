@@ -1,7 +1,7 @@
 import * as Y from 'yjs';
 import {
   moveEntry, createEntity, entityMeta, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity, restoreEntry,
-  isBattleMap, syncEntry, worldAccess, endSession, ensureSessionType, nextNumber, seedSession, SESSION_TYPE,
+  isBattleMap, syncEntry, worldAccess, endSession, listTypes, moveGmValues, ensureSessionType, nextNumber, seedSession, SESSION_TYPE,
   type BattleMap,
 } from '@worldstack/core';
 import { Assets, copyAssets } from './assets.js';
@@ -589,6 +589,27 @@ export class WorldStore {
       }
     }
     return { docs, failed };
+  }
+
+  /**
+   * One-time upgrade for worlds from before Plan 9: moves GM-only values out of public docs into GM docs.
+   * The flag lives in gm-index (managers only) so every GM device skips it afterwards.
+   * shortcut: a second GM device that runs this before receiving the flag could pull back a value revealed
+   * meanwhile; callers wait until sync is idle, upgrade to a server-side migration if that ever matters.
+   */
+  async moveGmValues(): Promise<number> {
+    this.#assertWritable();
+    const gmIndex = await this.named('gm-index');
+    if (gmIndex.getMap('meta').get('gmValuesMoved')) return 0;
+    let moved = 0;
+    for (const type of listTypes(this.index)) {
+      if (!type.fields.some((f) => f.gmOnly)) continue;
+      const { docs, failed } = await this.entityDocsOfType(type.id);
+      if (failed.length) throw new StorageError('Some entities could not be loaded; GM-only values were not moved yet');
+      for (const doc of docs) moved += moveGmValues(this.index, doc, await this.named(entityDocName(entityMeta(doc).id) + '/gm'));
+    }
+    gmIndex.getMap('meta').set('gmValuesMoved', true);
+    return moved;
   }
 
   /** Full-text search over names, text fields and bodies. Every word must match as a prefix. */

@@ -58,3 +58,18 @@ it('copies, refreshes and removes grants without sharing live nodes', async () =
   expect(C.entityBody(doc).length).toBe(2);
   expect(C.entityBody(g).length).toBe(0);
 });
+
+it('moves GM-only values out of the public doc without overwriting the GM doc', () => {
+  const i = new Y.Doc(), g = new Y.Doc();
+  const t = C.addType(i, { name: 'Agent', icon: '', color: '', fields: [
+    { label: 'Lie', kind: 'text', gmOnly: true }, { label: 'Plot', kind: 'text', gmOnly: true }, { label: 'Look', kind: 'text' }] });
+  const [lie, plot, look] = t.fields.map((f) => f.id) as [string, string, string];
+  const { doc } = C.createEntity(i, t.id, 'Wren');
+  const pub = doc.getMap('fields');
+  pub.set(lie, 'old'); pub.set(plot, 'scheme'); pub.set(look, 'tall');
+  g.getMap('fields').set(lie, 'newer');
+  expect(C.moveGmValues(i, doc, g)).toBe(2);
+  expect(pub.toJSON()).toEqual({ [look]: 'tall' });
+  expect(g.getMap('fields').toJSON()).toEqual({ [lie]: 'newer', [plot]: 'scheme' });
+  expect(C.moveGmValues(i, doc, g)).toBe(0);
+});
