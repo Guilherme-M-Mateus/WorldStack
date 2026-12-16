@@ -29,6 +29,7 @@ export function tableTools(a: TableAccess): Tool[] {
     if (!a.rules) throw new Error('Encounter math needs the D&D rules reference: ask the GM to download it under Assistant settings.');
     const out: MonsterGroup[] = [];
     for (const g of list) {
+      if (!Number.isInteger(g?.count) || g.count < 1 || g.count > 30) throw new Error('count: a whole number from 1 to 30 for each group');
       const [row] = await a.rules.all<{ xp: number | null; cr: number | null }>(
         "SELECT e.xp, e.cr FROM entries e JOIN documents d ON d.key = e.document WHERE d.enabled = 1 AND e.kind = 'creature' AND e.id = ?", [g.id]);
       if (!row || row.xp === null) throw new Error(`${g.id} is not a creature in the enabled books. Use ids from find_monsters.`);
@@ -68,7 +69,7 @@ export function tableTools(a: TableAccess): Tool[] {
         if (problems.length) throw new Error('Card not shown: ' + problems.join('; '));
         const card = { ...(input as NpcCard), links: (input as NpcCard).links ?? [] };
         await recordGenerated(a.world, { kind: 'npc', name: card.name, monsters: [], twist: card.secret });
-        a.onCard({ kind: 'npc', ...card });
+        a.onCard({ ...card, kind: 'npc' });
         return 'Shown to the GM.';
       },
     },
@@ -88,7 +89,7 @@ export function tableTools(a: TableAccess): Tool[] {
           throw new Error('No battle map with that id. Use list_battlemaps, or leave battlemap out.');
         card.rating = await rate(card.monsters);
         await recordGenerated(a.world, { kind: 'encounter', name: card.title, monsters: card.monsters.map((m) => m.id), twist: card.twist });
-        a.onCard({ kind: 'encounter', ...card });
+        a.onCard({ ...card, kind: 'encounter' });
         return `Shown to the GM. Difficulty: ${card.rating.difficulty} (${card.rating.total} XP; moderate budget ${card.rating.budget.moderate}).`;
       },
     },

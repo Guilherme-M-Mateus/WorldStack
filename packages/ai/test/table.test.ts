@@ -170,6 +170,7 @@ describe('table tools', () => {
     // Four level-1 characters: low 200, moderate 300. Two oozes at 100 XP fit the low budget.
     expect(rating).toMatchObject({ total: 200, difficulty: 'low' });
     await expect(run('rate_encounter', { monsters: [{ id: 'nope', count: 1 }] })).rejects.toThrow('nope');
+    await expect(run('rate_encounter', { monsters: [{ id: 'srd-2024_gray-ooze', count: -10 }] })).rejects.toThrow('count');
     expect(JSON.parse(await run('list_battlemaps', { tags: ['docks'] }))).toEqual([{ id: 'b1', name: 'Docks', tags: ['docks', 'night'], grid: 'none' }]);
     expect(JSON.parse(await run('list_battlemaps', { tags: ['forest'] }))).toEqual([]);
 
@@ -179,6 +180,9 @@ describe('table tools', () => {
     expect(cards).toHaveLength(2);
     expect((cards[1] as { rating: { difficulty: string } }).rating.difficulty).toBe('low');
     expect((await recentGenerated(world)).map((g) => g.name)).toEqual(['Odo Brask', 'Ooze in the bilge']);
+    // An extra kind field cannot turn an NPC card into an encounter card.
+    await run('show_npc', { ...npc, name: 'Ilse Varn', kind: 'encounter' });
+    expect((cards[2] as { kind: string }).kind).toBe('npc');
     await rules.close();
     await world.close();
   });

@@ -5,7 +5,7 @@ import {
   cellsForSize, drawSeeds, loadParty, mulberry32, partyLevels, placeTokens, saveParty, tablePrompt, tableTools, worldFacts,
   type Card, type Extension, type PartyMember,
 } from '@worldstack/ai';
-import { rulesDb } from './rules.js';
+import { rulesDb, rulesOn } from './rules.js';
 import type { Context } from './workspace.js';
 
 export function useTable(ctx: Context, onCard: (card: Card) => void): Extension {
@@ -14,11 +14,15 @@ export function useTable(ctx: Context, onCard: (card: Card) => void): Extension 
   useEffect(() => {
     const on = () => bump((v) => v + 1);
     window.addEventListener('worldstack-party', on);
-    return () => window.removeEventListener('worldstack-party', on);
+    window.addEventListener('worldstack-rules', on);
+    return () => {
+      window.removeEventListener('worldstack-party', on);
+      window.removeEventListener('worldstack-rules', on);
+    };
   }, []);
   useEffect(() => {
     ctx.run(async () => {
-      const rules = await rulesDb(ctx);
+      const rules = rulesOn() ? await rulesDb(ctx) : undefined;
       const levels = await partyLevels(ctx.world);
       setExt({
         tools: tableTools({ world: ctx.world, ...(rules && { rules }), levels: () => partyLevels(ctx.world), onCard: (c) => onCard(c) }),
@@ -64,7 +68,8 @@ export function CardView({ ctx, card, reroll, placed }: {
       const sizes = await sizesOf(ctx, c.monsters.map((m) => m.id));
       const tokens = placeTokens(map.grid, image.naturalWidth, image.naturalHeight,
         c.monsters.map((m) => ({ label: m.name, count: m.count, cells: cellsForSize(sizes.get(m.id)), statblock: m.id })), C.newId);
-      const copy: C.BattleMap = { ...map, id: C.newId(), name: c.title.slice(0, 200), tags: [...new Set([...map.tags, 'encounter'])].slice(0, 20), tokens: [...map.tokens, ...tokens].slice(0, C.MAX_TOKENS) };
+      if (map.tokens.length + tokens.length > C.MAX_TOKENS) throw new Error(`That battle map has room for ${C.MAX_TOKENS - map.tokens.length} more tokens; this encounter needs ${tokens.length}.`);
+      const copy: C.BattleMap = { ...map, id: C.newId(), name: c.title.slice(0, 200), tags: [...new Set([...map.tags, 'encounter'])].slice(0, 20), tokens: [...map.tokens, ...tokens] };
       await ctx.world.saveBattleMap(copy);
       placed(copy);
     } finally {
@@ -155,7 +160,7 @@ export function PartySettings({ ctx }: { ctx: Context }) {
             </label>
             {m && (
               <input type="number" min={1} max={20} aria-label={'Level of ' + e.name} value={m.level}
-                onChange={(ev) => ev.target.valueAsNumber >= 1 && ev.target.valueAsNumber <= 20 && save(members.map((x) => (x === m ? { ...m, level: ev.target.valueAsNumber } : x)))} />
+                onChange={(ev) => Number.isInteger(ev.target.valueAsNumber) && ev.target.valueAsNumber >= 1 && ev.target.valueAsNumber <= 20 && save(members.map((x) => (x === m ? { ...m, level: ev.target.valueAsNumber } : x)))} />
             )}
           </div>
         );
