@@ -69,7 +69,9 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
   const [view, setView] = useState<{ map: L.Map; width: number; height: number }>();
   const [target, select] = useState('');
   const [retry, reload] = useState(0);
-  const { world, entries, can, visit } = ctx;
+  const [moving, setMoving] = useState(false);
+  const { world, entries, can, visit, now } = ctx;
+  const resolve = C.resolver(world.index);
   const data = doc.getMap('map');
   const options = entries.filter((e) => e.id !== entry.id);
   const placing = can() && options.some((e) => e.id === target);
@@ -80,6 +82,7 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
       entityId: target,
       coordinates: [latlng.lng / view.width, -latlng.lat / view.height],
     };
+    if (moving && now) pin.from = now;
     if (!C.isMapPin(pin)) return;
     data.set('pin:' + C.newId(), pin);
     select('');
@@ -122,7 +125,7 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
   const byId = new Map(entries.map((e) => [e.id, e]));
   const linked = pins.flatMap(([key, pin]) => {
     const entity = byId.get(pin.entityId);
-    return entity ? [{ key, pin, entity }] : [];
+    return entity && (!now || C.inRange(pin, now.day, resolve)) ? [{ key, pin, entity }] : [];
   });
   return (
     <section className="atlas">
@@ -142,6 +145,11 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
           </select>
         )}
         {placing && <span>Click the map to place the pin</span>}
+        {can() && now && (
+          <label>
+            <input type="checkbox" checked={moving} onChange={(e) => setMoving(e.target.checked)} /> Moves from this date
+          </label>
+        )}
         {view ? (
           <button
             onClick={() =>
@@ -173,7 +181,7 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
             return (
               <div key={key} className="row">
                 {view && (
-                  <Pin {...view} pin={pin} entity={entity} type={type} ctx={ctx} doc={doc} pinKey={key} />
+                  <Pin {...view} pin={pin} entity={entity} type={type} ctx={ctx} doc={doc} pinKey={key} moving={moving} />
                 )}
                 <button data-entity={entity.id} data-pin={key} onClick={() => visit(entity.id)}>
                   <Icon name={type?.icon ?? 'book'} />
@@ -208,6 +216,7 @@ function Pin({
   ctx,
   doc,
   pinKey,
+  moving,
 }: {
   map: L.Map;
   width: number;
@@ -218,6 +227,7 @@ function Pin({
   ctx: Context;
   doc: Doc;
   pinKey: string;
+  moving: boolean;
 }) {
   const [x, y] = pin.coordinates;
   const [host] = useState(() => document.createElement('button'));
@@ -229,7 +239,11 @@ function Pin({
     const data = doc.getMap<C.MapPin>('map');
     const current = data.get(pinKey);
     const coordinates: C.MapPin['coordinates'] = [point.lng / width, -point.lat / height];
-    if (ctx.can() && current?.entityId === entity.id && C.isMapPin({ ...current, coordinates })) {
+    if (ctx.can() && moving && ctx.now && current?.entityId === entity.id) {
+      // The old pin keeps this key but ends now, so it unmounts; the new pin gets its own marker.
+      try { C.movePinAt(ctx.world.index, doc, pinKey, coordinates, ctx.now); }
+      catch { marker.setLatLng([-y * height, x * width]); }
+    } else if (ctx.can() && current?.entityId === entity.id && C.isMapPin({ ...current, coordinates })) {
       data.set(pinKey, { ...current, coordinates });
     } else {
       marker.setLatLng([-y * height, x * width]);

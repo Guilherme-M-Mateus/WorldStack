@@ -242,7 +242,7 @@ describe('map sidecars', () => {
       pins: [{ at: [0.1, 0.2], entity: '[[Aria Varn]]' }, { at: [2, 0], entity: '[[Port Sel]]' }, { at: [0, 0], entity: '[[Nobody]]' }],
     };
     expect(applyMapSidecar(ctx, map.doc, base, theirs)).toEqual([
-      'pins: [[Port Sel]] needs "at": [x, y] between 0 and 1',
+      'pins: [[Port Sel]] needs "at": [x, y] between 0 and 1 and valid "from"/"to" dates',
       'pins: no entity named [[Nobody]]',
     ]);
     const entries = [...map.doc.getMap('map').entries()];
