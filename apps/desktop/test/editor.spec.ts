@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
@@ -479,6 +479,34 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(answer.getByTitle('Copy link')).toBeVisible();
     await answer.locator('td .link', { hasText: 'Aria' }).click();
     await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
+    // Change sets: one answer proposes several changes; the GM ticks which to apply and the rest stay pending.
+    const odoFile = join(dir, 'Character', 'Odo Brask.md');
+    await expect.poll(() => readFile(odoFile, 'utf8').catch(() => '')).toMatch(/^id: /m);
+    const odo = /^id: (\S+)$/m.exec(await readFile(odoFile, 'utf8'))![1]!;
+    const call = (index: number, name: string, args: object) => ({ index, id: 'p' + index, function: { name, arguments: JSON.stringify(args) } });
+    replies = [
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\nKeeps the lighthouse.' })] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { tool_calls: [
+        call(0, 'propose_rename', { items: [{ entity: 'ref:e1', name: 'Saltmere Keeper' }] }),
+        call(1, 'propose_trash', { items: [{ entity: odo }], note: 'Odo is no longer needed' }),
+      ] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { content: 'Proposed.' }, finish_reason: 'stop' }] }),
+    ];
+    await page.getByLabel('Ask the assistant').fill('Tidy up the harbour');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .log')).toContainText('Proposed.');
+    await page.getByRole('button', { name: 'Proposals · 1' }).click();
+    const changes = page.locator('.assistant .proposal');
+    await expect(changes.locator('h3')).toHaveText('1 new entity, 1 rename, 1 move to trash');
+    await changes.getByLabel('Trash Odo Brask').uncheck();
+    await changes.getByText('Accept selected').click();
+    await expect(changes.getByLabel('Results')).toContainText('Rename Saltmere Warden to Saltmere Keeper: done');
+    await expect(page.locator('nav').getByText('Saltmere Keeper', { exact: true })).toBeVisible();
+    await expect(page.locator('nav').getByText('Odo Brask', { exact: true })).toBeVisible();
+    await expect(changes.locator('h3')).toHaveText('1 move to trash');
+    await changes.getByText('Reject').click();
+    await expect(page.locator('.assistant')).toContainText('No pending proposals.');
+    await page.getByRole('button', { name: 'Chat', exact: true }).click();
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {
