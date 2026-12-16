@@ -141,3 +141,19 @@ it('keeps draft ids out of backlinks and type changes', async () => {
   expect((await listChangeSets(world))[0]!.ops).toHaveLength(3);
   await world.close();
 });
+
+it('treats entities created earlier in the same change set as visible', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'worldstack-ai-'));
+  dirs.push(dir);
+  const world = await WorldStore.create(dir, { name: 'Ashfall' }, nodePlatform);
+  C.addType(world.index, { name: 'Character', icon: 'user', color: '#000000', fields: [] });
+  // Like the UI: only entities that existed when the tools were built pass the filter.
+  const known = new Set(C.listEntries(world.index).map((e) => e.id));
+  const tools = worldTools({ world, visible: (e) => known.has(e.id), propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input);
+  expect(await run('propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\n' })).toContain('ref:e1');
+  await run('propose_rename', { items: [{ entity: 'ref:e1', name: 'Saltmere Keeper' }] });
+  expect(await run('read_entity', { id: 'ref:e1' })).toContain('name: Saltmere Keeper');
+  expect((await listChangeSets(world))[0]!.ops.map((op) => op.kind)).toEqual(['entity', 'rename']);
+  await world.close();
+});

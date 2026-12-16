@@ -45,7 +45,8 @@ export function worldTools(a: WorldAccess): Tool[] {
   type Draft = Awaited<ReturnType<typeof pending>>;
   function target(copy: Draft, id: string) {
     const entry = C.getEntry(copy.index, copy.lookup(id));
-    if (!entry || !a.visible(entry)) throw new Error(`There is no entity with id ${id}. Use search or list_entities.`);
+    // A ref: entity was created earlier in this change set; the visibility filter only knows existing ones.
+    if (!entry || (!id.startsWith('ref:') && !a.visible(entry))) throw new Error(`There is no entity with id ${id}. Use search or list_entities.`);
     return entry;
   }
   async function propose(input: unknown, items: unknown[], build: (item: unknown, copy: Draft) => Input | Promise<Input>) {
