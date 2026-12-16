@@ -1,0 +1,198 @@
+import * as Y from 'yjs';
+import * as C from '@worldstack/core';
+import type { WorldStore } from '@worldstack/storage';
+import { lineDiff } from '../diff.js';
+import type { Op, OpPreview } from './ops.js';
+
+function clone(doc: Y.Doc) {
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+  return copy;
+}
+const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+type Store = Pick<WorldStore, 'index' | 'createEntity' | 'entity' | 'trashEntity' | 'restoreEntity' | 'listTrash'>;
+
+function resolve(id: string, refs: Map<string, string>) {
+  if (!id.startsWith('ref:')) return id;
+  const target = refs.get(id.slice(4));
+  if (!target) throw new Error(`Unknown reference ${id}`);
+  return target;
+}
+
+function changeType(index: Y.Doc, op: Extract<Op, { kind: 'type_change' }>) {
+  for (const id of op.remove ?? []) C.removeField(index, op.typeId, id);
+  for (const { fieldId, choices } of op.choices ?? []) {
+    const field = C.getType(index, op.typeId)?.fields.find(f => f.id === fieldId);
+    if (!field) throw new Error(`Unknown field: ${fieldId}`);
+    C.setFieldOptions(index, op.typeId, fieldId, { ...field.options, choices });
+  }
+  for (const field of op.add ?? []) C.addField(index, op.typeId, field);
+}
+
+export async function execute(store: Store, op: Op, refs: Map<string, string>): Promise<string[]> {
+  const { index } = store;
+  if (op.kind === 'type') {
+    C.addType(index, op.def);
+    return [];
+  }
+  if (op.kind === 'type_change') {
+    changeType(clone(index), op); // Validate the entire change before removing any definitions.
+    changeType(index, op);
+    return [];
+  }
+  if (op.kind === 'entity') {
+    const file = C.parseEntityFile(op.proposed);
+    const name = file.front.name;
+    if (typeof name !== 'string' || !name.trim()) throw new Error('the file needs a name: line');
+    const doc = await store.createEntity(op.typeId, name.trim());
+    const problems = C.applyEntityFile(C.mirrorContext(index), doc, undefined, file);
+    if (!problems.length) refs.set(op.ref, C.entityMeta(doc).id);
+    return problems;
+  }
+  const id = resolve(op.entityId, refs);
+  if (op.kind === 'restore') {
+    if (!(await store.listTrash()).some(t => t.id === id)) throw new Error('the entity is not in the trash');
+    await store.restoreEntity(id);
+    return [];
+  }
+  const entry = C.getEntry(index, id);
+  if (!entry) throw new Error('the entity no longer exists or is in the trash');
+  if (op.kind === 'trash') {
+    await store.trashEntity(id);
+    return [];
+  }
+  // withEntity can return a throwaway doc. Accepted changes need a tracked doc.
+  const doc = await store.entity(id);
+  const ctx = C.mirrorContext(index);
+  if (op.kind === 'edit') {
+    const base = C.parseEntityFile(op.base);
+    const theirs = C.parseEntityFile(op.proposed);
+    if ('name' in theirs.front && (typeof theirs.front.name !== 'string' || !theirs.front.name.trim()))
+      return ['the file needs a valid name: line'];
+    const problems = C.applyEntityFile(ctx, doc, base, theirs);
+    const name = theirs.front.name;
+    if (typeof name === 'string' && name.trim() && name !== base.front.name) C.renameEntity(index, doc, name.trim());
+    return problems;
+  }
+  if (op.kind === 'fields') {
+    const keys = C.fieldKeys(C.getType(index, entry.typeId)).pub;
+    const problems: string[] = [];
+    for (const [label, raw] of Object.entries(op.set)) {
+      try {
+        if (label === 'exists') {
+          const range = raw === null ? null : typeof raw === 'object' && !Array.isArray(raw) ? ctx.parseBound(raw) : undefined;
+          if (range === undefined) throw new Error('cannot read these dates');
+          C.setExistence(index, doc, range);
+        } else {
+          const field = keys.get(label);
+          if (!field) throw new Error('no such field');
+          const parsed = C.parseValue(ctx, field, raw);
+          if (!parsed.ok) throw new Error(parsed.error);
+          C.setField(index, doc, field.id, parsed.value);
+        }
+      } catch (e) {
+        problems.push(`${label}: ${message(e)}`);
+      }
+    }
+    return problems;
+  }
+  if (op.kind === 'rename') C.renameEntity(index, doc, op.name);
+  else {
+    const body = C.entityBody(doc);
+    const nodes = C.markdownToBody(op.markdown, ctx);
+    doc.transact(() => {
+      if (op.mode === 'replace') body.delete(0, body.length);
+      body.insert(body.length, nodes);
+    });
+  }
+  return [];
+}
+
+const fieldList = (type: C.NewTypeDef) => type.fields.map(f =>
+  `field: ${f.label} (${f.kind})${f.options?.choices ? ' ' + f.options.choices.join(', ') : ''}`).join('\n');
+
+/** Replay in order against one copied index and lazy copies of touched documents. */
+export async function draft(world: WorldStore) {
+  const index = clone(world.index);
+  const docs = new Map<string, Y.Doc>();
+  const refs = new Map<string, string>();
+  const trash = new Map((await world.listTrash()).map(t => [t.id, t]));
+  const store: Store = {
+    index,
+    async entity(id) {
+      if (!docs.has(id)) docs.set(id, await world.withEntity(id, clone));
+      return docs.get(id)!;
+    },
+    async createEntity(typeId, name) {
+      const { doc, entry } = C.createEntity(index, typeId, name);
+      docs.set(entry.id, doc);
+      return doc;
+    },
+    async listTrash() { return [...trash.values()]; },
+    async trashEntity(id) {
+      const { typeId, name } = C.getEntry(index, id)!;
+      trash.set(id, { id, typeId, name, deletedAt: Date.now() });
+      C.removeEntity(index, id);
+    },
+    async restoreEntity(id) {
+      const doc = await store.entity(id);
+      C.restoreEntry(index, doc);
+      trash.delete(id);
+      return doc;
+    },
+  };
+  const lookup = (id: string) => resolve(id, refs);
+  async function markdown(id: string) {
+    const doc = await store.entity(lookup(id));
+    const file = C.entityToMarkdown(C.mirrorContext(index), doc, true);
+    return id.startsWith('ref:') ? file.replace(`id: ${lookup(id)}`, `id: ${id}`) : file;
+  }
+  async function preview(op: Op): Promise<OpPreview> {
+    let title: string = op.kind;
+    try {
+      let before = '';
+      let after = '';
+      let file = '';
+      if (op.kind === 'type') {
+        title = `New type: ${op.def.name}`;
+      } else if (op.kind === 'type_change' || op.kind === 'entity') {
+        const type = C.getType(index, op.typeId);
+        if (!type) throw new Error('the type no longer exists');
+        if (op.kind === 'type_change') {
+          title = `Change ${type.name}`;
+          before = fieldList(type);
+        } else {
+          title = `New ${type.name}: ${C.parseEntityFile(op.proposed).front.name}`;
+          file = 'ref:' + op.ref;
+        }
+      } else {
+        const id = lookup(op.entityId);
+        const entry = C.getEntry(index, id);
+        if (op.kind === 'restore') title = `Restore ${trash.get(id)?.name ?? id}`;
+        else {
+          if (!entry) throw new Error('the entity no longer exists or is in the trash');
+          if (op.kind === 'trash') title = `Trash ${entry.name}`;
+          else if (op.kind === 'rename') title = `Rename ${entry.name} to ${op.name}`;
+          else {
+            title = `Edit ${entry.name}${op.kind === 'edit' ? '' : ' ' + op.kind}`;
+            file = op.entityId;
+            before = await markdown(file);
+          }
+        }
+      }
+      const problems = await execute(store, op, refs);
+      if (op.kind === 'type') after = [`type: ${op.def.name}`, fieldList(op.def)].filter(Boolean).join('\n');
+      else if (op.kind === 'type_change') after = fieldList(C.getType(index, op.typeId)!);
+      else if (file) after = problems.length && op.kind === 'entity' ? '' : await markdown(file);
+      else after = title;
+      return { title, stale: (op.kind === 'edit' && before !== op.base) || problems.some(p => p.includes('no such field')), problems, diff: lineDiff(before, after) };
+    } catch (e) {
+      return { title, stale: true, problems: [message(e)], diff: [] };
+    }
+  }
+  function publicId(id: string) {
+    for (const [ref, target] of refs) if (target === id) return 'ref:' + ref;
+    return id;
+  }
+  return { index, lookup, publicId, markdown, preview, entity: store.entity };
+}

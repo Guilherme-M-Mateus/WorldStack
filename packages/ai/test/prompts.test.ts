@@ -9,6 +9,9 @@ it('describes the world and the rules of engagement', () => {
   expect(p).toContain('3 Frostmoon 1203');
   expect(p).toContain('Baron Velk');
   expect(p).toContain('propose_');
+  expect(p).toContain('Group related changes');
+  expect(p).toContain('Prefer propose_fields and propose_page');
+  expect(p).toContain('Never claim a change was made');
   expect(worldPrompt({ world: 'Ashfall', canPropose: false })).toContain('cannot propose');
 });
 

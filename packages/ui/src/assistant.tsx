@@ -2,9 +2,9 @@
 import { useEffect, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import {
-  applyProposal, dropProposal, handleMcp, listProposals, loadSettings, previewProposal, providerChat, runAgent,
-  createRequest, recentGenerated, saveProposal, storeSettings, worldPrompt, worldTools, type Card, type Extension, type Message,
-  type Preview, type Proposal, type ProviderKind, type ProviderStatus, type Tool,
+  applyChangeSet, changeSetWriter, createRequest, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
+  recentGenerated, remainingOps, runAgent, saveChangeSet, storeSettings, worldPrompt, worldTools, type Card, type ChangeSet, type Extension,
+  type Message, type Op, type OpPreview, type OpResult, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import { ChatMarkdown } from './markdown.js';
@@ -19,15 +19,8 @@ export function toolsFor(ctx: Context, author: string, onProposal?: () => void):
   return worldTools({
     world: ctx.world,
     visible: (e) => ids.has(e.id),
-    ...(ctx.can() && {
-      propose: {
-        author,
-        save: async (p: Proposal) => {
-          await saveProposal(ctx.world, p);
-          onProposal?.();
-        },
-      },
-    }),
+    // One writer per call of toolsFor: everything proposed during one answer lands in one change set.
+    ...(ctx.can() && { propose: { author, writer: changeSetWriter(ctx.world, author, onProposal) } }),
   });
 }
 
@@ -58,8 +51,8 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     const tool = all.tools.find((t) => t.name === 'get_rule');
     if (tool) run(async () => setSource(await tool.run({ id })));
   };
-  const [proposals, setProposals] = useState<Proposal[]>([]);
-  const refresh = () => run(async () => setProposals(await listProposals(world)));
+  const [proposals, setProposals] = useState<ChangeSet[]>([]);
+  const refresh = () => run(async () => setProposals(await listChangeSets(world)));
   useEffect(() => {
     if (ai) run(async () => setStatus(await ai.status()));
     refresh();
@@ -193,36 +186,79 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   );
 }
 
-function Proposals({ ctx, proposals, refresh }: { ctx: Context; proposals: Proposal[]; refresh: () => void }) {
+function Proposals({ ctx, proposals, refresh }: { ctx: Context; proposals: ChangeSet[]; refresh: () => void }) {
   if (!proposals.length) return <p>No pending proposals.</p>;
-  return <>{proposals.map((p) => <ProposalCard key={p.id} ctx={ctx} p={p} refresh={refresh} />)}</>;
+  return <>{proposals.map((set) => <ChangeSetCard key={set.id} ctx={ctx} set={set} refresh={refresh} />)}</>;
 }
 
-function ProposalCard({ ctx, p, refresh }: { ctx: Context; p: Proposal; refresh: () => void }) {
-  const [preview, setPreview] = useState<Preview>();
-  useEffect(() => ctx.run(async () => setPreview(await previewProposal(ctx.world, p))), [p, ctx.revision]);
+const NOUNS: Record<Op['kind'], [string, string]> = {
+  edit: ['edit', 'edits'], entity: ['new entity', 'new entities'], type: ['new type', 'new types'], fields: ['field change', 'field changes'],
+  page: ['page change', 'page changes'], rename: ['rename', 'renames'], trash: ['move to trash', 'moves to trash'],
+  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'],
+};
+function summary(ops: Op[]): string {
+  const counts = new Map<Op['kind'], number>();
+  for (const op of ops) counts.set(op.kind, (counts.get(op.kind) ?? 0) + 1);
+  return [...counts].map(([kind, n]) => `${n} ${NOUNS[kind][n === 1 ? 0 : 1]}`).join(', ');
+}
+/** Page and field edits need the entity's permission; anything that changes the index needs world edit rights. */
+function allowed(ctx: Context, op: Op, entityId?: string): boolean {
+  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' ? ctx.can(entityId) : ctx.can();
+}
+
+function ChangeSetCard({ ctx, set, refresh }: { ctx: Context; set: ChangeSet; refresh: () => void }) {
+  const [previews, setPreviews] = useState<OpPreview[]>();
+  const [picked, pick] = useState<Set<string>>(() => new Set(set.ops.map((op) => op.id)));
+  const [done, setDone] = useState<(OpResult & { title: string })[]>([]);
+  useEffect(() => ctx.run(async () => setPreviews(await previewChangeSet(ctx.world, set))), [set, ctx.revision]);
+  const accept = (ids: string[]) => ctx.run(async () => {
+    const titles = new Map(set.ops.map((op, i) => [op.id, previews?.[i]?.title ?? op.kind]));
+    const results = await applyChangeSet(ctx.world, set, ids, (op, id) => allowed(ctx, op, id));
+    setDone(results.filter((r) => ids.includes(r.op)).map((r) => ({ ...r, title: titles.get(r.op)! })));
+    // Unticked and failed operations stay for another look; the set leaves once nothing is left.
+    const rest = remainingOps(set, results);
+    if (rest.length) await saveChangeSet(ctx.world, { ...set, ops: rest });
+    else await dropChangeSet(ctx.world, set.id);
+    pick(new Set());
+    refresh();
+  });
+  const chosen = set.ops.filter((op) => picked.has(op.id)).map((op) => op.id);
   return (
     <article className="proposal">
-      <h3>{preview?.title ?? '…'}</h3>
-      {p.note && <p>{p.note}</p>}
-      <small>From {p.author === 'mcp' ? 'an external assistant (MCP)' : 'the assistant'}</small>
-      {preview?.stale && <p role="alert">Changed since this was proposed. The diff shows the result of merging with the current version.</p>}
-      {preview?.problems.map((x) => <p key={x} role="alert">{x}</p>)}
-      <pre>{preview?.diff.filter((l) => l.op !== ' ').map((l, i) => <span key={i} className={l.op === '+' ? 'add' : 'del'}>{l.op} {l.text}{'\n'}</span>)}</pre>
+      <h3>{summary(set.ops)}</h3>
+      {set.note && <p>{set.note}</p>}
+      <small>From {set.author === 'mcp' ? 'an external assistant (MCP)' : 'the assistant'}</small>
+      {done.length > 0 && (
+        <ul className="results" aria-label="Results">
+          {done.map((r) => <li key={r.op} className={r.status}>{r.title}: {r.status === 'applied' ? 'done' : r.message}</li>)}
+        </ul>
+      )}
+      <ul className="ops">
+        {set.ops.map((op, i) => {
+          const p = previews?.[i];
+          return (
+            <li key={op.id}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={picked.has(op.id)}
+                  onChange={(e) => pick((was) => { const next = new Set(was); if (e.target.checked) next.add(op.id); else next.delete(op.id); return next; })}
+                />
+                {p?.title ?? '…'}
+              </label>
+              {p?.stale && <p role="alert">Changed since this was proposed. The diff shows the result of merging with the current version.</p>}
+              {p?.problems.map((x) => <p key={x} role="alert">{x}</p>)}
+              {p && p.diff.some((l) => l.op !== ' ') && (
+                <pre>{p.diff.filter((l) => l.op !== ' ').map((l, j) => <span key={j} className={l.op === '+' ? 'add' : 'del'}>{l.op} {l.text}{'\n'}</span>)}</pre>
+              )}
+            </li>
+          );
+        })}
+      </ul>
       <div className="row">
-        <button
-          className="primary"
-          disabled={!ctx.can() || !preview || preview.problems.length > 0}
-          onClick={() => ctx.run(async () => {
-            const problems = await applyProposal(ctx.world, p);
-            await dropProposal(ctx.world, p.id);
-            refresh();
-            if (problems.length) throw new Error('Applied, except: ' + problems.join('; '));
-          })}
-        >
-          Accept
-        </button>
-        <button onClick={() => ctx.run(async () => { await dropProposal(ctx.world, p.id); refresh(); })}>Reject</button>
+        <button className="primary" disabled={!ctx.can() || !previews || !chosen.length} onClick={() => accept(chosen)}>Accept selected</button>
+        <button disabled={!ctx.can() || !previews} onClick={() => accept(set.ops.map((op) => op.id))}>Accept all</button>
+        <button onClick={() => ctx.run(async () => { await dropChangeSet(ctx.world, set.id); refresh(); })}>Reject</button>
       </div>
     </article>
   );
