@@ -49,7 +49,7 @@ Not verified: the UI wiring steps written as prose (workspace changes, 8b's cita
 - **MCP:** `127.0.0.1` only, bearer token, requests with an `Origin` header refused, off by default per world.
 - **Rules:** one shared `rules.sqlite` in app data under the storage key `app/rules.sqlite`; the Open5e fetch command only reaches `https://api.open5e.com/v2/<endpoint>/?<query>`; only SRD 5.2 is enabled after the first download; every rules claim is cited, and anything the enabled books don't cover is labelled **Not RAW**.
 - **Encounter math is code** (`rateEncounter`, SRD 5.2 budget, bands `[low/2, low]` low, `(low, moderate]` moderate, `(moderate, high]` high). The model explains; it does not judge difficulty itself.
-- **Kept NPCs are visible to players in a synced world** until Plan 9 adds secrets; Keep asks first. Encounters are saved as battle-map copies, never as entities.
+- **Kept NPCs start secret** (Plan 9); reveal them from the page or the Run pane. Encounters are saved as battle-map copies, never as entities.
 
 ## Commands
 

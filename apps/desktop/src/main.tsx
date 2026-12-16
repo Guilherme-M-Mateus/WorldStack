@@ -134,4 +134,15 @@ const mcp: McpPort | undefined = !isTauri()
 const rules: RulesPort | undefined = isTauri()
   ? { open: () => platform.openDb('app/rules.sqlite'), fetch: (path) => invoke<string>('open5e', { path }) }
   : window.testRules && { open: () => platform.openDb(window.testRules!.path), fetch: window.testRules.fetch };
-createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, keychain, send, ai, mcp, rules }} />);
+// Browser-only (tests): an in-memory keychain and the page's own fetch, since there is no Tauri backend.
+const browserSlots = new Map<string, Parameters<Keychain['write']>[1]>();
+const browserKeys: Keychain = {
+  async read(k) {
+    return browserSlots.get(k);
+  },
+  async write(k, v) {
+    browserSlots.set(k, v);
+  },
+};
+const ports = isTauri() ? { keychain, send } : { keychain: browserKeys, send: window.fetch.bind(window) };
+createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, ai, mcp, rules, ...ports }} />);

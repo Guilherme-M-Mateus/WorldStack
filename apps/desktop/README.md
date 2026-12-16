@@ -101,6 +101,14 @@ Existing public pages stay public. New pages, file imports and kept NPCs start s
 
 In synced worlds, share an entity snapshot before sending its private fields to a player. Use **Update reveal** to refresh changed entity or field snapshots. Text is a one-time copy. Image permissions stay separate, so media can be unavailable. Player exports put snapshots in a write-only `:::known` block. Removing a reveal or making a page secret again cannot erase copies already delivered.
 
+## Player characters and notes
+
+In a synced world, a GM or owner opens an entry and ticks the current players under **Played by**. Players then see their characters in a **Your characters** group at the top of the navigator, also in **View as**, and can edit those pages (not GM-only text). On a secret entry the assignment takes effect when it is published. Players who left the world cannot be chosen.
+
+**Notes** (owner, GM and players; not Viewers or previews) are private to their author. Unsynced worlds keep them locally as `notes/local`. **GM can read my notes** is off by default; turning it on lets managers open them read-only from the navigator under your username, and turning it off closes them again. Consent is always read from the server, never from a cached copy, but a GM who already read shared notes may keep a copy. Notes are excluded from the assistant, the Markdown mirror, search and backlinks.
+
+Browser e2e (`pnpm --filter @worldstack/desktop e2e`) starts a temporary loopback server with an in-memory keychain and the page's own `fetch`; the Tauri build is unchanged.
+
 ## Sessions, Run and Journal
 
 Open **Sessions** in the navigator and choose **New session**. The Session type installs on first use, numbers itself as the highest live session plus one, and defaults the editable Real date to today. A session is public from the start: its body is the **Recap** and its GM section is **Prep**. **Run** (GM only) puts Prep on the left with its mentions beside it. Clicking a mention opens the page in a facing Spread, and Run stays in the left tab. Scratch holds table notes.

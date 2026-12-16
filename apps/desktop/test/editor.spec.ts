@@ -1,13 +1,11 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
-test('create, link, date, snapshot and reopen', async ({ page }) => {
-  // One long walk through the app; the assistant steps alone take several seconds on a CI runner.
-  test.setTimeout(120_000);
+async function browserFolder(page: Page) {
   const root = await mkdtemp(join(tmpdir(), 'worldstack-'));
   let failing = false;
   let dir = join(root, 'world');
@@ -56,6 +54,20 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     const result = await nodePlatform.fs[op](key);
     return result instanceof Uint8Array ? [...result] : result;
   });
+  return {
+    root, dbs, errors,
+    get dir() { return dir; },
+    set dir(v: string) { dir = v; },
+    set failing(v: boolean) { failing = v; },
+  };
+}
+
+test('create, link, date, snapshot and reopen', async ({ page }) => {
+  // One long walk through the app; the assistant steps alone take several seconds on a CI runner.
+  test.setTimeout(120_000);
+  const folder = await browserFolder(page);
+  const { root, dbs, errors } = folder;
+
   // A reply can be a function of the request body, to use ids from earlier tool results as a model would.
   // Every request body is recorded; a reply starting with THROW: makes the request fail with that message.
   let replies: (string | ((body: string) => string))[] = [];
@@ -147,10 +159,10 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('nav details')).not.toContainText('North');
     await page.getByLabel('Search').clear();
     await page.screenshot({ path: test.info().outputPath('light.png'), animations: 'disabled' });
-    failing = true;
+    folder.failing = true;
     await page.locator('[data-body="public"] .tiptap').fill('Still here after a failed save');
     await expect(page.getByText(/Save failed/)).toBeVisible();
-    failing = false;
+    folder.failing = false;
     await click('Retry save');
     await expect(page.getByText(/Save failed/)).toHaveCount(0);
     await page.getByTitle('Close world').click();
@@ -301,7 +313,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await click('Recover a snapshot');
     await click('Choose source folder');
     await expect(page.getByText(/Restore .* to new folder/).first()).toBeVisible();
-    dir = join(root, 'restored');
+    folder.dir = join(root, 'restored');
     await page
       .getByText(/Restore .* to new folder/)
       .first()
@@ -311,7 +323,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByTitle('Close world').click();
     await expect(page.getByText('Local worlds')).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 900 });
-    dir = join(root, 'starter');
+    folder.dir = join(root, 'starter');
     await click('Create a world');
     await fill('World name', 'Starter');
     await page.getByLabel('Include starter types').check();
@@ -454,9 +466,9 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('.pins')).not.toContainText('Orc');
     // A world saved by a newer WorldStack opens read-only: battle maps show but cannot be changed.
     await page.getByTitle('Close world').click();
-    const file = join(dir, '.worldstack', 'world.sqlite');
+    const file = join(folder.dir, '.worldstack', 'world.sqlite');
     await nodePlatform.fs.copyFile(file, file + '.bak');
-    const newer = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    const newer = await WorldStore.open(folder.dir, nodePlatform, { snapshotOnOpen: false });
     const meta = newer.index.getMap('meta');
     meta.set('schemaVersion', (meta.get('schemaVersion') as number) + 1);
     await newer.close();
@@ -639,13 +651,117 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     expect((JSON.parse(bodies[resumeAt]!) as { messages: { role: string }[] }).messages.at(-1)!.role).toBe('tool');
     await page.getByTitle('Close world').click();
     // The accepted pin is saved where the GM dropped it.
-    const saved = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    const saved = await WorldStore.open(folder.dir, nodePlatform, { snapshotOnOpen: false });
     const pins = await saved.withEntity(starter, (doc) => doc.getMap('map').toJSON() as Record<string, { coordinates?: number[] }>);
     expect(Object.values(pins).map((p) => p.coordinates)).toContainEqual([0.3, 0.2]);
     await saved.close();
     expect(errors).toEqual([]);
   } finally {
     for (const db of dbs.values()) await db.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('GM reveals to one player, previews and ends a session', async ({ page }) => {
+  test.setTimeout(120_000);
+  const { startServer, PASSWORD } = await import('../../server/test/sync-harness.js');
+  const server = await startServer();
+  const folder = await browserFolder(page);
+  const { root, dbs, errors } = folder;
+  const origin = new URL(server.syncUrl.replace('ws:', 'http:')).origin;
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
+  const named = (s: string) => page.getByLabel(s, { exact: true });
+  try {
+    // The page is served from another origin, so answer CORS for the temporary server only.
+    await page.route(origin + '/**', async (route) => {
+      const headers = {
+        'access-control-allow-origin': 'http://127.0.0.1:4173',
+        'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+        'access-control-allow-headers': route.request().headers()['access-control-request-headers'] ?? 'authorization,content-type',
+      };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), ...headers } });
+    });
+    const owner = (await server.api('POST', '/api/auth/register', {
+      username: 'keeper', password: PASSWORD, setupToken: 'test-setup',
+    })).json;
+    await page.goto('/');
+    await page.locator('input[name=server]').fill(origin);
+    await page.getByPlaceholder('Username').fill('keeper');
+    await page.getByPlaceholder('Password', { exact: true }).fill(PASSWORD);
+    await click('Sign in or resume');
+    await expect(page.getByText(origin, { exact: true })).toBeVisible();
+    await page.getByText('Create a world', { exact: true }).click();
+    await page.getByPlaceholder('World name').fill('Harbor');
+    await named('Include starter types').uncheck();
+    await click('Choose folder and create');
+    await click('Types');
+    await page.getByPlaceholder('Type name').fill('Agent');
+    await click('Add type');
+    await page.getByPlaceholder('Field name').fill('Motive');
+    await page.getByLabel('GM only').check();
+    await click('Add field');
+    await click('Close');
+    await click('Settings');
+    await click('Put online');
+    if (await page.getByRole('dialog').isVisible()) await click('Close');
+    const worlds = async () => (await server.api('GET', '/api/worlds', undefined, owner.accessToken)).json;
+    await expect.poll(async () => (await worlds()).length).toBe(1);
+    const id = (await worlds())[0].id;
+    const token = (await server.api('POST', '/api/worlds/' + id + '/invites', { role: 'player' }, owner.accessToken)).json.token;
+    await server.api('POST', '/api/auth/register', { username: 'mara', password: PASSWORD, invite: token });
+    // Members are listed on focus; the new player joined after the world opened.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await click('New entity');
+    await named('Type').selectOption({ label: 'Agent' });
+    await page.getByPlaceholder('Entity name').fill('Wren');
+    await click('Create entity');
+    await expect(named('Entity title')).toHaveValue('Wren');
+    await expect(page.getByText('🔒 Secret').first()).toBeVisible();
+    await named('Motive').fill('Find the crown');
+    await named('Motive').blur();
+    const reveal = page.getByRole('group', { name: 'Reveal to players' });
+    await reveal.getByLabel('mara').check();
+    await click('Share entity snapshot');
+    await expect(page.getByRole('status')).toHaveText('Shared');
+    // A successful share clears the recipient choice.
+    await reveal.getByLabel('mara').check();
+    await click('Share Motive');
+    await expect(page.getByText('Revealed to')).toBeVisible();
+    await click('Reveal to everyone');
+    await expect(page.getByRole('button', { name: 'Make secret again' })).toBeVisible();
+    await page.getByRole('group', { name: 'Played by' }).getByLabel('mara').check();
+    await named('View as').selectOption({ label: 'mara' });
+    const wren = page.locator('nav').getByRole('button', { name: 'Wren', exact: true });
+    await expect(page.locator('nav').getByText('Your characters')).toBeVisible();
+    await wren.first().click();
+    await expect(page.locator('aside').filter({ hasText: 'Find the crown' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'New entity' })).toHaveCount(0);
+    await expect(page.locator('nav').getByRole('button', { name: 'Notes', exact: true })).toHaveCount(0);
+    await named('View as').selectOption({ label: 'Viewer' });
+    await expect(page.locator('nav').getByRole('button', { name: 'Notes', exact: true })).toHaveCount(0);
+    await named('View as').selectOption({ label: 'GM' });
+    await click('Notes');
+    await expect(page.getByLabel('GM can read my notes')).not.toBeChecked();
+    await click('Sessions');
+    await named('Real date').fill('2026-12-16');
+    await click('New session');
+    await click('Run');
+    await page.locator('[data-body="Scratch"] .tiptap').fill('The bell rang.');
+    await click('End session');
+    await click('Finish session');
+    await page.getByRole('button', { name: /^(Skip|Done)$/ }).click();
+    await expect(page.locator('[data-body="Recap"]')).toContainText('The bell rang.');
+    await click('Journal');
+    await expect(page.getByRole('region', { name: 'Journal' })).toContainText('Session 1 · 2026-12-16');
+    await page.getByTitle('Close world').click();
+    await expect(page.getByText('Create a world', { exact: true })).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+    for (const db of dbs.values()) await db.close().catch(() => {});
+    await server.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

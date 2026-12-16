@@ -17,6 +17,7 @@ const attached = new WeakSet<WorldStore>();
 /** One live attachment per open folder. Poll state/error for UI, call stop before detaching. */
 export class WorldSync {
   #channels = new Map<string, Channel>();
+  #modes = new Map<string, boolean>();
   #abort = new AbortController();
   #running: Promise<void> | undefined;
   #timer?: ReturnType<typeof setTimeout>;
@@ -75,6 +76,14 @@ export class WorldSync {
     return await r.json() as Member[];
   }
 
+  async shareNotes(notesShared: boolean): Promise<void> {
+    if (!this.canWrite('notes/' + this.userId)) throw Error('Notes unavailable');
+    const r = await this.session.request('/api/worlds/' + this.id + '/me', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ notesShared }),
+    });
+    if (!r.ok || (await r.json()).notesShared !== notesShared) throw Error('Sharing setting was not saved');
+  }
+
   canWrite(name: string) {
     if (this.#abort.signal.aborted || !this.role) return false;
     const [kind, id] = name.split('/');
@@ -123,7 +132,11 @@ export class WorldSync {
   async #document(name: string) {
     const { store, session } = this;
     let channel = this.#channels.get(name);
+    const writable = this.canWrite(name);
+    // The server fixes read/write access when a connection opens, so reopen when ours changed.
+    if (channel && this.#modes.get(name) !== writable) { channel.close(); this.#channels.delete(name); channel = undefined; }
     if (!channel) {
+      this.#modes.set(name, writable);
       const doc = new Y.Doc();
       await store.loadReplica(name, doc);
       this.#abort.signal.throwIfAborted();
@@ -147,7 +160,7 @@ export class WorldSync {
       });
       channel.attach();
     }
-    await channel.ready(this.canWrite(name));
+    await channel.ready(writable);
     await this.#incoming;
     this.#abort.signal.throwIfAborted();
     return channel;

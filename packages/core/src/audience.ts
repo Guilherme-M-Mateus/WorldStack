@@ -57,3 +57,13 @@ export function createTableEntity(
 ) {
   return createEntity(index, type, name, visibility === 'secret' ? gm : index);
 }
+export function assign(index: Y.Doc, id: string, ids: string[], players: string[]) {
+  const e = index.getMap<Y.Map<unknown>>('entities').get(id);
+  if (!e || ids.some((uid) => !players.includes(uid))) throw Error('Refresh players and entity');
+  e.set('owners', [...new Set(ids)]);
+}
+export function pinned(entries: IndexEntry[], v: Audience) {
+  if (v.role !== 'player') return entries;
+  const rank = (e: IndexEntry) => Number(e.owners.includes(v.userId));
+  return entries.slice().sort((a, b) => rank(b) - rank(a));
+}

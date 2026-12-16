@@ -1,4 +1,5 @@
 import {KnownBox,Reveals} from './secrets.js';
+import {PlayedBy} from './notes.js';
 import {tableView} from '@worldstack/storage';
 import { useEffect, useReducer, useState } from 'react';
 import * as C from '@worldstack/core';
@@ -181,6 +182,7 @@ export function Page({
             <button onClick={() => run(() => C.setExistence(owner!, doc, null))}>Timeless</button>
           </details>
         )}
+        <PlayedBy ctx={ctx} id={id} />
         <div className="columns">
           {fields.length > 0 && (
             <aside>
