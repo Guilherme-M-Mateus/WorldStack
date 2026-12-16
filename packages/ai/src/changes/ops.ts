@@ -9,6 +9,7 @@ export type Op = { id: string } & (
   | { kind: 'entity'; ref: string; typeId: string; proposed: string }
   | { kind: 'type'; def: C.NewTypeDef }
   | { kind: 'fields'; entityId: string; set: Record<string, unknown | null> }
+  | { kind: 'image'; entityId: string; field: string; hash: string }
   | { kind: 'page'; entityId: string; mode: 'append' | 'replace'; markdown: string }
   | { kind: 'rename'; entityId: string; name: string }
   | { kind: 'pins'; mapId: string; add?: { pin: string; entity: string; x: number; y: number }[];
@@ -52,6 +53,7 @@ export function isOp(v: unknown): v is Op {
     case 'type': return obj(v.def) && str(v.def.name, 1000) && !!v.def.name.trim()
       && str(v.def.icon, 1000) && str(v.def.color, 1000) && fields(v.def.fields);
     case 'fields': return key(v.entityId) && obj(v.set) && Object.keys(v.set).length > 0 && value(v.set);
+    case 'image': return key(v.entityId) && key(v.field) && typeof v.hash === 'string' && /^[a-f0-9]{64}$/.test(v.hash);
     case 'page': return key(v.entityId) && (v.mode === 'append' || v.mode === 'replace') && str(v.markdown);
     case 'rename': return key(v.entityId) && str(v.name, 1000) && !!v.name.trim();
     case 'pins': return key(v.mapId)

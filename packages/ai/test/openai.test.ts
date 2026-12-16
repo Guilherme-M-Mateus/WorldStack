@@ -72,3 +72,8 @@ it('keeps pasted images inline and collects tool images once after all tool mess
     { role: 'user', content: [{ type: 'text', text: 'Images from the tool results above, in order.' }, a, b] },
   ] });
 });
+
+it('separates the text blocks of a user turn', () => {
+  const body = openai.body({ ...request, messages: [{ role: 'user', parts: [{ type: 'text', text: 'What is this?' }, { type: 'text', text: '[image omitted]' }] }] }) as { messages: { content: unknown }[] };
+  expect(body.messages[1]!.content).toBe('What is this?\n\n[image omitted]');
+});

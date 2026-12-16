@@ -8,6 +8,7 @@ export interface WorldPromptInput {
   /** Extra context sections (8b and 8c add rules and party). */
   extra?: string[];
   canPropose: boolean;
+  vision?: boolean;
 }
 
 export function worldPrompt(i: WorldPromptInput): string {
@@ -20,6 +21,7 @@ export function worldPrompt(i: WorldPromptInput): string {
       ? 'You cannot change the world directly. Group related changes in one answer so the GM can review them as one change set. Prefer propose_fields and propose_page to full-file edits with propose_edit. Use propose_entity or propose_type for new entities or types. Never claim a change was made. It is only proposed until the GM accepts it. Propose only what the user asked for.'
       : 'You cannot propose changes in this world; answer and suggest only.',
     i.canPropose ? 'Use read_map before proposing pins with propose_pins. Measure x and y as fractions of image width and height from the top left, and remember that pins are visible to players in a synced world.' : '',
+    i.vision ? 'Images cost tokens. Look only when it helps. When a map has an image, use view_map before placing pins. Read x and y from the labelled grid and use region to zoom into dense areas.' : '',
     'Be specific and surprising. Prefer concrete names, motives, sensory details and consequences tied to this world over generic fantasy. Avoid stock names and clichés.',
     ...(i.extra ?? []),
     // Volatile lines last, so the stable part of the prompt can be cached.

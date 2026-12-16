@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import * as C from '@worldstack/core';
 import type { WorldStore } from '@worldstack/storage';
+import { imageEntry } from './image.js';
 import { lineDiff } from '../diff.js';
 import type { Op, OpPreview } from './ops.js';
 
@@ -10,7 +11,8 @@ function clone(doc: Y.Doc) {
   return copy;
 }
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
-type Store = Pick<WorldStore, 'index' | 'createEntity' | 'entity' | 'trashEntity' | 'restoreEntity' | 'listTrash'>;
+type Store = Pick<WorldStore, 'index' | 'createEntity' | 'entity' | 'trashEntity' | 'restoreEntity' | 'listTrash'>
+  & Partial<Pick<WorldStore, 'readAsset'>>;
 
 function resolve(id: string, refs: Map<string, string>) {
   if (!id.startsWith('ref:')) return id;
@@ -27,6 +29,12 @@ function changeType(index: Y.Doc, op: Extract<Op, { kind: 'type_change' }>) {
     C.setFieldOptions(index, op.typeId, fieldId, { ...field.options, choices });
   }
   for (const field of op.add ?? []) C.addField(index, op.typeId, field);
+}
+
+function imageField(index: Y.Doc, typeId: string, fieldId: string) {
+  const field = C.getType(index, typeId)?.fields.find(f => f.id === fieldId);
+  if (!field || field.gmOnly || field.kind !== 'image') throw new Error('No such public image field');
+  return field;
 }
 
 type PinRows = Partial<Record<'add' | 'move' | 'remove', number[]>>;
@@ -150,6 +158,21 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     if (typeof name === 'string' && name.trim() && name !== base.front.name) C.renameEntity(index, doc, name.trim());
     return problems;
   }
+  if (op.kind === 'image') {
+    if (!/^[a-f0-9]{64}$/.test(op.hash)) throw new Error('Invalid image hash');
+    await store.readAsset?.(op.hash); // Drafts have no asset store.
+    const field = imageField(index, entry.typeId, op.field);
+    const current = C.getFieldValues(doc)[field.id];
+    const append = (value: unknown) => field.options.many
+      ? [...new Set([...(Array.isArray(value) ? value : []), op.hash])] : op.hash;
+    if (C.isTimeline(current)) {
+      const i = imageEntry(index, current.timeline);
+      if (i < 0) throw new Error('No value at this date');
+      const timeline = current.timeline.map((e, j) => i === j ? { ...e, value: append(e.value) } : e);
+      C.setField(index, doc, field.id, { timeline });
+    } else C.setField(index, doc, field.id, append(current));
+    return [];
+  }
   if (op.kind === 'fields') {
     const keys = C.fieldKeys(C.getType(index, entry.typeId)).pub;
     const problems: string[] = [];
@@ -249,7 +272,10 @@ export async function draft(world: WorldStore) {
         else {
           if (!entry) throw new Error('the entity no longer exists or is in the trash');
           if (op.kind === 'trash') title = `Trash ${entry.name}`;
-          else if (op.kind === 'rename') title = `Rename ${entry.name} to ${op.name}`;
+          else if (op.kind === 'image') {
+            const field = imageField(index, entry.typeId, op.field);
+            title = `Set ${field.label} of ${entry.name}`;
+          } else if (op.kind === 'rename') title = `Rename ${entry.name} to ${op.name}`;
           else {
             title = `Edit ${entry.name}${op.kind === 'edit' ? '' : ' ' + op.kind}`;
             file = op.entityId;
@@ -260,6 +286,7 @@ export async function draft(world: WorldStore) {
       const problems = await execute(store, op, refs);
       if (op.kind === 'type') after = [`type: ${op.def.name}`, fieldList(op.def)].filter(Boolean).join('\n');
       else if (op.kind === 'type_change') after = fieldList(C.getType(index, op.typeId)!);
+      else if (op.kind === 'image') after = 'image ' + op.hash.slice(0, 12);
       else if (file) after = problems.length && op.kind === 'entity' ? '' : await markdown(file);
       else after = title;
       return { title, stale: (op.kind === 'edit' && before !== op.base) || problems.some(p => p.includes('no such field')), problems, diff: lineDiff(before, after) };

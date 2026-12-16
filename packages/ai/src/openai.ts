@@ -10,7 +10,8 @@ export const openai: Adapter = {
   body(req) {
     const messages: unknown[] = [{ role: 'system', content: req.system }];
     for (const m of req.messages) {
-      const text = m.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('');
+      // A user turn's text parts are separate blocks (the message, notes for omitted images).
+      const text = m.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join(m.role === 'user' ? '\n\n' : '');
       if (m.role === 'assistant') {
         const calls = m.parts.flatMap((p) => (p.type === 'tool_call' ? [p] : []));
         messages.push({

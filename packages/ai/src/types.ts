@@ -1,4 +1,5 @@
 // packages/ai/src/types.ts
+import type { BattleGrid } from '@worldstack/core';
 import type { Db } from '@worldstack/storage';
 
 export type ProviderKind = 'anthropic' | 'openai';
@@ -6,6 +7,15 @@ export type TaskClass = 'creative' | 'precise';
 
 export type ImagePart = { type: 'image'; mediaType: 'image/jpeg' | 'image/png'; data: string /* base64, no data: prefix */ };
 export type ToolOutput = { text: string; images: ImagePart[] };
+
+export type RenderRequest =
+  | { kind: 'map'; hash: string; pins: { x: number; y: number; name?: string }[]; region?: { x0: number; y0: number; x1: number; y1: number } }
+  | { kind: 'image'; hash: string }
+  | { kind: 'battlemap'; hash: string; grid: BattleGrid | null; tokens: { x: number; y: number; cells: number; label: string; color: string }[] };
+export type Rendered = { image: ImagePart; width: number; height: number };
+export interface ImagePort {
+  render(req: RenderRequest, signal?: AbortSignal): Promise<Rendered>;
+}
 
 export type Part =
   | ImagePart

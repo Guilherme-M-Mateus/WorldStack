@@ -6,10 +6,13 @@ import { imageSize } from './image-size.js';
 import { draft } from './changes/engine.js';
 import { isOp } from './changes/ops.js';
 import type { ChangeSet, changeSetWriter } from './changes/sets.js';
-import type { Tool } from './types.js';
+import { imageEntry } from './changes/image.js';
+import type { ImagePort, Tool } from './types.js';
 
 export interface WorldAccess {
   world: WorldStore;
+  images?: ImagePort;
+  attachments?: () => { hash: string; name: string }[];
   /** Same filter as the navigator: hides entries outside the viewing date for restricted users. */
   visible(entry: C.IndexEntry): boolean;
   /** Present only when the user can edit the world. */
@@ -23,7 +26,7 @@ const fieldDefs = { type: 'array', items: schema({ label: str('Field label'), ki
 const json = (v: unknown) => JSON.stringify(v);
 
 export function worldTools(a: WorldAccess): Tool[] {
-  const { world } = a;
+  const { world, images } = a;
   const index = world.index;
   const typeName = (id: string) => C.getType(index, id)?.name ?? id;
   const visibleEntry = (id: string) => {
@@ -238,6 +241,66 @@ export function worldTools(a: WorldAccess): Tool[] {
       },
     },
   ];
+  const field = str('Public image field label');
+  if (images) tools.push(
+    {
+      name: 'view_map',
+      description: 'View a map with a labelled grid and pins. Zoom with fractional bounds from the top left.',
+      schema: schema({ map, region: schema({
+        x0: num('Left'), y0: num('Top'), x1: num('Right'), y1: num('Bottom'),
+      }, ['x0', 'y0', 'x1', 'y1']) }, ['map']),
+      async run(input, signal) {
+        const { id, name } = visibleMap(input);
+        const bounds = arg(input, 'region', 'object', true);
+        let region;
+        if (bounds) {
+          const value = (key: string) => arg<number>(bounds, key, 'number');
+          const x0 = value('x0'), y0 = value('y0'), x1 = value('x1'), y1 = value('y1');
+          if (x0 < 0 || y0 < 0 || x1 > 1 || y1 > 1 || Math.min(x1 - x0, y1 - y0) < 0.05 - Number.EPSILON)
+            throw new Error('Region must be within 0 to 1 and at least 0.05 wide and tall.');
+          region = { x0, y0, x1, y1 };
+        }
+        const { hash, pins } = await world.withEntity(id, doc => {
+          const base = doc.getMap('map').get('base');
+          if (!C.isMapBase(base)) throw new Error('This map has no image. Use read_map for its pins.');
+          const pins = C.mapPins(doc).flatMap(([, { entityId, coordinates: [x, y] }]) => {
+            const e = C.getEntry(index, entityId);
+            return e ? [{ x, y, ...(a.visible(e) && { name: e.name }) }] : [];
+          });
+          return { hash: base.hash, pins };
+        });
+        const { image, width, height } = await images.render({ kind: 'map', hash, pins, ...(region && { region }) }, signal);
+        const text = `${name}, ${width}×${height} px sent; grid lines every 0.1 (labelled) and 0.05 of the full map; red dots are pins`;
+        return { text: text + (region ? `; region ${json(region)}` : ''), images: [image] };
+      },
+    },
+    {
+      name: 'view_image',
+      description: 'View an entity image. Defaults to the first public image field with a value.',
+      schema: schema({ entity: str('Entity id'), field, index: num('Gallery index, starting at 0') }, ['entity']),
+      async run(input, signal) {
+        const entry = visibleEntry(entityId(input));
+        const label = arg<string>(input, 'field', 'string', true);
+        const i = arg<number>(input, 'index', 'number', true) ?? 0;
+        const fields = [...C.fieldKeys(C.getType(index, entry.typeId)).pub].filter(([key, f]) =>
+          f.kind === 'image' && (!label || key === label));
+        if (!fields.length) throw new Error('No such public image field. Use list_types.');
+        const values = await world.withEntity(entry.id, C.getFieldValues);
+        for (const [key, f] of fields) {
+          const raw = values[f.id];
+          const value = C.isTimeline(raw) ? raw.timeline[imageEntry(index, raw.timeline)]?.value : raw;
+          const hashes = f.options.many && Array.isArray(value) ? value : [value];
+          const gallery = hashes.filter((v): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v));
+          if (!gallery.length) continue;
+          const hash = gallery[i];
+          if (!hash) throw new Error(`${key} has ${gallery.length} image(s). Use an index from 0 to ${gallery.length - 1}.`);
+          const { image, width, height } = await images.render({ kind: 'image', hash }, signal);
+          return { text: `${entry.name}, ${key}, ${width}×${height} px sent`, images: [image] };
+        }
+        throw new Error('No image in the selected field(s).');
+      },
+    },
+  );
   if (!a.propose) return tools;
   // Trashed names can be spoilers, and only editors can restore.
   tools.push(
@@ -251,6 +314,29 @@ export function worldTools(a: WorldAccess): Tool[] {
     },
   );
   tools.push(
+    {
+      name: 'propose_image',
+      description: 'Propose setting an image field or appending to a gallery using a user attachment.',
+      schema: schema({ entity, field, attachment: num('Image number in this conversation, oldest first, starting at 1'), note },
+        ['entity', 'field', 'attachment']),
+      async run(input) {
+        const attachments = a.attachments?.() ?? [];
+        if (!attachments.length) throw new Error('No images attached in this conversation.');
+        const n = arg<number>(input, 'attachment', 'number');
+        const attachment = attachments[n - 1];
+        if (!attachment) throw new Error(`Choose an attachment from 1 to ${attachments.length}.`);
+        return propose(input, [input], (_, copy) => {
+          const id = entityId(input);
+          const { typeId } = target(copy, id);
+          const label = arg<string>(input, 'field', 'string');
+          const f = C.fieldKeys(C.getType(copy.index, typeId)).pub.get(label);
+          if (f?.kind !== 'image') throw new Error('No such public image field');
+          if (!C.getType(index, typeId)?.fields.some(existing => existing.id === f.id))
+            throw new Error('Apply the proposed field before adding an image.');
+          return { kind: 'image', entityId: id, field: f.id, hash: attachment.hash };
+        });
+      },
+    },
     {
       name: 'propose_edit',
       description: 'Propose a change to one entity. Send the COMPLETE revised file in the read_entity format (read it first). Only your differences are proposed; the GM accepts or rejects. You cannot change the world directly.',
