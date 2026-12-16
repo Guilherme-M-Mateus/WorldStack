@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -315,6 +316,92 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect
       .poll(() => portrait.evaluate((img: HTMLImageElement) => img.naturalWidth))
       .toBeGreaterThan(1);
+    await page.getByTitle('New battle map').click();
+    await fill('Battle map name', 'Dockside');
+    await page.getByLabel('Battle map image').setInputFiles('src-tauri/icons/icon.png');
+    await click('Create battle map');
+    await expect(page.locator('.battle image')).toBeAttached();
+    await page.getByLabel('Grid', { exact: true }).selectOption('hex');
+    await expect(page.locator('.battle path.grid')).toHaveAttribute('d', /Z/);
+    const tokens = page.locator('.battle g.token');
+    const box = (await page.locator('.battle .map-view').boundingBox())!;
+    for (const [label, dx] of [['Goblin', -0.15], ['Orc', 0.15]] as const) {
+      await fill('Token label', label);
+      await click('Place token');
+      await page.mouse.click(box.x + box.width * (0.5 + dx), box.y + box.height * 0.4);
+    }
+    await expect(tokens).toHaveCount(2);
+    // Clicking the background while not placing adds nothing; dragging a token moves it without panning the map.
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.6);
+    const pane = page.locator('.battle .leaflet-map-pane');
+    const panned = await pane.getAttribute('style');
+    const was = await tokens.first().getAttribute('transform');
+    const grab = (await tokens.first().boundingBox())!;
+    await page.mouse.move(grab.x + grab.width / 2, grab.y + grab.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grab.x + grab.width / 2, grab.y + grab.height * 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(tokens.first()).not.toHaveAttribute('transform', was!);
+    expect(await pane.getAttribute('style')).toBe(panned);
+    await expect(tokens).toHaveCount(2);
+    const moved = await tokens.evaluateAll((all) => all.map((g) => g.getAttribute('transform')));
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    await expect(tokens).toHaveCount(2);
+    expect(await tokens.evaluateAll((all) => all.map((g) => g.getAttribute('transform')))).toEqual(moved);
+    // Square grid, grid settings and tags are saved with the map.
+    await page.getByLabel('Grid', { exact: true }).selectOption('square');
+    await page.getByLabel('Cell size (px)').fill('40');
+    await expect(page.locator('.battle path.grid')).toHaveAttribute('d', /M40 0V/);
+    await page.getByLabel('Feet per cell').fill('10');
+    await page.getByLabel('Tags').fill('docks, night, docks');
+    await page.getByLabel('Tags').blur();
+    await expect(page.getByLabel('Tags')).toHaveValue('docks, night');
+    // A token linked to an entity opens it when clicked; removing a token takes it off the map.
+    await fill('Token label', 'Aria');
+    await page.getByLabel('Token links to').selectOption({ label: 'Aria' });
+    await click('Place token');
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.25);
+    await expect(tokens).toHaveCount(3);
+    await tokens.filter({ hasText: 'Aria' }).click();
+    await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
+    await page.getByTitle('Close panel').click();
+    await page.getByLabel('Remove token Orc').click();
+    await expect(tokens).toHaveCount(2);
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    await expect(tokens).toHaveCount(2);
+    await expect(page.getByLabel('Grid', { exact: true })).toHaveValue('square');
+    await expect(page.getByLabel('Cell size (px)')).toHaveValue('40');
+    await expect(page.getByLabel('Feet per cell')).toHaveValue('10');
+    await expect(page.getByLabel('Tags')).toHaveValue('docks, night');
+    await expect(page.locator('.pins')).not.toContainText('Orc');
+    // A world saved by a newer WorldStack opens read-only: battle maps show but cannot be changed.
+    await page.getByTitle('Close world').click();
+    const file = join(dir, '.worldstack', 'world.sqlite');
+    await nodePlatform.fs.copyFile(file, file + '.bak');
+    const newer = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    const meta = newer.index.getMap('meta');
+    meta.set('schemaVersion', (meta.get('schemaVersion') as number) + 1);
+    await newer.close();
+    await click('Open world folder');
+    await expect(page.locator('nav footer')).toContainText('Read only');
+    await expect(page.getByTitle('New battle map')).toHaveCount(0);
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    await expect(tokens).toHaveCount(2);
+    await expect(page.getByLabel('Grid', { exact: true })).toBeDisabled();
+    await expect(page.getByLabel('Tags')).toBeDisabled();
+    for (const name of ['Place token', 'Delete battle map', 'Remove'])
+      await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+    await page.getByTitle('Close world').click();
+    await nodePlatform.fs.rename(file + '.bak', file);
+    await click('Open world folder');
+    await page.locator('nav').getByText('Dockside', { exact: true }).click();
+    page.once('dialog', (dialog) => dialog.accept());
+    await click('Delete battle map');
+    await expect(page.locator('nav')).not.toContainText('Dockside');
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {

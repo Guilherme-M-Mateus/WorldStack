@@ -161,7 +161,9 @@
     const slider = await wait('input[type=range]');
     if (
       slider.max !== '0' ||
-      document.querySelector('nav .primary, [aria-label="Place public pin"], [aria-label^="Remove pin for"]')
+      document.querySelector(
+        'nav .primary, [aria-label="Place public pin"], [aria-label^="Remove pin for"], [title="New battle map"]',
+      )
     )
       throw Error('Viewer permissions');
   }

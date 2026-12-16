@@ -40,6 +40,12 @@ Choose **Add map** or the **+** beside Maps, name the map and upload a PNG, JPEG
 
 Images and pins are public to world members. Use only images suitable for all players. The first map in an existing world upgrades it to schema 2. Update the sync server and clients together before creating a map. Older clients open newer schemas read-only.
 
+## Battle maps
+
+Battle maps are for the GM's screen. Choose **+** beside **Battle maps** in the navigator, name the map and upload a PNG, JPEG or WebP up to 16 MiB. Pick a square or hex grid and set the cell size, offset and feet per cell until the grid lines up with the image. Type a token label, choose its size, colour and an optional linked entity, choose **Place token** and click the map. Drag tokens to move them; they snap to the grid. Click a linked token to open its entity. Remove tokens from the token list.
+
+Battle maps are stored in this world's database on this computer only. They are not synced, not written to the Markdown mirror and not shown to players. Snapshots include them. When a GM syncs, the image file is uploaded with the world's other images, but only GMs can download it.
+
 ## Markdown mirror
 
 An open world is written out as Markdown next to its `.worldstack` folder: `<Type>/<Name>.md` for each entity, `Map/<Name>.map.json` for map pins, and `_types/<Type>.yaml` for reference. Edits to those files are imported when the window regains focus and every 5 seconds. A new `.md` file in a type folder creates an entity. Deleting a file moves its entity to the trash. Renaming a file renames the entity. A file that can't be imported stays as you wrote it, and the footer shows "N Markdown files not imported" (hover for the reasons). The format is in [Plan 7](../../docs/superpowers/plans/2026-12-15-plan-7-markdown-mirror.md#file-format).

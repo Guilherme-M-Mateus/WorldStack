@@ -1,4 +1,5 @@
 export * from './maps.js';
+export * from './battlemap.js';
 export * from './schema.js';
 export * from './world.js';
 export * from './validate.js';
