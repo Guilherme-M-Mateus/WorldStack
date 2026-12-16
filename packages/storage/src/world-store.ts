@@ -569,6 +569,32 @@ export class WorldStore {
     await this.queue.run(() => this.db.run('DELETE FROM battlemaps WHERE id = ?', [id]));
   }
 
+  /** Rows of one kind, oldest first. Kept on this computer only: never synced, mirrored or sent to the server. */
+  async listLocal(kind: string): Promise<unknown[]> {
+    this.#assertOpen();
+    const rows = await this.queue.run(() =>
+      this.db.all<{ data: string }>('SELECT data FROM local WHERE kind = ? ORDER BY seq', [kind]));
+    return rows.map((r) => JSON.parse(r.data) as unknown);
+  }
+
+  async putLocal(kind: string, id: string, value: unknown): Promise<void> {
+    this.#assertWritable();
+    const data = JSON.stringify(value);
+    if (!/^[a-z-]{1,40}$/.test(kind) || !id || id.length > 200 || data.length > 1_000_000)
+      throw new StorageError('Invalid local row');
+    // Replacing keeps the row's original position, so edits don't reorder lists.
+    await this.queue.run(() => this.db.run(
+      `INSERT INTO local (kind, id, data, seq) VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM local))
+       ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data`,
+      [kind, id, data],
+    ));
+  }
+
+  async deleteLocal(kind: string, id: string): Promise<void> {
+    this.#assertWritable();
+    await this.queue.run(() => this.db.run('DELETE FROM local WHERE kind = ? AND id = ?', [kind, id]));
+  }
+
   /** Writes a consistent copy of world.sqlite into `.worldstack/snapshots/` and returns its file name. */
   async snapshot(at: Date = new Date()): Promise<string> {
     this.#assertOpen();
