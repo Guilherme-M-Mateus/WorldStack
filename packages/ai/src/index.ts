@@ -8,3 +8,4 @@ export * from './diff.js';
 export * from './proposals.js';
 export * from './args.js';
 export * from './world-tools.js';
+export * from './mcp.js';
