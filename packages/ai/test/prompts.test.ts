@@ -11,6 +11,7 @@ it('describes the world and the rules of engagement', () => {
   expect(p).toContain('propose_');
   expect(p).toContain('Group related changes');
   expect(p).toContain('Prefer propose_fields and propose_page');
+  expect(p).toMatch(/read_map.*propose_pins.*fractions.*top left.*visible to players/);
   expect(p).toContain('Never claim a change was made');
   expect(worldPrompt({ world: 'Ashfall', canPropose: false })).toContain('cannot propose');
 });

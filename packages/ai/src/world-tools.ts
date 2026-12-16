@@ -2,6 +2,7 @@
 import * as C from '@worldstack/core';
 import type { WorldStore } from '@worldstack/storage';
 import { arg, num, schema, str } from './args.js';
+import { imageSize } from './image-size.js';
 import { draft } from './changes/engine.js';
 import { isOp } from './changes/ops.js';
 import type { ChangeSet, changeSetWriter } from './changes/sets.js';
@@ -86,6 +87,25 @@ export function worldTools(a: WorldAccess): Tool[] {
     };
   }
   const entityId = (item: unknown) => arg<string>(item, 'entity', 'string');
+
+  const map = str('Map id from list_maps');
+  const pin = str('Pin id from read_map');
+  const xy = { x: num('Fraction of image width'), y: num('Fraction of image height') };
+  function visibleMap(input: unknown) {
+    const entry = visibleEntry(arg(input, 'map', 'string'));
+    if (entry.typeId !== C.MAP_TYPE) throw new Error('Expected a map id from list_maps');
+    return entry;
+  }
+  function mapData(id: string) {
+    return world.withEntity(id, doc => {
+      const base = doc.getMap('map').get('base');
+      const pins = C.mapPins(doc).flatMap(([key, { entityId, coordinates: [x, y] }]) => {
+        const e = C.getEntry(index, entityId);
+        return e && a.visible(e) ? [{ pin: key.slice(4), entityId, name: e.name, x: +x.toFixed(3), y: +y.toFixed(3) }] : [];
+      });
+      return { hash: C.isMapBase(base) ? base.hash : null, pins };
+    });
+  }
 
   const tools: Tool[] = [
     {
@@ -189,6 +209,34 @@ export function worldTools(a: WorldAccess): Tool[] {
         return json(out);
       },
     },
+    {
+      name: 'list_maps',
+      description: 'Visible maps with pin counts and whether they have a base image.',
+      schema: schema({}),
+      async run() {
+        const maps = [];
+        for (const { id, name } of C.listEntries(index, C.MAP_TYPE).filter(a.visible)) {
+          const { pins, hash } = await mapData(id);
+          maps.push({ id, name, pins: pins.length, hasImage: !!hash });
+        }
+        return json(maps);
+      },
+    },
+    {
+      name: 'read_map',
+      description: 'Read image dimensions in pixels and visible pins with fractional coordinates from the top left.',
+      schema: schema({ map }, ['map']),
+      async run(input) {
+        const { id, name } = visibleMap(input);
+        const { hash, pins } = await mapData(id);
+        let size = null;
+        if (hash) {
+          try { size = imageSize(await world.readAsset(hash)); }
+          catch { /* The image may not have synced yet. */ }
+        }
+        return json({ id, name, width: size?.width ?? null, height: size?.height ?? null, pins });
+      },
+    },
   ];
   if (!a.propose) return tools;
   // Trashed names can be spoilers, and only editors can restore.
@@ -274,6 +322,56 @@ export function worldTools(a: WorldAccess): Tool[] {
         ...(choices && { choices: choices.map(c => ({ fieldId: fieldId(arg(c, 'field', 'string')), choices: arg<string[]>(c, 'choices', 'array') })) }),
       };
     }),
+    {
+      name: 'propose_pins',
+      description: 'Propose map pins for GM review. Read the map first. Coordinates are fractions from the top left.',
+      schema: schema({
+        map, add: { type: 'array', items: schema({ entity, ...xy }, ['entity', 'x', 'y']) },
+        move: { type: 'array', items: schema({ pin, ...xy }, ['pin', 'x', 'y']) },
+        remove: { type: 'array', items: pin }, note,
+      }, ['map']),
+      async run(input) {
+        return propose(input, [input], async (_, copy) => {
+          const mapId = visibleMap(input).id;
+          const problems: string[] = [];
+          // Keep the original item numbers when malformed rows are omitted from draft validation.
+          const rows: Record<'add' | 'move' | 'remove', number[]> = { add: [], move: [], remove: [] };
+          function list<T>(key: keyof typeof rows, parse: (item: unknown) => T) {
+            const items = arg<unknown[]>(input, key, 'array', true) ?? [];
+            if (items.length > 200) throw new Error(`${key} allows at most 200 entries`);
+            return items.flatMap((item, i): T[] => {
+              try {
+                const parsed = parse(item);
+                rows[key].push(i + 1);
+                return [parsed];
+              } catch (e) {
+                problems.push(`${key} ${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
+                return [];
+              }
+            });
+          }
+          function position(item: unknown) {
+            const x = arg<number>(item, 'x', 'number');
+            const y = arg<number>(item, 'y', 'number');
+            if (x < 0 || x > 1 || y < 0 || y > 1) throw new Error('Coordinates must be between 0 and 1');
+            return { x, y };
+          }
+          const add = list('add', item => {
+            const entity = entityId(item);
+            target(copy, entity);
+            return { pin: C.newId(), entity, ...position(item) };
+          });
+          const move = list('move', item => ({ pin: arg<string>(item, 'pin', 'string'), ...position(item) }));
+          const remove = list('remove', pin => arg<string>({ pin }, 'pin', 'string'));
+          const op = { kind: 'pins' as const, mapId, ...(add.length && { add }), ...(move.length && { move }), ...(remove.length && { remove }) };
+          if (problems.length) {
+            const preview = await copy.preview({ ...op, id: 'check' }, rows);
+            throw new Error([...problems, ...preview.problems].join('; '));
+          }
+          return op;
+        });
+      },
+    },
   );
   return tools;
 }

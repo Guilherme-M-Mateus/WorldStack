@@ -517,7 +517,40 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await changes.getByText('Reject').click();
     await expect(page.locator('.assistant')).toContainText('No pending proposals.');
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    // Pins: a new entity and its pin in one change set; the GM nudges the pin before accepting.
+    let starter = '';
+    replies = [
+      sse({ choices: [{ delta: { tool_calls: [call(0, 'list_maps', {})] }, finish_reason: 'tool_calls' }] }),
+      (body) => {
+        starter = (toolResult(body) as { id: string; name: string }[]).find((m) => m.name === 'Starter map')!.id;
+        return sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_entity', { type: 'Character', markdown: '---\nname: Pier Warden\n---\n' })] }, finish_reason: 'tool_calls' }] });
+      },
+      () => sse({ choices: [{ delta: { tool_calls: [call(0, 'propose_pins', { map: starter, add: [{ entity: 'ref:e1', x: 0.2, y: 0.2 }] })] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { content: 'Pinned.' }, finish_reason: 'stop' }] }),
+    ];
+    await page.getByLabel('Ask the assistant').fill('Put a warden on the pier');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .log')).toContainText('Pinned.');
+    await page.getByRole('button', { name: 'Proposals · 1' }).click();
+    await expect(changes.locator('h3')).toHaveText('1 new entity, 1 pin');
+    await expect(changes.locator('.pin-preview img')).toBeVisible();
+    await expect(changes.locator('.pin-preview .pin.keep')).toHaveCount(1);
+    const newPin = changes.getByLabel(/^Pier Warden: new pin/);
+    await newPin.press('Shift+ArrowRight');
+    await expect(newPin).toHaveAttribute('style', /left: 25%/);
+    await newPin.press('Shift+ArrowRight');
+    await expect(newPin).toHaveAttribute('style', /left: 30%/);
+    await changes.getByText('Accept all').click();
+    await expect(changes.locator('h3')).toHaveText('Accepted: 1 new entity, 1 pin');
+    await expect(changes.getByLabel('Results')).toContainText('Pins on Starter map: done');
+    await expect(page.locator('.assistant')).toContainText('No pending proposals.');
+    await page.getByRole('button', { name: 'Chat', exact: true }).click();
     await page.getByTitle('Close world').click();
+    // The accepted pin is saved where the GM dropped it.
+    const saved = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });
+    const pins = await saved.withEntity(starter, (doc) => doc.getMap('map').toJSON() as Record<string, { coordinates?: number[] }>);
+    expect(Object.values(pins).map((p) => p.coordinates)).toContainEqual([0.3, 0.2]);
+    await saved.close();
     expect(errors).toEqual([]);
   } finally {
     for (const db of dbs.values()) await db.close().catch(() => {});

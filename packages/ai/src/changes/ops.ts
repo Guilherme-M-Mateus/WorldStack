@@ -11,16 +11,24 @@ export type Op = { id: string } & (
   | { kind: 'fields'; entityId: string; set: Record<string, unknown | null> }
   | { kind: 'page'; entityId: string; mode: 'append' | 'replace'; markdown: string }
   | { kind: 'rename'; entityId: string; name: string }
+  | { kind: 'pins'; mapId: string; add?: { pin: string; entity: string; x: number; y: number }[];
+      move?: { pin: string; x: number; y: number }[]; remove?: string[] }
   | { kind: 'trash'; entityId: string }
   | { kind: 'restore'; entityId: string }
   | { kind: 'type_change'; typeId: string; add?: C.NewFieldDef[]; remove?: string[]; choices?: { fieldId: string; choices: string[] }[] }
 );
-export type OpPreview = { title: string; stale: boolean; problems: string[]; diff: DiffLine[] };
+export type OpPreview = { title: string; stale: boolean; problems: string[]; diff: DiffLine[];
+  map?: { mapId: string; hash: string | null; pins: {
+    pin: string; name: string; x: number; y: number; state: 'keep' | 'add' | 'move' | 'remove'; from?: [number, number];
+  }[] };
+};
 
 const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max = 200_000): v is string => typeof v === 'string' && v.length <= max;
 const key = (v: unknown) => str(v, 100) && !!v.trim();
 const strings = (v: unknown) => Array.isArray(v) && v.length <= 1000 && v.every(s => str(s, 1000) && !!s.trim());
+const fraction = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+const position = (v: unknown) => obj(v) && key(v.pin) && fraction(v.x) && fraction(v.y);
 function fields(v: unknown) {
   return Array.isArray(v) && v.length <= 1000 && v.every(f =>
     obj(f) && str(f.label, 1000) && !!f.label.trim() && C.FIELD_KINDS.some(k => k === f.kind)
@@ -37,7 +45,7 @@ function value(v: unknown, depth = 0): boolean {
 
 export function isOp(v: unknown): v is Op {
   if (!obj(v) || !key(v.id)) return false;
-  if ('entityId' in v && (v.kind === 'type' || v.kind === 'entity' || v.kind === 'type_change')) return false;
+  if ('entityId' in v && (v.kind === 'type' || v.kind === 'entity' || v.kind === 'type_change' || v.kind === 'pins')) return false;
   switch (v.kind) {
     case 'edit': return key(v.entityId) && str(v.base) && str(v.proposed);
     case 'entity': return key(v.ref) && key(v.typeId) && str(v.proposed);
@@ -46,6 +54,12 @@ export function isOp(v: unknown): v is Op {
     case 'fields': return key(v.entityId) && obj(v.set) && Object.keys(v.set).length > 0 && value(v.set);
     case 'page': return key(v.entityId) && (v.mode === 'append' || v.mode === 'replace') && str(v.markdown);
     case 'rename': return key(v.entityId) && str(v.name, 1000) && !!v.name.trim();
+    case 'pins': return key(v.mapId)
+      && (v.add === undefined || (Array.isArray(v.add) && v.add.length <= 200 && v.add.every(p =>
+        obj(p) && position(p) && key(p.entity) && typeof p.pin === 'string' && /^[a-f0-9-]{36}$/.test(p.pin))))
+      && (v.move === undefined || (Array.isArray(v.move) && v.move.length <= 200 && v.move.every(position)))
+      && (v.remove === undefined || (Array.isArray(v.remove) && v.remove.length <= 200 && v.remove.every(key)))
+      && [v.add, v.move, v.remove].some(a => Array.isArray(a) && a.length > 0);
     case 'trash': case 'restore': return key(v.entityId);
     case 'type_change': return key(v.typeId) && (v.add === undefined || fields(v.add))
       && (v.remove === undefined || (Array.isArray(v.remove) && v.remove.every(key)))

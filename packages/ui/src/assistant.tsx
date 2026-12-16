@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import {
   applyChangeSet, changeSetWriter, createRequest, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
-  recentGenerated, remainingOps, runAgent, saveChangeSet, storeSettings, worldPrompt, worldTools, type Card, type ChangeSet, type Extension,
+  recentGenerated, remainingOps, runAgent, saveChangeSet, setPinPosition, storeSettings, worldPrompt, worldTools, type Card, type ChangeSet, type Extension,
   type Message, type Op, type OpPreview, type OpResult, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import { ChatMarkdown } from './markdown.js';
+import { PinPreview } from './pin-preview.js';
 import type { Context } from './workspace.js';
 import { RulesSettings } from './rules.js';
 import { CardView, PartySettings, seedsFor, useTable } from './table.js';
@@ -186,35 +187,68 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   );
 }
 
+type Done = OpResult & { title: string };
+function Results({ items }: { items: Done[] }) {
+  return (
+    <ul className="results" aria-label="Results">
+      {items.map((r) => <li key={r.op} className={r.status}>{r.title}: {r.status === 'applied' ? 'done' : r.message}</li>)}
+    </ul>
+  );
+}
+
 function Proposals({ ctx, proposals, refresh }: { ctx: Context; proposals: ChangeSet[]; refresh: () => void }) {
-  if (!proposals.length) return <p>No pending proposals.</p>;
-  return <>{proposals.map((set) => <ChangeSetCard key={set.id} ctx={ctx} set={set} refresh={refresh} />)}</>;
+  // Results of sets that were accepted completely stay visible until the tab is left.
+  const [finished, setFinished] = useState<{ id: string; title: string; items: Done[] }[]>([]);
+  return (
+    <>
+      {finished.filter((f) => !proposals.some((p) => p.id === f.id)).map((f) => (
+        <article key={f.id} className="proposal">
+          <h3>Accepted: {f.title}</h3>
+          <Results items={f.items} />
+        </article>
+      ))}
+      {!proposals.length && <p>No pending proposals.</p>}
+      {proposals.map((set) => (
+        <ChangeSetCard
+          key={set.id}
+          ctx={ctx}
+          set={set}
+          refresh={refresh}
+          finish={(items) => setFinished((was) => [...was.filter((f) => f.id !== set.id), { id: set.id, title: summary(set.ops), items }])}
+        />
+      ))}
+    </>
+  );
 }
 
 const NOUNS: Record<Op['kind'], [string, string]> = {
   edit: ['edit', 'edits'], entity: ['new entity', 'new entities'], type: ['new type', 'new types'], fields: ['field change', 'field changes'],
   page: ['page change', 'page changes'], rename: ['rename', 'renames'], trash: ['move to trash', 'moves to trash'],
-  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'],
+  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'], pins: ['pin', 'pins'],
 };
 function summary(ops: Op[]): string {
   const counts = new Map<Op['kind'], number>();
-  for (const op of ops) counts.set(op.kind, (counts.get(op.kind) ?? 0) + 1);
+  // A pins operation counts each pin it adds, moves or removes.
+  const size = (op: Op) => (op.kind === 'pins' ? (op.add?.length ?? 0) + (op.move?.length ?? 0) + (op.remove?.length ?? 0) : 1);
+  for (const op of ops) counts.set(op.kind, (counts.get(op.kind) ?? 0) + size(op));
   return [...counts].map(([kind, n]) => `${n} ${NOUNS[kind][n === 1 ? 0 : 1]}`).join(', ');
 }
 /** Page and field edits need the entity's permission; anything that changes the index needs world edit rights. */
 function allowed(ctx: Context, op: Op, entityId?: string): boolean {
-  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' ? ctx.can(entityId) : ctx.can();
+  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' || op.kind === 'pins' ? ctx.can(entityId) : ctx.can();
 }
 
-function ChangeSetCard({ ctx, set, refresh }: { ctx: Context; set: ChangeSet; refresh: () => void }) {
+function ChangeSetCard({ ctx, set, refresh, finish }: { ctx: Context; set: ChangeSet; refresh: () => void; finish: (items: Done[]) => void }) {
   const [previews, setPreviews] = useState<OpPreview[]>();
   const [picked, pick] = useState<Set<string>>(() => new Set(set.ops.map((op) => op.id)));
-  const [done, setDone] = useState<(OpResult & { title: string })[]>([]);
+  const [done, setDone] = useState<Done[]>([]);
   useEffect(() => ctx.run(async () => setPreviews(await previewChangeSet(ctx.world, set))), [set, ctx.revision]);
   const accept = (ids: string[]) => ctx.run(async () => {
     const titles = new Map(set.ops.map((op, i) => [op.id, previews?.[i]?.title ?? op.kind]));
     const results = await applyChangeSet(ctx.world, set, ids, (op, id) => allowed(ctx, op, id));
-    setDone(results.filter((r) => ids.includes(r.op)).map((r) => ({ ...r, title: titles.get(r.op)! })));
+    const items = results.filter((r) => ids.includes(r.op)).map((r) => ({ ...r, title: titles.get(r.op)! }));
+    setDone(items);
+    finish(items);
     // Unticked and failed operations stay for another look; the set leaves once nothing is left.
     const rest = remainingOps(set, results);
     if (rest.length) await saveChangeSet(ctx.world, { ...set, ops: rest });
@@ -228,11 +262,7 @@ function ChangeSetCard({ ctx, set, refresh }: { ctx: Context; set: ChangeSet; re
       <h3>{summary(set.ops)}</h3>
       {set.note && <p>{set.note}</p>}
       <small>From {set.author === 'mcp' ? 'an external assistant (MCP)' : 'the assistant'}</small>
-      {done.length > 0 && (
-        <ul className="results" aria-label="Results">
-          {done.map((r) => <li key={r.op} className={r.status}>{r.title}: {r.status === 'applied' ? 'done' : r.message}</li>)}
-        </ul>
-      )}
+      {done.length > 0 && <Results items={done} />}
       <ul className="ops">
         {set.ops.map((op, i) => {
           const p = previews?.[i];
@@ -248,6 +278,19 @@ function ChangeSetCard({ ctx, set, refresh }: { ctx: Context; set: ChangeSet; re
               </label>
               {p?.stale && <p role="alert">Changed since this was proposed. The diff shows the result of merging with the current version.</p>}
               {p?.problems.map((x) => <p key={x} role="alert">{x}</p>)}
+              {p?.map && (
+                <>
+                  <PinPreview
+                    ctx={ctx}
+                    map={p.map}
+                    move={op.kind === 'pins' && ctx.can(op.mapId) ? (pin, x, y) => ctx.run(async () => {
+                      await saveChangeSet(ctx.world, setPinPosition(set, op.id, pin, x, y));
+                      refresh();
+                    }) : undefined}
+                  />
+                  {ctx.sync && <small>Pins are visible to players in this synced world.</small>}
+                </>
+              )}
               {p && p.diff.some((l) => l.op !== ' ') && (
                 <pre>{p.diff.filter((l) => l.op !== ' ').map((l, j) => <span key={j} className={l.op === '+' ? 'add' : 'del'}>{l.op} {l.text}{'\n'}</span>)}</pre>
               )}

@@ -26,3 +26,4 @@ export * from './table/history.js';
 export * from './table/party.js';
 export * from './table/tools.js';
 export * from './markdown.js';
+export * from './image-size.js';
