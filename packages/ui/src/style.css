@@ -1593,3 +1593,23 @@ dialog[open]::backdrop {
 .assistant .card input[aria-label='Nudge'] { flex: 1; min-width: 10em; }
 .assistant .rating { font-size: 13px; }
 .assistant .rating.beyond-high, .assistant .rating.high { color: #a3392f; }
+
+/* Chat Markdown (plan 8d) */
+.assistant .md { min-width: 0; overflow-wrap: anywhere; }
+.assistant .md > * + * { margin-top: 0.5em; }
+.assistant .md :is(h1, h2, h3, h4, h5, h6) { margin: 0.6em 0 0.2em; font-size: 1em; font-weight: 700; }
+.assistant .md h1, .assistant .md h2 { font-size: 1.1em; }
+.assistant .md :is(ul, ol) { margin: 0; padding-left: 1.4em; }
+.assistant .md li > p { margin: 0; }
+.assistant .md li:has(> input[type='checkbox']) { list-style: none; margin-left: -1.2em; }
+.assistant .md blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--border); opacity: 0.85; }
+.assistant .md code { font-size: 0.9em; padding: 0 3px; border-radius: 4px; background: var(--surface); }
+.assistant .md pre { white-space: pre; padding: 8px; border-radius: 6px; background: var(--surface); }
+.assistant .md pre code { padding: 0; background: none; }
+.assistant .md hr { border: 0; border-top: 1px solid var(--border); }
+.assistant .md .scroll { max-width: 100%; overflow-x: auto; }
+.assistant .md table { border-collapse: collapse; font-size: 13px; }
+.assistant .md :is(th, td) { border: 1px solid var(--border); padding: 3px 6px; text-align: left; vertical-align: top; }
+.assistant .md th { background: var(--surface); }
+.assistant .md .web-link small { opacity: 0.7; overflow-wrap: anywhere; }
+.assistant .md .web-link button { padding: 0 6px; font-size: 11px; }
