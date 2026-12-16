@@ -4,3 +4,5 @@ export * from './sse.js';
 export * from './anthropic.js';
 export * from './openai.js';
 export * from './agent.js';
+export * from './diff.js';
+export * from './proposals.js';
