@@ -86,7 +86,8 @@ export async function previewProposal(world: WorldStore, p: Proposal): Promise<P
 
 /** Applies a proposal and returns the fields that could not be applied. */
 export async function applyProposal(world: WorldStore, p: Proposal): Promise<string[]> {
-  if (p.kind === 'edit') return world.withEntity(p.entityId, (doc) => applyEdit(C.mirrorContext(world.index), doc, p));
+  // world.entity, not withEntity: withEntity loads a throwaway copy that is never saved.
+  if (p.kind === 'edit') return applyEdit(C.mirrorContext(world.index), await world.entity(p.entityId), p);
   if (p.kind === 'entity') {
     const doc = await world.createEntity(p.typeId, newName(p));
     return C.applyEntityFile(C.mirrorContext(world.index), doc, undefined, C.parseEntityFile(p.proposed));

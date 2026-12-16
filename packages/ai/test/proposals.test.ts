@@ -52,6 +52,19 @@ describe('proposals', () => {
     await w.close();
   });
 
+  it('saves an accepted edit to an entity that is not open', async () => {
+    const { w, id, read } = await world();
+    const base = await read();
+    await w.close();
+    const again = await WorldStore.open(w.dir, nodePlatform, { snapshotOnOpen: false });
+    const p: Proposal = { ...meta, id: 'p0', kind: 'edit', entityId: id, base, proposed: base + '\nKept.\n' };
+    expect(await applyProposal(again, p)).toEqual([]);
+    await again.close();
+    const last = await WorldStore.open(w.dir, nodePlatform, { snapshotOnOpen: false });
+    expect(await last.withEntity(id, (d) => C.entityToMarkdown(C.mirrorContext(last.index), d, true))).toContain('Kept.');
+    await last.close();
+  });
+
   it('marks stale edits and keeps changes made since', async () => {
     const { w, person, id, read } = await world();
     const base = await read();

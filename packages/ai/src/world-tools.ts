@@ -2,7 +2,7 @@
 import * as C from '@worldstack/core';
 import type { WorldStore } from '@worldstack/storage';
 import { arg, num, schema, str } from './args.js';
-import { previewProposal, type Proposal } from './proposals.js';
+import { isProposal, previewProposal, type Proposal } from './proposals.js';
 import type { Tool } from './types.js';
 
 export interface WorldAccess {
@@ -31,6 +31,7 @@ export function worldTools(a: WorldAccess): Tool[] {
     return t;
   };
   async function propose(p: Proposal): Promise<string> {
+    if (!isProposal(p)) throw new Error('Not proposed: the note (2000 characters) or another part is too long.');
     const { problems } = await previewProposal(world, p);
     if (problems.length) throw new Error('Not proposed. Fix these and try again: ' + problems.join('; '));
     await a.propose!.save(p);

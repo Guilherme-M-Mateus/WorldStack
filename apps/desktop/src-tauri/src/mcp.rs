@@ -19,6 +19,9 @@ fn reply(req: tiny_http::Request, status: u16, body: String) {
     let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(status).with_header(json));
 }
 
+// Global, so ids stay unique when the server restarts while an old request still waits.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 /// Serves http://127.0.0.1:<port>/mcp and hands each request body to this window's webview.
 #[tauri::command]
 pub fn mcp_start(window: WebviewWindow, state: State<'_, Mcp>, port: u16, token: String) -> Result<(), String> {
@@ -32,7 +35,6 @@ pub fn mcp_start(window: WebviewWindow, state: State<'_, Mcp>, port: u16, token:
         old.unblock();
     }
     let waiting = state.waiting.clone();
-    let next = AtomicU64::new(0);
     thread::spawn(move || {
         for mut req in server.incoming_requests() {
             let header = |name: &'static str| req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_owned());
@@ -59,7 +61,7 @@ pub fn mcp_start(window: WebviewWindow, state: State<'_, Mcp>, port: u16, token:
                 reply(req, 400, String::new());
                 continue;
             }
-            let id = next.fetch_add(1, Ordering::Relaxed);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = mpsc::channel();
             waiting.lock().unwrap().insert(id, tx);
             let sent = window.emit_to(window.label(), "mcp", serde_json::json!({ "id": id, "body": body }));

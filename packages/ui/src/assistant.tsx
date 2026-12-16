@@ -121,7 +121,7 @@ export function Assistant({ ctx, close, extend, focusRef }: {
           </button>
         ))}
         <span className="space" />
-        <button title="New conversation" onClick={() => { setLines([]); setHistory([]); }}>New</button>
+        <button title="New conversation" disabled={!!busy} onClick={() => { setLines([]); setHistory([]); }}>New</button>
         <button title="Close assistant" onClick={close}><Icon name="close" /></button>
       </div>
       {tab === 'Chat' ? (
