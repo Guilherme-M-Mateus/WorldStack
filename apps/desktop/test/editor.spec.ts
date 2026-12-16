@@ -50,6 +50,17 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     const result = await nodePlatform.fs[op](key);
     return result instanceof Uint8Array ? [...result] : result;
   });
+  let replies: string[] = [];
+  await page.exposeFunction('testAiNext', () => replies.shift() ?? 'data: [DONE]\n\n');
+  await page.addInitScript(() => {
+    (window as any).testAi = {
+      status: async () => ({ kind: 'openai', base: 'http://localhost:1/v1', hasKey: false }),
+      configure: async () => {},
+      async stream(_body: string, onChunk: (b: Uint8Array) => void) {
+        onChunk(new TextEncoder().encode(await (window as any).testAiNext()));
+      },
+    };
+  });
   try {
     await page.goto('/');
     const click = (s: string) => page.getByText(s, { exact: true }).first().click({ timeout: 3000 });
@@ -402,6 +413,19 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     page.once('dialog', (dialog) => dialog.accept());
     await click('Delete battle map');
     await expect(page.locator('nav')).not.toContainText('Dockside');
+    // The assistant calls a world tool, then links the entity it names.
+    const sse = (...chunks: object[]) => chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
+    replies = [
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'list_entities', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { content: 'You have [[Aria]].' }, finish_reason: 'stop' }] }),
+    ];
+    await page.keyboard.press('Control+Space');
+    await page.getByLabel('Ask the assistant').fill('Who is here?');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .tool')).toContainText('list entities');
+    await expect(page.locator('.assistant .log')).toContainText('You have Aria.');
+    await page.locator('.assistant .link', { hasText: 'Aria' }).click();
+    await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {
