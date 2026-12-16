@@ -9,3 +9,5 @@ export * from './proposals.js';
 export * from './args.js';
 export * from './world-tools.js';
 export * from './mcp.js';
+export * from './prompts.js';
+export * from './settings.js';
