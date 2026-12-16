@@ -8,6 +8,7 @@ import {
 } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import type { Context } from './workspace.js';
+import { RulesSettings } from './rules.js';
 
 type Line = { kind: 'user' | 'assistant' | 'tool' | 'note'; text: string };
 
@@ -28,22 +29,23 @@ export function toolsFor(ctx: Context, author: string, onProposal?: () => void):
   });
 }
 
-/** Renders [[Name]] as entity links. */
-function Rich({ ctx, text }: { ctx: Context; text: string }) {
-  const parts = text.split(/\[\[([^\]]+)\]\]/g);
-  return (
-    <>
-      {parts.map((part, i) => {
-        if (i % 2 === 0) return part;
-        const target = ctx.entries.find((e) => e.name === part);
-        return target ? (
-          <button key={i} className="link" onClick={() => ctx.visit(target.id)}>{part}</button>
-        ) : (
-          part
-        );
-      })}
-    </>
-  );
+/** Renders [[Name]] as entity links and [label](rule:id) as citation chips. */
+function Rich({ ctx, text, openRule }: { ctx: Context; text: string; openRule?: (id: string) => void }) {
+  const out: React.ReactNode[] = [];
+  const pattern = /\[\[([^\]]+)\]\]|\[([^\]]+)\]\(rule:([a-z0-9_-]+)\)/g;
+  let last = 0;
+  for (const m of text.matchAll(pattern)) {
+    out.push(text.slice(last, m.index));
+    if (m[1]) {
+      const target = ctx.entries.find((e) => e.name === m[1]);
+      out.push(target ? <button key={m.index} className="link" onClick={() => ctx.visit(target.id)}>{m[1]}</button> : m[1]);
+    } else {
+      out.push(<button key={m.index} className="cite" title="Show the source" onClick={() => openRule?.(m[3]!)}>{m[2]}</button>);
+    }
+    last = m.index! + m[0].length;
+  }
+  out.push(text.slice(last));
+  return <>{out}</>;
 }
 
 const describe = (name: string, input: unknown) => {
@@ -63,6 +65,12 @@ export function Assistant({ ctx, close, extend, focusRef }: {
   const [lines, setLines] = useState<Line[]>([]);
   const [history, setHistory] = useState<Message[]>([]);
   const [busy, setBusy] = useState<AbortController>();
+  const [source, setSource] = useState<string>();
+  // Reads the text with the same tool the model used, so the GM sees exactly what the model saw.
+  const openRule = (id: string) => {
+    const tool = extend?.tools.find((t) => t.name === 'get_rule');
+    if (tool) run(async () => setSource(await tool.run({ id })));
+  };
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const refresh = () => run(async () => setProposals(await listProposals(world)));
   useEffect(() => {
@@ -133,7 +141,7 @@ export function Assistant({ ctx, close, extend, focusRef }: {
           <>
             <div className="log" role="log" aria-live="polite">
               {lines.filter((l) => l.text).map((l, i) => (
-                <p key={i} className={l.kind}>{l.kind === 'assistant' ? <Rich ctx={ctx} text={l.text} /> : l.text}</p>
+                <p key={i} className={l.kind}>{l.kind === 'assistant' ? <Rich ctx={ctx} text={l.text} openRule={openRule} /> : l.text}</p>
               ))}
             </div>
             <form onSubmit={(e) => {
@@ -160,6 +168,12 @@ export function Assistant({ ctx, close, extend, focusRef }: {
         )
       ) : (
         <Proposals ctx={ctx} proposals={proposals} refresh={refresh} />
+      )}
+      {source && (
+        <div className="source" role="dialog" aria-label="Rules source">
+          <button title="Close source" onClick={() => setSource(undefined)}><Icon name="close" /></button>
+          <pre>{source}</pre>
+        </div>
       )}
     </section>
   );
@@ -250,6 +264,7 @@ export function AssistantSettings({ ctx }: { ctx: Context }) {
         <button className="primary">Save assistant settings</button>
       </form>
       <McpSettings ctx={ctx} />
+      <RulesSettings ctx={ctx} />
     </>
   );
 }
@@ -295,6 +310,8 @@ function McpSettings({ ctx }: { ctx: Context }) {
 export function useMcp(ctx: Context, extend?: Extension) {
   const live = useRef(ctx);
   live.current = ctx;
+  const ext = useRef(extend);
+  ext.current = extend;
   const [version, bump] = useState(0);
   useEffect(() => {
     const on = () => bump((v) => v + 1);
@@ -309,7 +326,7 @@ export function useMcp(ctx: Context, extend?: Extension) {
     let cancelled = false;
     ctx.run(async () => {
       const s = await mcp.start(config.port, config.token, (body) =>
-        handleMcp(body, [...toolsFor(live.current, 'mcp'), ...(extend?.tools ?? [])], { name: 'WorldStack', version: '0.1.0' }));
+        handleMcp(body, [...toolsFor(live.current, 'mcp'), ...(ext.current?.tools ?? [])], { name: 'WorldStack', version: '0.1.0' }));
       if (cancelled) await s();
       else stop = s;
     });

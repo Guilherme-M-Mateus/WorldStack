@@ -5,13 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { App } from '@worldstack/ui';
 import type { Platform } from '@worldstack/storage';
 import type { Keychain } from '@worldstack/sync-client';
-import type { AiPort, McpPort } from '@worldstack/ai';
+import type { AiPort, McpPort, RulesPort } from '@worldstack/ai';
 
 declare global {
   interface Window {
     testStorage: <T>(input: { op: string; key: string; args: unknown[] }) => Promise<T>;
     testChoose: () => Promise<string | null>;
     testAi?: AiPort;
+    testRules?: { path: string; fetch: (path: string) => Promise<string> };
   }
 }
 const encode = (v: unknown) =>
@@ -130,4 +131,7 @@ const mcp: McpPort | undefined = !isTauri()
         };
       },
     };
-createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, keychain, send, ai, mcp }} />);
+const rules: RulesPort | undefined = isTauri()
+  ? { open: () => platform.openDb('app/rules.sqlite'), fetch: (path) => invoke<string>('open5e', { path }) }
+  : window.testRules && { open: () => platform.openDb(window.testRules!.path), fetch: window.testRules.fetch };
+createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, keychain, send, ai, mcp, rules }} />);
