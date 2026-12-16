@@ -466,6 +466,19 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('.assistant .card h3')).toHaveText('Odo Brask');
     await click('Keep');
     await expect(page.getByLabel('Entity title')).toHaveValue('Odo Brask');
+    // Answers render as Markdown: tables with entity links, raw HTML as text, copyable web links.
+    replies = [
+      sse({ choices: [{ delta: { content: '| Who | Where |\n|---|---|\n| **[[Aria]]** | Keep |\n\n<script>window.hacked = 1</script>\n\nSee https://example.com' }, finish_reason: 'stop' }] }),
+    ];
+    await page.getByLabel('Ask the assistant').fill('Table please');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    const answer = page.locator('.log div.assistant .md').last();
+    await expect(answer.locator('td').first()).toHaveText('Aria');
+    await expect(answer).toContainText('<script>window.hacked = 1</script>');
+    expect(await page.evaluate(() => (window as any).hacked)).toBeUndefined();
+    await expect(answer.getByTitle('Copy link')).toBeVisible();
+    await answer.locator('td .link', { hasText: 'Aria' }).click();
+    await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {

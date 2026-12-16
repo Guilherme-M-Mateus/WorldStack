@@ -7,6 +7,7 @@ import {
   type Preview, type Proposal, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
 import { Icon } from './icon.js';
+import { ChatMarkdown } from './markdown.js';
 import type { Context } from './workspace.js';
 import { RulesSettings } from './rules.js';
 import { CardView, PartySettings, seedsFor, useTable } from './table.js';
@@ -28,25 +29,6 @@ export function toolsFor(ctx: Context, author: string, onProposal?: () => void):
       },
     }),
   });
-}
-
-/** Renders [[Name]] as entity links and [label](rule:id) as citation chips. */
-function Rich({ ctx, text, openRule }: { ctx: Context; text: string; openRule?: (id: string) => void }) {
-  const out: React.ReactNode[] = [];
-  const pattern = /\[\[([^\]]+)\]\]|\[([^\]]+)\]\(rule:([a-z0-9_-]+)\)/g;
-  let last = 0;
-  for (const m of text.matchAll(pattern)) {
-    out.push(text.slice(last, m.index));
-    if (m[1]) {
-      const target = ctx.entries.find((e) => e.name === m[1]);
-      out.push(target ? <button key={m.index} className="link" onClick={() => ctx.visit(target.id)}>{m[1]}</button> : m[1]);
-    } else {
-      out.push(<button key={m.index} className="cite" title="Show the source" onClick={() => openRule?.(m[3]!)}>{m[2]}</button>);
-    }
-    last = m.index! + m[0].length;
-  }
-  out.push(text.slice(last));
-  return <>{out}</>;
 }
 
 const describe = (name: string, input: unknown) => {
@@ -159,7 +141,11 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
                     reroll={(nudge) => send(`${l.request}\nMake a different one from "${l.card.kind === 'npc' ? l.card.name : l.card.title}".${nudge ? ' ' + nudge : ''}`, 'create')}
                   />
                 ) : (
-                  <p key={i} className={l.kind}>{l.kind === 'assistant' ? <Rich ctx={ctx} text={l.text} openRule={openRule} /> : l.text}</p>
+                  l.kind === 'assistant' || l.kind === 'user' ? (
+                    <div key={i} className={l.kind}><ChatMarkdown ctx={ctx} text={l.text} openRule={openRule} /></div>
+                  ) : (
+                    <p key={i} className={l.kind}>{l.text}</p>
+                  )
                 ),
               )}
             </div>
