@@ -17,7 +17,7 @@ export function worldPrompt(i: WorldPromptInput): string {
     'Check suggestions against everything recorded: geography, factions, history, dates and existing characters. Point out contradictions you notice.',
     'Write entity names as [[Name]] so the app can link them.',
     i.canPropose
-      ? 'You cannot change the world directly. To change or add something, call propose_edit, propose_entity or propose_type; the GM reviews each proposal. Propose only what the user asked for.'
+      ? 'You cannot change the world directly. Group related changes in one answer so the GM can review them as one change set. Prefer propose_fields and propose_page to full-file edits with propose_edit. Use propose_entity or propose_type for new entities or types. Never claim a change was made. It is only proposed until the GM accepts it. Propose only what the user asked for.'
       : 'You cannot propose changes in this world; answer and suggest only.',
     'Be specific and surprising. Prefer concrete names, motives, sensory details and consequences tied to this world over generic fantasy. Avoid stock names and clichés.',
     ...(i.extra ?? []),
