@@ -10,6 +10,7 @@ type ResultV<T = V> = Result<T, Box<dyn std::error::Error>>;
 #[derive(Default)]
 pub struct Storage {
     pub roots: Vec<PathBuf>,
+    pub app: Option<PathBuf>,
     dbs: HashMap<String, Connection>,
 }
 fn bytes(v: &V) -> ResultV<Vec<u8>> {
@@ -32,6 +33,15 @@ fn sql_value(v: &V) -> ResultV<Sql> {
 }
 impl Storage {
     fn path(&self, key: &str) -> ResultV<PathBuf> {
+        // The shared rules database (plan 8b) lives in the app's data folder, not in a world.
+        if let Some(name) = key.strip_prefix("app/") {
+            if name != "rules.sqlite" {
+                return Err("invalid app path".into());
+            }
+            let dir = self.app.as_ref().ok_or("app data unavailable")?;
+            fs::create_dir_all(dir)?;
+            return Ok(dir.join(name));
+        }
         let mut parts = key.split('/');
         let mut path = self
             .roots
