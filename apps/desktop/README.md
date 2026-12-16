@@ -52,6 +52,8 @@ Open **Settings → World → Assistant** and choose a provider: Anthropic, Open
 
 Press **Ctrl+Space** or the assistant button to ask about your world. It searches and reads your entities and their dated history before answering, and links the entities it names. It cannot change anything: when you ask for changes, everything it proposes in one answer arrives as one change set in the **Proposals** tab: new entities and types, field and page edits, renames, moves to the trash and restores, and field changes on types. Each operation shows a diff. Tick the ones you want and press **Accept selected**, or **Accept all**; the rest stay pending. If the entity changed since, the diff shows the merged result. Proposals are kept on this computer only. Players' assistants can read but not propose. Answers are formatted (headings, lists, tables, code); web links show their address with a **Copy link** button instead of opening.
 
+It can read your maps and propose pins, including pins for entities it proposes in the same answer. The proposal shows the map with existing pins dimmed and the new ones highlighted; drag a pin (or use the arrow keys) to adjust it before accepting. Pins are visible to players in a synced world.
+
 To use another AI app instead, turn on **Use your own AI app (MCP)** for the world. WorldStack then serves the same tools at `http://127.0.0.1:<port>/mcp` while the world is open, protected by the token shown. Requests from web pages are refused.
 
 ### D&D rules reference
