@@ -8,7 +8,7 @@ Builds on: [Foundation](2026-12-14-worldstack-foundation-design.md), [Visual des
 
 WorldStack is built first for **tabletop GMs** running campaigns, often with players who share the world. Novelists and hobby worldbuilders are served by the same tools (a "Chapter" type template covers manuscripts), but when priorities conflict, the GM at the table wins.
 
-WorldStack is a world bible, **not a virtual tabletop**: no initiative trackers, dice, tokens, or battle maps.
+WorldStack is a world bible, **not a full virtual tabletop**: no initiative trackers, dice, fog of war or player-facing maps. Plan 10 adds GM-only battle maps with a grid and tokens so the AI can place encounters ([Plan 8](2026-12-15-plan-8-ai-assistant-design.md)).
 
 ## Build phases
 
