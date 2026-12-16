@@ -1,4 +1,6 @@
 // packages/ai/src/types.ts
+import type { Db } from '@worldstack/storage';
+
 export type ProviderKind = 'anthropic' | 'openai';
 export type TaskClass = 'creative' | 'precise';
 
@@ -68,4 +70,10 @@ export interface McpPort {
 export interface Extension {
   tools: Tool[];
   prompt: string[];
+}
+
+/** Implemented by the desktop shell: the shared rules database and GETs to https://api.open5e.com/v2/<path>. */
+export interface RulesPort {
+  open(): Promise<Db>;
+  fetch(path: string): Promise<string>;
 }
