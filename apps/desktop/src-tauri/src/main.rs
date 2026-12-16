@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod ai;
 mod http;
+mod mcp;
 mod storage;
 use std::{fs, sync::Mutex};
 use storage::Storage;
@@ -38,6 +40,8 @@ fn credential(
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(Storage::default()))
+        .manage(ai::Jobs::default())
+        .manage(mcp::Mcp::default())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             fs::create_dir_all(&dir)?;
@@ -58,7 +62,14 @@ fn main() {
             storage::storage,
             choose,
             credential,
-            http::http
+            http::http,
+            ai::ai_configure,
+            ai::ai_status,
+            ai::ai_stream,
+            ai::ai_cancel,
+            mcp::mcp_start,
+            mcp::mcp_reply,
+            mcp::mcp_stop
         ])
         .run(tauri::generate_context!())
         .expect("WorldStack failed to start")

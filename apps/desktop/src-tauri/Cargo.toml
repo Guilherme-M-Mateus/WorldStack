@@ -18,6 +18,7 @@ reqwest = {version="0.12",default-features=false,features= ["rustls-tls-native-r
 rfd = "0.15"
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 serde_json = "1"
+tiny_http = "0.12"
 keyring = {version="3", features= ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [profile.dev]
