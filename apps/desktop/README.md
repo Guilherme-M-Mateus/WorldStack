@@ -54,6 +54,8 @@ Press **Ctrl+Space** or the assistant button to ask about your world. It searche
 
 It can read your maps and propose pins, including pins for entities it proposes in the same answer. The proposal shows the map with existing pins dimmed and the new ones highlighted; drag a pin (or use the arrow keys) to adjust it before accepting. Pins are visible to players in a synced world.
 
+Models that can see images look at your maps (with pins and a coordinate grid drawn on), portraits, battle maps and images you attach (paste, drop or the attach button; up to 4 per message and 20 per conversation). Each image the model saw shows as a thumbnail. If a model can't read images it gets a text note instead and **This model can see images** is switched off for it in Assistant settings.
+
 To use another AI app instead, turn on **Use your own AI app (MCP)** for the world. WorldStack then serves the same tools at `http://127.0.0.1:<port>/mcp` while the world is open, protected by the token shown. Requests from web pages are refused.
 
 ### D&D rules reference
