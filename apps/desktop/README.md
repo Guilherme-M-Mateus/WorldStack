@@ -54,6 +54,12 @@ Press **Ctrl+Space** or the assistant button to ask about your world. It searche
 
 To use another AI app instead, turn on **Use your own AI app (MCP)** for the world. WorldStack then serves the same tools at `http://127.0.0.1:<port>/mcp` while the world is open, protected by the token shown. Requests from web pages are refused.
 
+### D&D rules reference
+
+Under **Assistant → D&D rules reference**, get the book list from Open5e and download the books you want. They are stored once on this computer for every world. Only the 2024 SRD (SRD 5.2) is switched on after its first download; switch others on per book. Rules answers cite their source as chips you can click to read the text. When the enabled books don't cover something, for example rules only in the Player's Handbook, the assistant says so and labels any suggested ruling **Not RAW**. Turn the knowledge base off with **Use the D&D knowledge base**.
+
+SRD 5.1 and SRD 5.2 are © Wizards of the Coast LLC under CC-BY 4.0; other books are © their publishers under the licences shown with each book.
+
 ## Markdown mirror
 
 An open world is written out as Markdown next to its `.worldstack` folder: `<Type>/<Name>.md` for each entity, `Map/<Name>.map.json` for map pins, and `_types/<Type>.yaml` for reference. Edits to those files are imported when the window regains focus and every 5 seconds. A new `.md` file in a type folder creates an entity. Deleting a file moves its entity to the trash. Renaming a file renames the entity. A file that can't be imported stays as you wrote it, and the footer shows "N Markdown files not imported" (hover for the reasons). The format is in [Plan 7](../../docs/superpowers/plans/2026-12-15-plan-7-markdown-mirror.md#file-format).
