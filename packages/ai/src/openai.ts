@@ -1,6 +1,10 @@
 // packages/ai/src/openai.ts
 import type { Adapter } from './anthropic.js';
-import type { Stop } from './types.js';
+import type { ImagePart, Stop } from './types.js';
+
+function imageUrl(image: ImagePart) {
+  return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
+}
 
 export const openai: Adapter = {
   body(req) {
@@ -18,9 +22,23 @@ export const openai: Adapter = {
         });
         continue;
       }
-      for (const p of m.parts)
-        if (p.type === 'tool_result') messages.push({ role: 'tool', tool_call_id: p.id, content: p.isError ? 'Error: ' + p.content : p.content });
-      if (text) messages.push({ role: 'user', content: text });
+      const images: ImagePart[] = [];
+      for (const p of m.parts) {
+        if (p.type !== 'tool_result') continue;
+        messages.push({ role: 'tool', tool_call_id: p.id, content: p.isError ? 'Error: ' + p.content : p.content });
+        if (p.images) images.push(...p.images);
+      }
+      if (images.length) {
+        messages.push({
+          role: 'user',
+          content: [{ type: 'text', text: 'Images from the tool results above, in order.' }, ...images.map(imageUrl)],
+        });
+      }
+      if (m.parts.some((p) => p.type === 'image')) {
+        const content = m.parts.filter((p) => p.type === 'text' || p.type === 'image')
+          .map((p) => p.type === 'image' ? imageUrl(p) : p);
+        messages.push({ role: 'user', content });
+      } else if (text) messages.push({ role: 'user', content: text });
     }
     return {
       model: req.model,

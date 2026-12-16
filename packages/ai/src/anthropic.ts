@@ -1,18 +1,24 @@
 // packages/ai/src/anthropic.ts
 import type { SseEvent } from './sse.js';
-import type { ChatRequest, Message, Stop, Turn } from './types.js';
+import type { ChatRequest, ImagePart, Message, Stop, Turn } from './types.js';
 
 export interface Adapter {
   body(req: ChatRequest): unknown;
   reader(onText: (text: string) => void): { push(e: SseEvent): void; turn(): Turn };
 }
 
+function imageBlock(image: ImagePart) {
+  return { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } };
+}
+
 function content(m: Message): unknown[] {
   if (m.raw?.kind === 'anthropic') return m.raw.blocks;
   return m.parts.flatMap((p): unknown[] => {
     if (p.type === 'text') return p.text ? [{ type: 'text', text: p.text }] : [];
+    if (p.type === 'image') return [imageBlock(p)];
     if (p.type === 'tool_call') return [{ type: 'tool_use', id: p.id, name: p.name, input: p.input }];
-    return [{ type: 'tool_result', tool_use_id: p.id, content: p.content, is_error: p.isError }];
+    const content = p.images?.length ? [{ type: 'text', text: p.content }, ...p.images.map(imageBlock)] : p.content;
+    return [{ type: 'tool_result', tool_use_id: p.id, content, is_error: p.isError }];
   });
 }
 

@@ -4,10 +4,14 @@ import type { Db } from '@worldstack/storage';
 export type ProviderKind = 'anthropic' | 'openai';
 export type TaskClass = 'creative' | 'precise';
 
+export type ImagePart = { type: 'image'; mediaType: 'image/jpeg' | 'image/png'; data: string /* base64, no data: prefix */ };
+export type ToolOutput = { text: string; images: ImagePart[] };
+
 export type Part =
+  | ImagePart
   | { type: 'text'; text: string }
   | { type: 'tool_call'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; id: string; content: string; isError: boolean };
+  | { type: 'tool_result'; id: string; content: string; isError: boolean; images?: ImagePart[] };
 
 export interface Message {
   role: 'user' | 'assistant';
@@ -22,8 +26,8 @@ export interface ToolSpec {
   schema: Record<string, unknown>;
 }
 export interface Tool extends ToolSpec {
-  /** Returns text for the model. Throw to report an error the model can correct. */
-  run(input: unknown, signal?: AbortSignal): Promise<string>;
+  /** Returns text and optional images for the model. Throw to report an error the model can correct. */
+  run(input: unknown, signal?: AbortSignal): Promise<string | ToolOutput>;
 }
 
 export interface ToolCall {

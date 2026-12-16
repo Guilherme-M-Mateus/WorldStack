@@ -50,7 +50,10 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   // Reads the text with the same tool the model used, so the GM sees exactly what the model saw.
   const openRule = (id: string) => {
     const tool = all.tools.find((t) => t.name === 'get_rule');
-    if (tool) run(async () => setSource(await tool.run({ id })));
+    if (tool) run(async () => {
+      const out = await tool.run({ id });
+      setSource(typeof out === 'string' ? out : out.text);
+    });
   };
   const [proposals, setProposals] = useState<ChangeSet[]>([]);
   const refresh = () => run(async () => setProposals(await listChangeSets(world)));

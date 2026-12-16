@@ -37,3 +37,14 @@ it('returns JSON-RPC errors', async () => {
   expect((await call({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'nope' } })).error.code).toBe(-32602);
   expect((await call({ jsonrpc: '2.0', id: 8, method: 'resources/list' })).error.code).toBe(-32601);
 });
+
+it('returns image content after the tool text', async () => {
+  const view: Tool = {
+    name: 'view', description: '', schema: {},
+    run: async () => ({ text: 'map', images: [{ type: 'image', mediaType: 'image/png', data: 'YQ==' }] }),
+  };
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'view' } });
+  expect(JSON.parse((await handleMcp(body, [view], info))!).result).toEqual({
+    content: [{ type: 'text', text: 'map' }, { type: 'image', data: 'YQ==', mimeType: 'image/png' }], isError: false,
+  });
+});

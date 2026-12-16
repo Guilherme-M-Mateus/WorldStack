@@ -103,7 +103,7 @@ describe('tools', () => {
     await importDocument(db, fetch, 'srd-2024');
     await importDocument(db, fetch, 'tob');
     const tools = rulesTools(db);
-    const run = async (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input);
+    const run = async (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input) as Promise<string>;
     return { db, run };
   }
 
