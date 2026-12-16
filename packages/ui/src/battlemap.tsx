@@ -100,111 +100,115 @@ export function BattleMapView({ ctx, map, save, remove }: Props) {
         </>,
         svg,
       )}
-      <div className="row floating battle-tools">
-        <small title="Battle maps are kept on this computer only and are never shown to players">GM only · this computer</small>
-        <label>
-          Grid
-          <select
-            aria-label="Grid"
-            value={map.grid?.kind ?? ''}
-            disabled={!editable}
-            onChange={(e) => setGrid(e.target.value ? { kind: e.target.value as 'square' | 'hex' } : null)}
-          >
-            <option value="">None</option>
-            <option value="square">Square</option>
-            <option value="hex">Hex</option>
-          </select>
-        </label>
-        {map.grid && (
-          <span key={map.id + map.grid.kind} className="row">
-            {([['size', 'Cell size (px)'], ['x', 'Offset X'], ['y', 'Offset Y'], ['feet', 'Feet per cell']] as const).map(([key, label]) => (
-              <label key={key}>
-                {label}
-                <input
-                  type="number"
-                  aria-label={label}
-                  defaultValue={map.grid![key]}
-                  disabled={!editable}
-                  onChange={(e) => Number.isFinite(e.target.valueAsNumber) && setGrid({ [key]: e.target.valueAsNumber } as Partial<C.BattleGrid>)}
-                />
-              </label>
-            ))}
-          </span>
-        )}
-        <input
-          aria-label="Tags"
-          placeholder="Tags, comma separated"
-          defaultValue={map.tags.join(', ')}
-          disabled={!editable}
-          onBlur={(e) => {
-            const tags = [...new Set(e.target.value.split(',').map((t) => t.trim()).filter(Boolean))].slice(0, 20);
-            if (tags.every((t) => t.length <= 40)) save({ ...map, tags });
-          }}
-        />
-        {view ? (
-          <button onClick={() => view.leaflet.fitBounds([[0, 0], [-view.height, view.width]])}>
-            <Icon name="expand" /> Fit map
-          </button>
-        ) : (
-          <button onClick={() => reload(retry + 1)}>Reload image</button>
-        )}
-        {editable && (
-          <button onClick={remove}>
-            <Icon name="trash" /> Delete battle map
-          </button>
-        )}
-      </div>
-      <details className="pins floating" open>
-        <summary>
-          <Icon name="map-pin" /> Tokens · {map.tokens.length}
-        </summary>
-        {editable && (
-          <div className="row">
-            <input
-              placeholder="Token label"
-              value={token.label}
-              maxLength={100}
-              onChange={(e) => setToken({ ...token, label: e.target.value })}
-            />
-            <select aria-label="Token size" value={token.cells} onChange={(e) => setToken({ ...token, cells: Number(e.target.value) })}>
-              {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}×{n}</option>)}
-            </select>
-            <select aria-label="Token colour" value={token.color} onChange={(e) => setToken({ ...token, color: e.target.value })}>
-              {COLORS.map((c) => <option key={c} value={c} style={{ color: c }}>■ {c}</option>)}
-            </select>
-            <select
-              aria-label="Token links to"
-              value={token.ref?.id ?? ''}
-              onChange={(e) => {
-                const { ref: _, ...rest } = token;
-                setToken(e.target.value ? { ...rest, ref: { kind: 'entity', id: e.target.value } } : rest);
-              }}
-            >
-              <option value="">No link</option>
-              {entries.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-            </select>
-            <button className="primary" disabled={!token.label.trim() || !view} aria-pressed={placing} onClick={() => setPlacing(!placing)}>
-              Place token
-            </button>
-            {placing && <span>Click the map to place it</span>}
-          </div>
-        )}
-        {map.tokens.map((t) => (
-          <div key={t.id} className="row">
-            <span style={{ color: t.color }}>●</span>
-            {t.ref?.kind === 'entity' && linked.has(t.ref.id) ? (
-              <button onClick={() => visit(t.ref!.id)}>{t.label}</button>
-            ) : (
-              <span>{t.label}</span>
-            )}
-            {editable && (
-              <button aria-label={'Remove token ' + t.label} onClick={() => save({ ...map, tokens: map.tokens.filter((o) => o.id !== t.id) })}>
-                <Icon name="trash" /> Remove
+      <div className="battle-dock">
+        <details className="pins floating" open>
+          <summary>
+            <Icon name="map-pin" /> Tokens · {map.tokens.length}
+          </summary>
+          {editable && (
+            <div className="row">
+              <input
+                placeholder="Token label"
+                value={token.label}
+                maxLength={100}
+                onChange={(e) => setToken({ ...token, label: e.target.value })}
+              />
+              <select aria-label="Token size" value={token.cells} onChange={(e) => setToken({ ...token, cells: Number(e.target.value) })}>
+                {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}×{n}</option>)}
+              </select>
+              <select aria-label="Token colour" value={token.color} onChange={(e) => setToken({ ...token, color: e.target.value })}>
+                {COLORS.map((c) => <option key={c} value={c} style={{ color: c }}>■ {c}</option>)}
+              </select>
+              <select
+                aria-label="Token links to"
+                value={token.ref?.id ?? ''}
+                onChange={(e) => {
+                  const { ref: _, ...rest } = token;
+                  setToken(e.target.value ? { ...rest, ref: { kind: 'entity', id: e.target.value } } : rest);
+                }}
+              >
+                <option value="">No link</option>
+                {entries.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+              <button className="primary" disabled={!token.label.trim() || !view} aria-pressed={placing} onClick={() => setPlacing(!placing)}>
+                Place token
               </button>
-            )}
-          </div>
-        ))}
-      </details>
+              {placing && <span>Click the map to place it</span>}
+            </div>
+          )}
+          {map.tokens.map((t) => (
+            <div key={t.id} className="row">
+              <span style={{ color: t.color }}>●</span>
+              {t.ref?.kind === 'entity' && linked.has(t.ref.id) ? (
+                <button onClick={() => visit(t.ref!.id)}>{t.label}</button>
+              ) : (
+                <span>{t.label}</span>
+              )}
+              {editable && (
+                <button aria-label={'Remove token ' + t.label} onClick={() => save({ ...map, tokens: map.tokens.filter((o) => o.id !== t.id) })}>
+                  <Icon name="trash" /> Remove
+                </button>
+              )}
+            </div>
+          ))}
+        </details>
+        <div className="row floating battle-tools">
+          <small title="Battle maps are kept on this computer only and are never shown to players">GM only · this computer</small>
+          <label>
+            Grid
+            <select
+              aria-label="Grid"
+              value={map.grid?.kind ?? ''}
+              disabled={!editable}
+              onChange={(e) => setGrid(e.target.value ? { kind: e.target.value as 'square' | 'hex' } : null)}
+            >
+              <option value="">None</option>
+              <option value="square">Square</option>
+              <option value="hex">Hex</option>
+            </select>
+          </label>
+          {map.grid && (
+            <span key={map.id + map.grid.kind} className="row">
+              {([['size', 'Cell size (px)'], ['x', 'Offset X'], ['y', 'Offset Y'], ['feet', 'Feet per cell']] as const).map(([key, label]) => (
+                <label key={key}>
+                  {label}
+                  <input
+                    type="number"
+                    aria-label={label}
+                    defaultValue={map.grid![key]}
+                    disabled={!editable}
+                    onChange={(e) => Number.isFinite(e.target.valueAsNumber) && setGrid({ [key]: e.target.valueAsNumber } as Partial<C.BattleGrid>)}
+                  />
+                </label>
+              ))}
+            </span>
+          )}
+          <input
+            aria-label="Tags"
+            placeholder="Tags, comma separated"
+            defaultValue={map.tags.join(', ')}
+            disabled={!editable}
+            onBlur={(e) => {
+              const tags = [...new Set(e.target.value.split(',').map((t) => t.trim()).filter(Boolean))].slice(0, 20);
+              if (!tags.every((t) => t.length <= 40)) return;
+              e.target.value = tags.join(', ');
+              save({ ...map, tags });
+            }}
+          />
+          {view ? (
+            <button onClick={() => view.leaflet.fitBounds([[0, 0], [-view.height, view.width]])}>
+              <Icon name="expand" /> Fit map
+            </button>
+          ) : (
+            <button onClick={() => reload(retry + 1)}>Reload image</button>
+          )}
+          {editable && (
+            <button onClick={remove}>
+              <Icon name="trash" /> Delete battle map
+            </button>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

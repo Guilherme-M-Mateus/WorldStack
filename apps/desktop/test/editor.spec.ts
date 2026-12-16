@@ -356,6 +356,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByLabel('Feet per cell').fill('10');
     await page.getByLabel('Tags').fill('docks, night, docks');
     await page.getByLabel('Tags').blur();
+    await expect(page.getByLabel('Tags')).toHaveValue('docks, night');
     // A token linked to an entity opens it when clicked; removing a token takes it off the map.
     await fill('Token label', 'Aria');
     await page.getByLabel('Token links to').selectOption({ label: 'Aria' });

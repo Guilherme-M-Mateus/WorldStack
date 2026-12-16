@@ -1485,10 +1485,8 @@ dialog[open]::backdrop {
   cursor: crosshair;
 }
 .battle-tools {
-  bottom: 18px;
-  right: 16px;
+  flex: none;
   padding: 4px 8px;
-  max-width: 75%;
   flex-wrap: wrap;
 }
 .battle-tools input[type='number'] {
@@ -1515,4 +1513,25 @@ dialog[open]::backdrop {
   text-anchor: middle;
   dominant-baseline: central;
   pointer-events: none;
+}
+/* Token list stacked above the toolbar, so they never overlap however the toolbar wraps. */
+.battle-dock {
+  position: absolute;
+  z-index: 1;
+  right: 16px;
+  bottom: 18px;
+  max-width: 75%;
+  max-height: calc(100% - 120px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.battle-dock > .floating {
+  position: static;
+}
+.battle-dock > .pins {
+  max-height: none;
+  max-width: 100%;
+  min-height: 0;
 }
