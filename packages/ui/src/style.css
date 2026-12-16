@@ -1653,3 +1653,8 @@ dialog[open]::backdrop {
 .private-section { border-inline-start: 3px solid currentColor; margin-block: 1rem; padding: .8rem; background: color-mix(in srgb,currentColor 5%,transparent); }
 .private-section button, .private-section label { margin: .25rem; }
 .view-as { display:flex; align-items:center; gap:.6rem; padding:.4rem 1rem; }
+
+.table-pane { padding: 1.5rem; display: flex; flex-direction: column; gap: .6rem; align-items: flex-start; overflow: auto; }
+.run { padding: 1rem; }
+.run-columns { display: grid; grid-template-columns: 2fr 1fr; gap: 1rem; }
+.run-columns button { display: block; }

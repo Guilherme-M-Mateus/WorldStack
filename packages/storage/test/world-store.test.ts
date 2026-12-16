@@ -756,3 +756,20 @@ it('does not publish either half of a failed move', async()=>{
   expect(getEntry(await w.named('gm-index'),id)?.name).toBe('Hidden');
   await w.close();
 });
+
+it('persists all three end-session documents together', async () => {
+  const C = await import('@worldstack/core');
+  const { world: w, dir } = await newWorld();
+  const t = C.ensureSessionType(w.index);
+  const d = await w.createTableEntity(t.id, 'Session 1', 'public');
+  C.seedSession(w.index, d, 1, '2026-12-16');
+  const id = entityMeta(d).id, key = 'entity/' + id + '/gm';
+  C.insertNpc((await w.named(key)).getXmlFragment('scratch'), 'friend');
+  await w.finishSession(id);
+  await w.close();
+  const r = await WorldStore.open(dir, nodePlatform, quiet);
+  expect(C.mentions(entityBody(await r.entity(id)))).toEqual(['friend']);
+  expect((await r.named(key)).getXmlFragment('scratch').length).toBe(0);
+  expect(entityBody(await r.named('journal')).toString()).toContain('Session 1');
+  await r.close();
+});

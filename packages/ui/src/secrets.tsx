@@ -80,6 +80,7 @@ function selection(editor: Editor) {
 export function Reveals({ ctx, entry, doc, gm }: { ctx: Context; entry: C.IndexEntry; doc: Y.Doc; gm: Y.Doc }) {
   const { world, sync, run, can } = ctx;
   const { id } = entry;
+  const prep = entry.typeId === C.SESSION_TYPE;
   const [editor, setEditor] = useState<Editor | null>(null);
   const [chosen, choose] = useState<string[]>([]);
   const [changed, setChanged] = useState<string[]>([]);
@@ -154,10 +155,10 @@ export function Reveals({ ctx, entry, doc, gm }: { ctx: Context; entry: C.IndexE
   }
   return (
     <section className="private-section">
-      <strong>GM only</strong>
+      <strong>{prep ? 'Prep' : 'GM only'}</strong>
       <RichBody
         ctx={ctx}
-        label="GM only"
+        label={prep ? 'Prep' : 'GM only'}
         id={id}
         fragment={C.entityBody(gm)}
         writable={() => can()}

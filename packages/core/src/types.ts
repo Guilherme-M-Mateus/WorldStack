@@ -102,11 +102,13 @@ export function addType(index: Y.Doc, def: NewTypeDef): TypeDef {
   return insertType(index, def, newId());
 }
 
-function insertType(index: Y.Doc, def: NewTypeDef, id: string): TypeDef {
+export function insertType(index: Y.Doc, def: NewTypeDef, id: string, ids?: readonly string[]): TypeDef {
   if (typeof def.name !== 'string' || !def.name.trim()) throw new ValidationError('Type name is required');
   if (typeof def.icon !== 'string' || typeof def.color !== 'string') throw new ValidationError('Type icon and color must be text');
   if (!Array.isArray(def.fields)) throw new ValidationError('Type fields must be a list');
   const fields = def.fields.map((f) => makeField(index, f)); // validate before touching the doc
+  // fixed field ids keep concurrent lazy installs convergent
+  ids?.forEach((fid, i) => fields[i]?.set('id', fid));
   const t = new Y.Map<unknown>();
   index.transact(() => {
     typesOf(index).set(id, t);

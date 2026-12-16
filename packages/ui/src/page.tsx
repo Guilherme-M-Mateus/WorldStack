@@ -117,6 +117,7 @@ export function Page({
       const when = block instanceof XmlElement && C.blockRange(block);
       if (!when || (now ? C.inRange(when, now.day, resolve) : page.gm)) mentions(block);
     }
+  const isSession = (b: string) => entries.find((e) => e.id === b)?.typeId === C.SESSION_TYPE;
   function targets(ids: string[]) {
     return entries
       .filter((e) => ids.includes(e.id))
@@ -133,6 +134,7 @@ export function Page({
           <small>{type?.name}</small>
           {!published && <strong>{gm ? '🔒 Secret' : 'Known to you'}</strong>}
           {gm && can() && <Visibility ctx={ctx} id={id} published={published} />}
+          {gm && can() && published && typeId === C.SESSION_TYPE && <button onClick={() => visit('run:' + id)}>Run</button>}
           {can() && (
             <button
               onClick={() =>
@@ -210,7 +212,13 @@ export function Page({
           <small>Links to</small>
           {targets(outgoing)}
           <small>Mentioned in</small>
-          {targets(back)}
+          {targets(back.filter((b) => !isSession(b)))}
+          {back.some(isSession) && (
+            <>
+              <small>Sessions</small>
+              {targets(back.filter(isSession))}
+            </>
+          )}
           {caused.length > 0 && (
             <>
               <small>Changes caused</small>

@@ -2,7 +2,7 @@ import { MAP_TYPE } from './maps.js';
 import type * as Y from 'yjs';
 import type { NewTypeDef, TypeDef } from './schema.js';
 import { ValidationError } from './schema.js';
-import { addField, addType, listTypes, setFieldOptions } from './types.js';
+import { addField, addType, getType, insertType, listTypes, setFieldOptions } from './types.js';
 
 export const DEFAULT_TEMPLATES: readonly NewTypeDef[] = [
   {
@@ -148,4 +148,17 @@ export function restoreLinkRestrictions(index: Y.Doc): void {
       }
     }
   });
+}
+
+export const SESSION_TYPE = '019b1234-57ab-7000-8000-000000000002';
+export const SESSION_TEMPLATE: NewTypeDef = {
+  name: 'Session', icon: 'book-open', color: '#704835',
+  fields: [
+    { label: 'Number', kind: 'number' }, { label: 'Real date', kind: 'text' },
+    { label: 'In-world date', kind: 'date' }, { label: 'Attendees', kind: 'link', options: { many: true } },
+  ],
+};
+export function ensureSessionType(index: Y.Doc): TypeDef {
+  return getType(index, SESSION_TYPE) ?? insertType(index, SESSION_TEMPLATE, SESSION_TYPE,
+    [3, 4, 5, 6].map((n) => SESSION_TYPE.slice(0, -1) + n));
 }

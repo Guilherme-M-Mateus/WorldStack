@@ -1,7 +1,8 @@
 import * as Y from 'yjs';
 import {
   moveEntry, createEntity, entityMeta, forkWorld, getEntry, getWorldMeta, initWorld, listEntries, removeEntity, restoreEntry,
-  isBattleMap, syncEntry, worldAccess, type BattleMap,
+  isBattleMap, syncEntry, worldAccess, endSession, ensureSessionType, nextNumber, seedSession, SESSION_TYPE,
+  type BattleMap,
 } from '@worldstack/core';
 import { Assets, copyAssets } from './assets.js';
 import { DocStore, FROM_STORAGE } from './docstore.js';
@@ -68,6 +69,17 @@ export class WorldStore {
     return load;
   }
   async createTableEntity(type: string, name: string, visibility: 'secret' | 'public' = 'secret') {
+    if (type === SESSION_TYPE) {
+      this.#assertWritable();
+      // Session is the one automatic public exception, and every authoring path gets its number and date
+      const { docs, failed } = await this.entityDocsOfType(type);
+      if (failed.length) throw new StorageError('Cannot number sessions until all sessions load');
+      const n = nextNumber(docs, ensureSessionType(this.index));
+      const now = new Date();
+      const doc = await this.createEntity(type, name, this.index);
+      seedSession(this.index, doc, n, new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10));
+      return doc;
+    }
     return this.createEntity(type, name, visibility === 'public' ? this.index : await this.named('gm-index'));
   }
   async setPublic(id: string, publish: boolean) {
@@ -79,6 +91,14 @@ export class WorldStore {
       ],
       (copies) => moveEntry(copies[publish ? 1 : 0]!, copies[publish ? 0 : 1]!, id),
     );
+  }
+  /** Ends a public session: scratch becomes its Recap and the journal gets a heading, in one commit. */
+  async finishSession(id: string): Promise<void> {
+    const key = entityDocName(id);
+    const [d, g, j] = await Promise.all([this.entity(id), this.named(key + '/gm'), this.named('journal')]);
+    if (!getEntry(this.index, id)) throw new StorageError('Reveal the session first');
+    await this.#commitDocs([[key, d], [key + '/gm', g], ['journal', j]], ([a, b, c]) => endSession(this.index, a!, b!, c!));
+    this.#indexer.schedule(id);
   }
   async #commitDocs(pairs: readonly (readonly [string, Y.Doc])[], edit: (copies: Y.Doc[]) => void) {
     await this.flush();
