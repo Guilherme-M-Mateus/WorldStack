@@ -24,7 +24,7 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | **6.5a Interactive maps (in progress)** | [Features §C](superpowers/specs/2026-12-14-worldstack-features-design.md#c-maps-phase-2) | Public image bases and linked pins, see [desktop usage](../apps/desktop/README.md#interactive-maps) |
 | **6.5b Procedural terrain** | [Features §D](superpowers/specs/2026-12-14-worldstack-features-design.md#d-terrain-generator-phase-2) | design only |
 | **7 Markdown mirror** | [Plan 7](superpowers/plans/2026-12-15-plan-7-markdown-mirror.md): `packages/core` (markdown, mirror), `packages/storage` (Mirror, layout v3), `packages/ui` | implemented; unit tests and desktop e2e (browser and native) pass. Types YAML is written only; `:::secret` waits for Plan 9 |
-| 8 AI | [Plan 8 design](superpowers/specs/2026-12-15-plan-8-ai-assistant-design.md): 8a core, 8b rules knowledge base (Open5e), 8c table assistant | design approved; build 8a → 8b → 10 → 8c |
+| 8 AI | [Plan 8 design](superpowers/specs/2026-12-15-plan-8-ai-assistant-design.md): [8a core](superpowers/plans/2026-12-15-plan-8a-ai-core.md) (`packages/ai`, storage layout v5, desktop `ai.rs`/`mcp.rs`, `packages/ui` assistant), 8b rules knowledge base (Open5e), 8c table assistant | 8a implemented, [usage](../apps/desktop/README.md#assistant); 8b and 8c next |
 | 9 Table features | Secrets UI, sessions, journal | not written |
 | 10 Battle maps (VTT-lite) | [Plan 10](superpowers/plans/2026-12-15-plan-10-battle-maps.md): `packages/core` (battlemap), `packages/storage` (layout v4), `packages/ui` | implemented; GM-only, stored on this computer, not synced |
 
@@ -34,7 +34,7 @@ Map bases and pins live in the public entity document’s Yjs `map` root. Image 
 
 The agreed order as of 2026-12-15 brings Phase 2 forward between Plans 6 and 7. Start with the map editor so generated terrain can use the same base layer, scale, grid and entity links. Keep existing plan numbers for the remaining work.
 
-Tests at this point: core 350, storage 105, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
+Tests at this point: core 350, storage 106, ai 19, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
 
 ## Plan 5c — sync client
 

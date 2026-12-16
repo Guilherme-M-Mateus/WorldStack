@@ -9,6 +9,7 @@ import {
   putOnline,
   type Keychain,
 } from '@worldstack/sync-client';
+import type { AiPort, McpPort } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import { Workspace } from './workspace.js';
 import '@fontsource-variable/inter';
@@ -22,9 +23,11 @@ interface Shell {
   onClose: (fn: () => Promise<void>) => Promise<() => void>;
   keychain: Keychain;
   send: (url: string, init: RequestInit) => Promise<Response>;
+  ai?: AiPort | undefined;
+  mcp?: McpPort | undefined;
 }
 export type Run = (work: () => unknown) => void;
-export function App({ platform, choose, onClose, keychain, send }: Shell) {
+export function App({ platform, choose, onClose, keychain, send, ai, mcp }: Shell) {
   const [world, setWorld] = useState<WorldStore>();
   const [sync, setSync] = useState<WorldSync>();
   const [session, setSession] = useState<Session>();
@@ -166,7 +169,7 @@ export function App({ platform, choose, onClose, keychain, send }: Shell) {
         {world ? (
           <Workspace
             account={session?.origin}
-            {...{ world, sync, run, themeMenu, error, mirror }}
+            {...{ world, sync, run, themeMenu, error, mirror, ai, mcp }}
             close={() => run(() => exclusive(close))}
             publish={
               session && !sync

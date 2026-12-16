@@ -1535,3 +1535,32 @@ dialog[open]::backdrop {
   max-width: 100%;
   min-height: 0;
 }
+
+.assistant {
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: min(420px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  z-index: 3;
+}
+.assistant .log {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.assistant .log p { margin: 0; white-space: pre-wrap; }
+.assistant .log .user { align-self: flex-end; background: var(--surface); padding: 6px 10px; border-radius: 8px; }
+.assistant .log .tool, .assistant .log .note { font-size: 12px; color: var(--muted, var(--ink)); opacity: 0.8; }
+.assistant form { display: flex; gap: 6px; align-items: flex-end; }
+.assistant textarea { flex: 1; min-height: 3em; max-height: 12em; resize: vertical; }
+.assistant .link { padding: 0; border: 0; background: none; color: var(--gold); text-decoration: underline; }
+.assistant .proposal { border-top: 1px solid var(--border); padding: 8px 0; }
+.assistant .proposal pre { white-space: pre-wrap; max-height: 16em; overflow: auto; font-size: 12px; }
+.assistant .proposal .add { color: #3f8a4a; }
+.assistant .proposal .del { color: #a3392f; }

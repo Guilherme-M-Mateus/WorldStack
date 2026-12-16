@@ -46,6 +46,14 @@ Battle maps are for the GM's screen. Choose **+** beside **Battle maps** in the 
 
 Battle maps are stored in this world's database on this computer only. They are not synced, not written to the Markdown mirror and not shown to players. Snapshots include them. When a GM syncs, the image file is uploaded with the world's other images, but only GMs can download it.
 
+## Assistant
+
+Open **Settings → World → Assistant** and choose a provider: Anthropic, OpenAI, or a local server such as Ollama (`http://localhost:11434/v1`) or LM Studio (`http://localhost:1234/v1`). The API key is kept in your system keychain and never leaves the desktop process except in requests to the endpoint you entered; changing the provider or endpoint asks for the key again. The assistant is off until configured.
+
+Press **Ctrl+Space** or the assistant button to ask about your world. It searches and reads your entities and their dated history before answering, and links the entities it names. It cannot change anything: when you ask for changes it sends proposals to the **Proposals** tab, where each shows a diff. If the entity changed since, the diff shows the merged result. Proposals are kept on this computer only. Players' assistants can read but not propose.
+
+To use another AI app instead, turn on **Use your own AI app (MCP)** for the world. WorldStack then serves the same tools at `http://127.0.0.1:<port>/mcp` while the world is open, protected by the token shown. Requests from web pages are refused.
+
 ## Markdown mirror
 
 An open world is written out as Markdown next to its `.worldstack` folder: `<Type>/<Name>.md` for each entity, `Map/<Name>.map.json` for map pins, and `_types/<Type>.yaml` for reference. Edits to those files are imported when the window regains focus and every 5 seconds. A new `.md` file in a type folder creates an entity. Deleting a file moves its entity to the trash. Renaming a file renames the entity. A file that can't be imported stays as you wrote it, and the footer shows "N Markdown files not imported" (hover for the reasons). The format is in [Plan 7](../../docs/superpowers/plans/2026-12-15-plan-7-markdown-mirror.md#file-format).

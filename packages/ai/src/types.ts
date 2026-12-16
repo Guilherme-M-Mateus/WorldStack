@@ -1,0 +1,71 @@
+// packages/ai/src/types.ts
+export type ProviderKind = 'anthropic' | 'openai';
+export type TaskClass = 'creative' | 'precise';
+
+export type Part =
+  | { type: 'text'; text: string }
+  | { type: 'tool_call'; id: string; name: string; input: unknown }
+  | { type: 'tool_result'; id: string; content: string; isError: boolean };
+
+export interface Message {
+  role: 'user' | 'assistant';
+  parts: Part[];
+  /** The provider's exact content blocks for an assistant turn (thinking, signatures, fallbacks), replayed unchanged. */
+  raw?: { kind: ProviderKind; blocks: unknown[] };
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  schema: Record<string, unknown>;
+}
+export interface Tool extends ToolSpec {
+  /** Returns text for the model. Throw to report an error the model can correct. */
+  run(input: unknown, signal?: AbortSignal): Promise<string>;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  input: unknown;
+}
+export type Stop = 'end' | 'tool' | 'length' | 'refusal';
+export interface Turn {
+  text: string;
+  calls: ToolCall[];
+  stop: Stop;
+  raw?: Message['raw'];
+}
+
+export interface ChatRequest {
+  system: string;
+  messages: Message[];
+  tools: ToolSpec[];
+  model: string;
+  task: TaskClass;
+  maxTokens: number;
+}
+export type Chat = (req: ChatRequest, signal: AbortSignal, onText: (text: string) => void) => Promise<Turn>;
+
+export interface ProviderStatus {
+  kind: ProviderKind;
+  base: string;
+  hasKey: boolean;
+}
+/** Implemented by the desktop shell (Rust) or by tests. The key never crosses this boundary. */
+export interface AiPort {
+  status(): Promise<ProviderStatus | null>;
+  /** `key` undefined keeps the stored key only if kind and base are unchanged. */
+  configure(kind: ProviderKind, base: string, key: string | undefined): Promise<void>;
+  /** POSTs `body` to the configured provider and calls `onChunk` with response bytes until the stream ends. */
+  stream(body: string, onChunk: (bytes: Uint8Array) => void, signal: AbortSignal): Promise<void>;
+}
+export interface McpPort {
+  /** Serves http://127.0.0.1:<port>/mcp; `handle` gets each JSON-RPC body and returns the reply ('' or null: 202). */
+  start(port: number, token: string, handle: (body: string) => Promise<string | null>): Promise<() => Promise<void>>;
+}
+/** Extra tools and system-prompt sections added by later plans (8b rules, 8c table assistant). */
+export interface Extension {
+  tools: Tool[];
+  prompt: string[];
+}
