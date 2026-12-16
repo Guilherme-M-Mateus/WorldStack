@@ -60,6 +60,16 @@ Under **Assistant → D&D rules reference**, get the book list from Open5e and d
 
 SRD 5.1 and SRD 5.2 are © Wizards of the Coast LLC under CC-BY 4.0; other books are © their publishers under the licences shown with each book.
 
+### At the table
+
+Set up the party under **Assistant → Party** (characters and levels; a number field named Level on the character is used when present). Type what you need and press **Create** (Ctrl+Enter) instead of **Ask**:
+
+- "The party went somewhere I didn't expect, I need a fight." The assistant reads the place, picks monsters from your enabled rules books, balances them against the party with the SRD 5.2 XP budget, and shows an encounter card with tactics, terrain, a twist and its difficulty. **Place on battle map** copies the battle map it chose (tag your battle maps so it can pick) with the creatures placed as tokens linked to their stat blocks.
+- "I need something to stall them." You get an NPC card with a look, a voice, a want, a secret and a way to keep the party busy. **Keep** saves it as an entity (visible to players in a synced world until secrets arrive).
+- "Is this encounter fair?" and "Is this item too strong?" get the budget numbers and warnings, or a comparison with items of the same rarity.
+
+Every result is built around random facts from your world and an inspiration prompt drawn by the app, and avoids the names, monsters and twists of your last 30 results. **Reroll** draws again; type a nudge first to steer it.
+
 ## Markdown mirror
 
 An open world is written out as Markdown next to its `.worldstack` folder: `<Type>/<Name>.md` for each entity, `Map/<Name>.map.json` for map pins, and `_types/<Type>.yaml` for reference. Edits to those files are imported when the window regains focus and every 5 seconds. A new `.md` file in a type folder creates an entity. Deleting a file moves its entity to the trash. Renaming a file renames the entity. A file that can't be imported stays as you wrote it, and the footer shows "N Markdown files not imported" (hover for the reasons). The format is in [Plan 7](../../docs/superpowers/plans/2026-12-15-plan-7-markdown-mirror.md#file-format).

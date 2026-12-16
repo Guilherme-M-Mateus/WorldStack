@@ -456,6 +456,16 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('.assistant .log')).toContainText('You have Aria.');
     await page.locator('.assistant .link', { hasText: 'Aria' }).click();
     await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
+    // Create mode: the model shows an NPC card through a tool; Keep saves it as an entity.
+    replies = [
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'n1', function: { name: 'show_npc', arguments: JSON.stringify({ name: 'Odo Brask', role: 'harbour clerk', look: 'ink to the elbows', voice: 'counts under his breath', want: 'a transfer inland', secret: 'forges manifests', stall: 'demands paperwork' }) } }] }, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [{ delta: { content: 'He can hold them for a while.' }, finish_reason: 'stop' }] }),
+    ];
+    await page.getByLabel('Ask the assistant').fill('I need someone to stall them');
+    await click('Create');
+    await expect(page.locator('.assistant .card h3')).toHaveText('Odo Brask');
+    await click('Keep');
+    await expect(page.getByLabel('Entity title')).toHaveValue('Odo Brask');
     await page.getByTitle('Close world').click();
     expect(errors).toEqual([]);
   } finally {
