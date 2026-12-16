@@ -1645,3 +1645,4 @@ dialog[open]::backdrop {
 .assistant .attach input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .assistant .attach:focus-within { outline: 2px solid var(--gold); }
 .assistant .source img { display: block; max-width: 100%; margin-top: 28px; }
+.assistant .log .continue { align-self: flex-start; }

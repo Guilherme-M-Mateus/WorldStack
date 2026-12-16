@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import {
-  applyChangeSet, changeSetWriter, countImages, createRequest, MAX_IMAGES, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
+  applyChangeSet, changeSetWriter, countImages, createRequest, MAX_IMAGES, MAX_STEPS, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
   recentGenerated, remainingOps, runAgent, saveChangeSet, setPinPosition, storeSettings, worldPrompt, worldTools, type Card, type ChangeSet, type Extension,
   type ImagePart, type ImagePort, type Message, type Op, type OpPreview, type OpResult, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
@@ -100,9 +100,12 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     refresh();
   }, [ai, world]);
 
-  function send(text: string, mode: 'ask' | 'create' = 'ask') {
-    const images = pending;
-    if (!ai || !status || busy || (!text.trim() && !images.length)) return;
+  // A run that hit the step limit; Continue resumes it with the same tools, so its proposals stay in one change set.
+  const [paused, setPaused] = useState<{ mode: 'ask' | 'create'; tools: Tool[] }>();
+  function send(text: string, mode: 'ask' | 'create' = 'ask', resume?: Tool[]) {
+    const images = resume ? [] : pending;
+    if (!ai || !status || busy || (!resume && !text.trim() && !images.length)) return;
+    setPaused(undefined);
     const settings = loadSettings(status.kind);
     const abort = new AbortController();
     setBusy(abort);
@@ -111,7 +114,7 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     const task = mode === 'create' ? 'creative' : 'precise';
     const model = settings[task];
     const vision = canSee(status.kind, model);
-    setLines((l) => [...l, { kind: 'user', text, images: images.map((p) => dataUrl(p.part)) }, { kind: 'assistant', text: '' }]);
+    setLines((l) => [...l, ...(resume ? [] : [{ kind: 'user' as const, text, images: images.map((p) => dataUrl(p.part)) }]), { kind: 'assistant', text: '' }]);
     const append = (t: string) => setLines((l) => {
       const last = l[l.length - 1]!;
       return last.kind === 'assistant' ? [...l.slice(0, -1), { ...last, text: last.text + t }] : [...l, { kind: 'assistant', text: t }];
@@ -119,14 +122,17 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     const meta = C.getWorldMeta(world.index);
     run(async () => {
       try {
-        lastRequest.current = text;
-        // Create mode adds code-drawn seeds and recent results to the user turn, so the system prompt stays cacheable.
-        const content = mode === 'create' ? createRequest(text, seedsFor(ctx), await recentGenerated(world)) : text;
-        if (ctx.can())
-          for (const p of images)
-            attached.current.push({ hash: await world.putAsset(new Uint8Array(await p.file.arrayBuffer()), EXTENSIONS[p.file.type] ?? 'png'), name: p.name });
-        const messages: Message[] = [...history, { role: 'user', parts: [{ type: 'text', text: content }, ...images.map((p) => p.part)] }];
-        const tools = [...toolsFor(ctx, 'chat', refresh, { images: port, attachments: () => attached.current }), ...all.tools];
+        let messages = history;
+        if (!resume) {
+          lastRequest.current = text;
+          // Create mode adds code-drawn seeds and recent results to the user turn, so the system prompt stays cacheable.
+          const content = mode === 'create' ? createRequest(text, seedsFor(ctx), await recentGenerated(world)) : text;
+          if (ctx.can())
+            for (const p of images)
+              attached.current.push({ hash: await world.putAsset(new Uint8Array(await p.file.arrayBuffer()), EXTENSIONS[p.file.type] ?? 'png'), name: p.name });
+          messages = [...history, { role: 'user', parts: [{ type: 'text', text: content }, ...images.map((p) => p.part)] }];
+        }
+        const tools = resume ?? [...toolsFor(ctx, 'chat', refresh, { images: port, attachments: () => attached.current }), ...all.tools];
         const result = await runAgent({
           chat: providerChat(ai, status.kind),
           system: worldPrompt({
@@ -157,7 +163,8 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
           ]),
         });
         setHistory(result.messages);
-        const why = { length: 'The answer was cut off at the output limit.', refusal: 'The model declined this request.', steps: 'Stopped after too many steps. Ask again more narrowly.', end: '' }[result.stop];
+        if (result.stop === 'steps') setPaused({ mode, tools });
+        const why = { length: 'The answer was cut off at the output limit.', refusal: 'The model declined this request.', steps: `Paused after ${MAX_STEPS} steps. Continue to let it finish, or ask something else.`, end: '' }[result.stop];
         if (why) setLines((l) => [...l, { kind: 'note', text: why }]);
       } catch (e) {
         setLines((l) => [...l, { kind: 'note', text: abort.signal.aborted ? 'Stopped.' : String(e instanceof Error ? e.message : e) }]);
@@ -176,7 +183,7 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
           </button>
         ))}
         <span className="space" />
-        <button title="New conversation" disabled={!!busy} onClick={() => { setLines([]); setHistory([]); setPending([]); attached.current = []; }}>New</button>
+        <button title="New conversation" disabled={!!busy} onClick={() => { setLines([]); setHistory([]); setPending([]); setPaused(undefined); attached.current = []; }}>New</button>
         <button title="Close assistant" onClick={close}><Icon name="close" /></button>
       </div>
       {tab === 'Chat' ? (
@@ -207,6 +214,7 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
                   )
                 ),
               )}
+              {paused && !busy && <button className="continue" onClick={() => send('', paused.mode, paused.tools)}>Continue</button>}
             </div>
             {(pending.length > 0 || refused) && (
               <div className="attachments">

@@ -575,6 +575,18 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     const offered = (JSON.parse(bodies.at(-1)!) as { tools: { function: { name: string } }[] }).tools.map((t) => t.function.name);
     expect(offered).toContain('read_map');
     expect(offered).not.toContain('view_map');
+    // An answer that needs more model turns than the limit pauses; Continue resumes it where it stopped.
+    const step = sse({ choices: [{ delta: { tool_calls: [call(0, 'list_maps', {})] }, finish_reason: 'tool_calls' }] });
+    replies = [...Array<string>(31).fill(step), sse({ choices: [{ delta: { content: 'All done.' }, finish_reason: 'stop' }] })];
+    await page.getByLabel('Ask the assistant').fill('Survey every map');
+    await page.getByLabel('Ask the assistant').press('Enter');
+    await expect(page.locator('.assistant .note').last()).toContainText('Paused after 30 steps');
+    const resumeAt = bodies.length;
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.locator('.assistant .log')).toContainText('All done.');
+    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
+    // The resumed request carries no new user message: it picks up after the last tool result.
+    expect((JSON.parse(bodies[resumeAt]!) as { messages: { role: string }[] }).messages.at(-1)!.role).toBe('tool');
     await page.getByTitle('Close world').click();
     // The accepted pin is saved where the GM dropped it.
     const saved = await WorldStore.open(dir, nodePlatform, { snapshotOnOpen: false });

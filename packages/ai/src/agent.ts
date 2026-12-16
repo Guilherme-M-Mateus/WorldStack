@@ -6,7 +6,8 @@ import type { AiPort, Chat, ChatRequest, ImagePart, Message, Part, ProviderKind,
 
 /** Tool results longer than this are cut; the model is told so. */
 export const MAX_TOOL_RESULT = 20_000;
-export const MAX_STEPS = 12;
+// Model turns per answer. A change set with pins and new entities can take a couple of dozen; the UI offers Continue after this.
+export const MAX_STEPS = 30;
 export const MAX_IMAGES = 20;
 const OMITTED = '[image omitted: this model cannot read images]';
 
