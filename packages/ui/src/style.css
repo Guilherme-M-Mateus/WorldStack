@@ -1574,6 +1574,8 @@ dialog[open]::backdrop {
 }
 .assistant .source {
   position: absolute;
+  /* Above the chat lines, which share the .assistant class and its z-index of 3. */
+  z-index: 4;
   inset: 48px 8px 8px;
   background: var(--bg);
   border: 1px solid var(--border);
