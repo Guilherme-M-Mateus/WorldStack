@@ -21,6 +21,7 @@ export function isChangeSet(v: unknown): v is ChangeSet {
       if (refs.has(op.ref)) return false;
       refs.add(op.ref);
     }
+    if (op.kind === 'pins' && op.add?.some(p => p.entity.startsWith('ref:') && !refs.has(p.entity.slice(4)))) return false;
     if ('entityId' in op && op.entityId.startsWith('ref:') && !refs.has(op.entityId.slice(4))) return false;
   }
   return true;
@@ -58,16 +59,16 @@ export async function applyChangeSet(world: WorldStore, set: ChangeSet, selected
       results.push({ op: op.id, status: 'skipped', message: 'not selected' });
       continue;
     }
-    let id = 'entityId' in op ? op.entityId : undefined;
-    if (id?.startsWith('ref:')) {
-      const ref = id.slice(4);
-      id = refs.get(ref);
-      if (!id) {
-        const source = set.ops.find(o => o.kind === 'entity' && o.ref === ref);
-        results.push({ op: op.id, status: 'skipped', message: `Depends on ${source?.id ?? ref} (ref:${ref})` });
-        continue;
-      }
+    const targets = op.kind === 'pins' ? op.add?.map(p => p.entity) ?? [] : 'entityId' in op ? [op.entityId] : [];
+    const missing = targets.find(t => t.startsWith('ref:') && !refs.has(t.slice(4)));
+    if (missing) {
+      const ref = missing.slice(4);
+      const source = set.ops.find(o => o.kind === 'entity' && o.ref === ref);
+      results.push({ op: op.id, status: 'skipped', message: `Depends on ${source?.id ?? ref} (${missing})` });
+      continue;
     }
+    let id = op.kind === 'pins' ? op.mapId : targets[0];
+    if (op.kind !== 'pins' && id?.startsWith('ref:')) id = refs.get(id.slice(4));
     try {
       if (!can(op, id)) throw new Error('not allowed');
       // Mirror imports can partially succeed. Check the selected subset against the live world first.
@@ -92,7 +93,20 @@ export function remainingOps(set: ChangeSet, results: OpResult[]): Op[] {
   for (const op of set.ops)
     if (op.kind === 'entity' && applied.has(op.id)) refs.set('ref:' + op.ref, applied.get(op.id)!);
   return set.ops.filter(op => !applied.has(op.id)).map(op =>
+    op.kind === 'pins' && op.add ? { ...op, add: op.add.map(p => ({ ...p, entity: refs.get(p.entity) ?? p.entity })) } :
     'entityId' in op && refs.has(op.entityId) ? { ...op, entityId: refs.get(op.entityId)! } : op);
+}
+
+export function setPinPosition(set: ChangeSet, opId: string, pin: string, x: number, y: number): ChangeSet {
+  const op = set.ops.find(o => o.id === opId);
+  if (op?.kind !== 'pins') throw new Error('Proposed pin not found');
+  const clamp = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 10000) / 10000;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid pin coordinates');
+  const update = <T extends { pin: string }>(p: T) => p.pin === pin ? { ...p, x: clamp(x), y: clamp(y) } : p;
+  const next = op.add?.some(p => p.pin === pin) ? { ...op, add: op.add.map(update) }
+    : op.move?.some(p => p.pin === pin) ? { ...op, move: op.move.map(update) } : undefined;
+  if (!next) throw new Error('Proposed pin not found');
+  return { ...set, ops: set.ops.map(o => o === op ? next : o) };
 }
 
 // Distribute Omit over the union so callers can supply each kind's own fields.

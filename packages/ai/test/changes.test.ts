@@ -8,7 +8,7 @@ import { WorldStore } from '@worldstack/storage';
 import { nodePlatform } from '@worldstack/storage/node';
 import { lineDiff } from '../src/diff.js';
 import { applyOp, isOp, previewOp, type Op } from '../src/changes/ops.js';
-import { applyChangeSet, changeSetWriter, dropChangeSet, isChangeSet, listChangeSets, previewChangeSet, remainingOps, saveChangeSet } from '../src/changes/sets.js';
+import { applyChangeSet, changeSetWriter, dropChangeSet, isChangeSet, listChangeSets, previewChangeSet, remainingOps, saveChangeSet, setPinPosition } from '../src/changes/sets.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -216,4 +216,91 @@ it('migrates 8a records and rejects invalid sets and malformed operations', asyn
   expect(isOp({ kind: 'fields', id, entityId: id, set: { X: undefined } })).toBe(false);
   expect(isOp({ kind: 'type_change', id, typeId: id, choices: [{}] })).toBe(false);
   await w.close();
+});
+
+it('validates pin shapes, bounds, sizes and ref order, and adjusts only proposed coordinates', () => {
+  const pin = C.newId();
+  const add = { pin, entity: 'ref:e1', x: 0, y: 1 };
+  const op: Op = { kind: 'pins', id: 'p', mapId: 'm', add: [add], move: [{ pin: 'm', x: 1, y: 0 }] };
+  const create: Op = { kind: 'entity', id: 'a', ref: 'e1', typeId: 'person', proposed: 'Mira' };
+  const set = { ...meta, ops: [create, op] };
+  expect(isChangeSet(set)).toBe(true);
+  expect(isChangeSet({ ...set, ops: [op, create] })).toBe(false);
+  expect(isOp({ ...op, add: Array(200).fill(add) })).toBe(true);
+  for (const patch of [{ mapId: '' }, { entityId: 'x' }, { add: [], move: [] }, { add: [{}] }, { remove: [''] },
+    { add: [{ ...add, pin: 'bad' }] }, { add: Array(201).fill(add) }, { move: Array(201).fill(add) }, { remove: Array(201).fill(pin) }])
+    expect(isOp({ ...op, ...patch })).toBe(false);
+  for (const x of [-1, 1.01, NaN, Infinity, '0']) {
+    expect(isOp({ ...op, add: [{ ...add, x }] })).toBe(false);
+    expect(isOp({ ...op, move: [{ ...add, y: x }] })).toBe(false);
+  }
+  const dragged = setPinPosition(setPinPosition(set, 'p', pin, 0.12346, -1), 'p', 'm', 3, 0.34567);
+  expect(dragged.ops[1]).toMatchObject({ add: [{ ...add, x: 0.1235, y: 0 }], move: [{ pin: 'm', x: 1, y: 0.3457 }] });
+  expect(op.add![0]!.y).toBe(1);
+  expect(() => setPinPosition(set, 'a', pin, 0, 0)).toThrow('not found');
+  expect(() => setPinPosition(set, 'p', 'absent', 0, 0)).toThrow('not found');
+  expect(() => setPinPosition(set, 'p', pin, NaN, 0)).toThrow('coordinates');
+});
+
+it('previews all pin states and applies one transaction to a tracked map, freeing removed entities', async () => {
+  const { w, person, id } = await world();
+  const doc = await w.createEntity(C.ensureMapType(w.index).id, 'Coast');
+  const mapId = C.entityMeta(doc).id;
+  const map = doc.getMap('map');
+  const hash = 'a'.repeat(64);
+  map.set('base', { kind: 'image', hash });
+  const point = (entityId: string) => ({ type: 'Point', entityId, coordinates: [0, 1] });
+  const keep = C.newId(), move = C.newId(), remove = C.newId(), pin = C.newId();
+  map.set('pin:' + keep, point(C.entityMeta(await w.createEntity(person.id, 'Mira')).id));
+  map.set('pin:' + move, point(C.entityMeta(await w.createEntity(person.id, 'Ashford')).id));
+  map.set('pin:' + remove, point(id));
+  const op: Op = { id: 'p', kind: 'pins', mapId, add: [{ pin, entity: id, x: 0.412, y: 0.233 }],
+    move: [{ pin: move, x: 0.5, y: 0.5 }], remove: [remove] };
+  let writes = 0;
+  map.observe(() => writes++);
+  const preview = await previewOp(w, { ...meta, ops: [op] }, op);
+  expect(preview).toMatchObject({ title: 'Pins on Coast', stale: false, problems: [], map: { mapId, hash } });
+  expect(preview.map?.pins).toEqual(expect.arrayContaining([
+    expect.objectContaining({ pin: keep, state: 'keep', name: 'Mira' }),
+    expect.objectContaining({ pin: move, state: 'move', from: [0, 1], x: 0.5, y: 0.5 }),
+    expect.objectContaining({ pin: remove, state: 'remove' }), expect.objectContaining({ pin, state: 'add' }),
+  ]));
+  expect(preview.diff).toEqual(expect.arrayContaining([{ op: '+', text: 'pin Velk at 0.412, 0.233' },
+    { op: ' ', text: '~ move Ashford to 0.5, 0.5' }, { op: '-', text: 'pin Velk' }]));
+  for (const patch of [{ remove: [] }, { remove: [remove, remove] }, { move: [{ pin: remove, x: 1, y: 0 }] },
+    { remove: ['absent'] }, { move: [{ pin: 'absent', x: 1, y: 0 }] },
+    ...[{ pin: keep }, { entity: 'missing' }, { x: 2 }].map(p => ({ add: [{ ...op.add![0]!, ...p }] }))])
+    expect((await applyOp(w, { ...op, ...patch }, new Map())).length).toBeGreaterThan(0);
+  await expect(applyOp(w, { ...op, mapId: id }, new Map())).rejects.toThrow('Unknown map');
+  expect(writes).toBe(0);
+  expect(await applyOp(w, op, new Map())).toEqual([]);
+  expect(writes).toBe(1);
+  expect(map.has('pin:' + remove)).toBe(false);
+  expect(map.get('pin:' + move)).toMatchObject({ coordinates: [0.5, 0.5] });
+  expect(map.get('pin:' + pin)).toEqual({ ...point(id), coordinates: [0.412, 0.233] });
+  await w.close();
+});
+
+it('resolves pin refs during draft replay, selection and partial acceptance', async () => {
+  const { w, person } = await world();
+  const mapId = C.entityMeta(await w.createEntity(C.ensureMapType(w.index).id, 'Coast')).id;
+  const add = { pin: C.newId(), entity: 'ref:e1', x: 0, y: 1 };
+  const { set } = await changeSetWriter(w, 'chat').add([
+    { kind: 'entity', typeId: person.id, proposed: '---\nname: Mira\n---' },
+    { kind: 'pins', mapId, add: [add] },
+    { kind: 'pins', mapId, add: [{ ...add, pin: C.newId() }] },
+  ], '');
+  const previews = await previewChangeSet(w, set);
+  expect(previews[1]?.map).toMatchObject({ hash: null, pins: [{ name: 'Mira' }] });
+  expect(previews[2]?.problems[0]).toContain('already pinned');
+  expect((await applyChangeSet(w, set, ['op2'], () => true))[1]?.status).toBe('skipped');
+  await w.close();
+  const again = await WorldStore.open(w.dir, nodePlatform, { snapshotOnOpen: false });
+  const results = await applyChangeSet(again, set, ['op1', 'op2'], (op, id) => op.kind !== 'pins' || id === mapId);
+  expect(results[1]?.status).toBe('applied');
+  expect(remainingOps(set, results)).toMatchObject([{ add: [{ entity: results[0]!.message }] }]);
+  await again.close();
+  const last = await WorldStore.open(w.dir, nodePlatform, { snapshotOnOpen: false });
+  expect(C.mapPins(await last.entity(mapId))[0]?.[1].entityId).toBe(results[0]!.message);
+  await last.close();
 });

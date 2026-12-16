@@ -29,6 +29,81 @@ function changeType(index: Y.Doc, op: Extract<Op, { kind: 'type_change' }>) {
   for (const field of op.add ?? []) C.addField(index, op.typeId, field);
 }
 
+type PinRows = Partial<Record<'add' | 'move' | 'remove', number[]>>;
+
+async function changePins(store: Store, op: Extract<Op, { kind: 'pins' }>, refs: Map<string, string>,
+  rows?: PinRows): Promise<OpPreview> {
+  const { index } = store;
+  const { mapId } = op;
+  const entry = C.getEntry(index, mapId);
+  if (entry?.typeId !== C.MAP_TYPE) throw new Error('Unknown map');
+  const doc = await store.entity(mapId);
+  const map = doc.getMap('map');
+  const base = map.get('base');
+  const existing = new Map(C.mapPins(doc).map(([key, p]) => [key.slice(4), p]));
+  const changes = new Map<string, C.MapPin | null>();
+  const problems: string[] = [];
+  function check<T>(label: keyof PinRows, items: T[] = [], validate: (item: T) => void) {
+    for (const [i, item] of items.entries()) {
+      try { validate(item); }
+      catch (e) { problems.push(`${label} ${rows?.[label]?.[i] ?? i + 1}: ${message(e)}`); }
+    }
+  }
+  function current(pin: string) {
+    const p = existing.get(pin);
+    if (!p) throw new Error(`Unknown pin ${pin}`);
+    if (changes.has(pin)) throw new Error(`Repeated pin ${pin}`);
+    return p;
+  }
+  check('remove', op.remove, pin => {
+    current(pin);
+    changes.set(pin, null);
+  });
+  const pinned = new Set<string>();
+  for (const [pin, p] of existing) {
+    if (changes.has(pin)) continue;
+    if (pinned.has(p.entityId)) problems.push('Entity pinned twice on this map');
+    pinned.add(p.entityId);
+  }
+  function place(pin: string, entityId: string, x: number, y: number) {
+    if (!C.getEntry(index, entityId)) throw new Error('Unknown entity');
+    const p: C.MapPin = { type: 'Point', coordinates: [x, y], entityId };
+    if (!C.isMapPin(p)) throw new Error('Invalid pin coordinates');
+    changes.set(pin, p);
+  }
+  check('move', op.move, ({ pin, x, y }) => place(pin, current(pin).entityId, x, y));
+  check('add', op.add, ({ pin, entity, x, y }) => {
+    if (!/^[a-f0-9-]{36}$/.test(pin) || map.has('pin:' + pin) || changes.has(pin)) throw new Error('Invalid or duplicate pin id');
+    const id = resolve(entity, refs);
+    if (pinned.has(id)) throw new Error('Entity already pinned on this map');
+    place(pin, id, x, y);
+    pinned.add(id);
+  });
+  const title = `Pins on ${entry.name}`;
+  if (problems.length) return { title, stale: true, problems, diff: [] };
+
+  doc.transact(() => {
+    for (const [pin, value] of changes) {
+      if (value) map.set('pin:' + pin, value);
+      else map.delete('pin:' + pin);
+    }
+  });
+  const pins: NonNullable<OpPreview['map']>['pins'] = [];
+  const diff: OpPreview['diff'] = [];
+  for (const pin of new Set([...existing.keys(), ...changes.keys()])) {
+    const old = existing.get(pin);
+    const change = changes.get(pin);
+    const { entityId, coordinates: [x, y] } = change ?? old!;
+    const name = C.getEntry(index, entityId)?.name ?? entityId;
+    const state = change === null ? 'remove' : !change ? 'keep' : old ? 'move' : 'add';
+    pins.push({ pin, name, x, y, state, ...(state === 'move' && { from: old!.coordinates }) });
+    if (state === 'add') diff.push({ op: '+', text: `pin ${name} at ${x}, ${y}` });
+    if (state === 'move') diff.push({ op: ' ', text: `~ move ${name} to ${x}, ${y}` });
+    if (state === 'remove') diff.push({ op: '-', text: `pin ${name}` });
+  }
+  return { title, stale: false, problems, diff, map: { mapId, hash: C.isMapBase(base) ? base.hash : null, pins } };
+}
+
 export async function execute(store: Store, op: Op, refs: Map<string, string>): Promise<string[]> {
   const { index } = store;
   if (op.kind === 'type') {
@@ -49,6 +124,7 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     if (!problems.length) refs.set(op.ref, C.entityMeta(doc).id);
     return problems;
   }
+  if (op.kind === 'pins') return (await changePins(store, op, refs)).problems;
   const id = resolve(op.entityId, refs);
   if (op.kind === 'restore') {
     if (!(await store.listTrash()).some(t => t.id === id)) throw new Error('the entity is not in the trash');
@@ -147,9 +223,10 @@ export async function draft(world: WorldStore) {
     const file = C.entityToMarkdown(C.mirrorContext(index), doc, true);
     return id.startsWith('ref:') ? file.replace(`id: ${lookup(id)}`, `id: ${id}`) : file;
   }
-  async function preview(op: Op): Promise<OpPreview> {
+  async function preview(op: Op, rows?: PinRows): Promise<OpPreview> {
     let title: string = op.kind;
     try {
+      if (op.kind === 'pins') return await changePins(store, op, refs, rows);
       let before = '';
       let after = '';
       let file = '';

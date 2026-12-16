@@ -9,6 +9,11 @@ import { nodePlatform } from '@worldstack/storage/node';
 import { changeSetWriter, listChangeSets } from '../src/changes/sets.js';
 import { worldTools } from '../src/world-tools.js';
 
+function textResult(result: unknown) {
+  if (typeof result !== 'string') throw new Error('Expected a text result');
+  return result;
+}
+
 const dirs: string[] = [];
 afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
@@ -28,10 +33,10 @@ it('reads only visible entities and proposes instead of writing', async () => {
     visible: (e) => e.id !== hidden,
     propose: { author: 'chat', writer },
   });
-  const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input);
+  const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input).then(textResult);
 
-  expect(tools.map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_trash',
-    'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change']);
+  expect(tools.map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map', 'list_trash',
+    'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change', 'propose_pins']);
   expect(JSON.parse(await run('list_entities', {}))).toEqual([{ id: velk, name: 'Velk', type: 'Character' }]);
   expect(JSON.parse(await run('list_types', {}))[0].fields).toEqual([{ label: 'Title', kind: 'text' }]);
   expect(await run('read_entity', { id: velk })).toContain('name: Velk');
@@ -47,7 +52,7 @@ it('reads only visible entities and proposes instead of writing', async () => {
   expect((await listChangeSets(world))[0]!.ops.map((p) => p.kind)).toEqual(['edit', 'entity', 'type']);
   expect(C.listEntries(world.index)).toHaveLength(2);
 
-  expect(worldTools({ world, visible: () => true }).map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks']);
+  expect(worldTools({ world, visible: () => true }).map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map']);
   await world.close();
 });
 
@@ -63,7 +68,7 @@ async function setup() {
   const gone = C.entityMeta(await world.createEntity(person.id, 'Gone')).id;
   await world.trashEntity(gone);
   const tools = worldTools({ world, visible: e => e.id !== hidden, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
-  const run = (name: string, input: unknown) => tools.find(t => t.name === name)!.run(input);
+  const run = (name: string, input: unknown) => tools.find(t => t.name === name)!.run(input).then(textResult);
   return { world, person, entity, hidden, gone, run };
 }
 
@@ -150,10 +155,66 @@ it('treats entities created earlier in the same change set as visible', async ()
   // Like the UI: only entities that existed when the tools were built pass the filter.
   const known = new Set(C.listEntries(world.index).map((e) => e.id));
   const tools = worldTools({ world, visible: (e) => known.has(e.id), propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
-  const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input);
+  const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input).then(textResult);
   expect(await run('propose_entity', { type: 'Character', markdown: '---\nname: Saltmere Warden\n---\n' })).toContain('ref:e1');
   await run('propose_rename', { items: [{ entity: 'ref:e1', name: 'Saltmere Keeper' }] });
   expect(await run('read_entity', { id: 'ref:e1' })).toContain('name: Saltmere Keeper');
   expect((await listChangeSets(world))[0]!.ops.map((op) => op.kind)).toEqual(['entity', 'rename']);
+  await world.close();
+});
+
+it('lists visible maps, filters pins, rounds fractions and tolerates missing or unreadable images', async () => {
+  const { world, entity, hidden, gone, run } = await setup();
+  const doc = await world.createEntity(C.ensureMapType(world.index).id, 'Coast');
+  const id = C.entityMeta(doc).id;
+  const map = doc.getMap('map');
+  const pin = C.newId();
+  for (const entityId of [entity, hidden, gone])
+    map.set('pin:' + (entityId === entity ? pin : C.newId()), { type: 'Point', entityId, coordinates: [0.12349, 0.56789] });
+  const read = async () => JSON.parse(await run('read_map', { map: id }));
+  expect(JSON.parse(await run('list_maps', {}))).toEqual([{ id, name: 'Coast', pins: 1, hasImage: false }]);
+  expect(await read()).toEqual({ id, name: 'Coast', width: null, height: null, pins: [{ pin, entityId: entity, name: 'Velk', x: 0.123, y: 0.568 }] });
+  for (const hash of ['f'.repeat(64), await world.putAsset(Uint8Array.of(1, 2), 'gif')]) {
+    map.set('base', { kind: 'image', hash });
+    expect(await read()).toMatchObject({ width: null, height: null });
+  }
+  const hash = await world.putAsset(Uint8Array.of(71, 73, 70, 56, 57, 97, 3, 0, 4, 0), 'gif');
+  map.set('base', { kind: 'image', hash });
+  expect(await read()).toMatchObject({ width: 3, height: 4 });
+  expect(JSON.parse(await run('list_maps', {}))[0].hasImage).toBe(true);
+  await expect(run('read_map', { map: entity })).rejects.toThrow('Expected a map');
+  await expect(run('read_map', {})).rejects.toThrow('map must be');
+  const restricted = worldTools({ world, visible: e => e.id !== id, propose: { author: 'chat', writer: changeSetWriter(world, 'chat') } });
+  const call = (name: string) => restricted.find(t => t.name === name)!.run({ map: id });
+  expect(await call('list_maps')).toBe('[]');
+  for (const name of ['read_map', 'propose_pins']) await expect(call(name)).rejects.toThrow('no entity');
+  await world.close();
+});
+
+it('proposes one complete pin op, reports item errors and catches duplicates across calls', async () => {
+  const { world, entity, hidden, run } = await setup();
+  const doc = await world.createEntity(C.ensureMapType(world.index).id, 'Coast');
+  const map = C.entityMeta(doc).id;
+  const pin = C.newId();
+  doc.getMap('map').set('pin:' + pin, { type: 'Point', entityId: entity, coordinates: [0, 1] });
+  const propose = (args: object) => run('propose_pins', { map, ...args });
+  const point = { entity, x: 0.2, y: 0.4 };
+  await expect(propose({})).rejects.toThrow('Invalid');
+  await expect(propose({ map: entity, remove: [pin] })).rejects.toThrow('Expected a map');
+  await expect(propose({ add: Array(201).fill(point) })).rejects.toThrow('200');
+  await expect(propose({ add: [{ ...point, entity: hidden }, { ...point, x: -1 }, { ...point, entity: 'ref:e1' }],
+    move: [{ pin, x: Infinity, y: 0 }], remove: [null, 'missing'] })).rejects.toThrow(/add 1.*no entity.*add 2.*between.*add 3.*Unknown reference.*move 1.*remove 1.*remove 2.*Unknown pin/);
+  await expect(propose({ remove: [pin], add: [point, point] })).rejects.toThrow('add 2: Entity already pinned');
+  expect(await listChangeSets(world)).toEqual([]);
+  await run('propose_entity', { type: 'Person', markdown: '---\nname: Mira\n---' });
+  const ref = { ...point, entity: 'ref:e1' };
+  expect(await propose({ add: [ref], move: [{ pin, x: 1, y: 0 }], note: 'Mark Mira' })).toContain('Proposed');
+  await expect(propose({ add: [ref] })).rejects.toThrow('already pinned');
+  await propose({ remove: [pin], add: [point] });
+  const [set] = await listChangeSets(world);
+  expect(set?.note).toBe('Mark Mira');
+  expect(set?.ops).toMatchObject([{ kind: 'entity' }, { kind: 'pins', mapId: map, add: [{ ...ref, pin: expect.stringMatching(/^[a-f0-9-]{36}$/) }],
+    move: [{ pin, x: 1, y: 0 }] }, { remove: [pin], add: [point] }]);
+  expect(C.mapPins(doc)).toEqual([['pin:' + pin, { type: 'Point', entityId: entity, coordinates: [0, 1] }]]);
   await world.close();
 });
