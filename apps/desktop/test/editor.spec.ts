@@ -177,6 +177,8 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await click('South');
     await expect(page.locator('[data-body="GM only"] .tiptap')).toContainText('Hidden harbour');
     await click('Reveal to everyone');
+    // Publishing remounts the page. Select text only after the new editor is ready.
+    await expect(page.getByRole('button', { name: 'Make secret again' })).toBeVisible();
     const privateText = page.locator('[data-body="GM only"] .tiptap');
     await privateText.focus();
     await privateText.press('End');
@@ -466,6 +468,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(page.locator('.pins')).not.toContainText('Orc');
     // A world saved by a newer WorldStack opens read-only: battle maps show but cannot be changed.
     await page.getByTitle('Close world').click();
+    await expect(page.getByText('Create a world', { exact: true })).toBeVisible();
     const file = join(folder.dir, '.worldstack', 'world.sqlite');
     await nodePlatform.fs.copyFile(file, file + '.bak');
     const newer = await WorldStore.open(folder.dir, nodePlatform, { snapshotOnOpen: false });
@@ -650,6 +653,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     // The resumed request carries no new user message: it picks up after the last tool result.
     expect((JSON.parse(bodies[resumeAt]!) as { messages: { role: string }[] }).messages.at(-1)!.role).toBe('tool');
     await page.getByTitle('Close world').click();
+    await expect(page.getByText('Create a world', { exact: true })).toBeVisible();
     // The accepted pin is saved where the GM dropped it.
     const saved = await WorldStore.open(folder.dir, nodePlatform, { snapshotOnOpen: false });
     const pins = await saved.withEntity(starter, (doc) => doc.getMap('map').toJSON() as Record<string, { coordinates?: number[] }>);
@@ -755,6 +759,39 @@ test('GM reveals to one player, previews and ends a session', async ({ page }) =
     await expect(page.locator('[data-body="Recap"]')).toContainText('The bell rang.');
     await click('Journal');
     await expect(page.getByRole('region', { name: 'Journal' })).toContainText('Session 1 · 2026-12-16');
+    await page.getByTitle('New map').click();
+    await page.getByPlaceholder('Map name').fill('Islands');
+    await click('Create map');
+    await named('Map image').setInputFiles('src-tauri/icons/icon.png');
+    await expect(page.locator('.atlas .leaflet-image-layer')).toBeVisible();
+    await page.getByTitle('Map details').click();
+    await click('Reveal to everyone');
+    await expect(page.getByRole('button', { name: 'Make secret again' })).toBeVisible();
+    await page.getByTitle('Close panel').click();
+    await named('Secret pin').check();
+    await named('Place secret pin').selectOption({ label: 'Wren' });
+    await page.locator('.map-view').click();
+    await expect(named('Open Wren')).toBeVisible();
+    await page.locator('.atlas-layers summary').first().click();
+    await named('Draw').selectOption('Fog');
+    const box = (await page.locator('.map-view').boundingBox())!;
+    for (const [x, y] of [[0.56, 0.4], [0.64, 0.4], [0.64, 0.6]] as const)
+      await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+    await click('Finish fog');
+    await named('Reveal to').selectOption({ label: 'mara' });
+    page.once('dialog', d => d.accept());
+    await click('Lift fog');
+    await expect(page.getByText('Fog lifted for mara')).toBeVisible();
+    page.once('dialog', d => d.accept());
+    await click('Reveal');
+    await expect(page.getByText('Feature revealed to mara')).toBeVisible();
+    await named('View as').selectOption({ label: 'mara' });
+    await expect(named('Open Wren')).toBeVisible();
+    await expect(page.locator('.leaflet-fog-pane path')).toHaveCount(0);
+    await named('View as').selectOption({ label: 'Viewer' });
+    await expect(page.locator('.atlas .leaflet-image-layer')).toBeVisible();
+    await expect(named('Open Wren')).toHaveCount(0);
+    await expect(page.locator('.leaflet-fog-pane path')).toHaveAttribute('fill-opacity', '1');
     await page.getByTitle('Close world').click();
     await expect(page.getByText('Create a world', { exact: true })).toBeVisible();
     expect(errors).toEqual([]);
@@ -762,6 +799,165 @@ test('GM reveals to one player, previews and ends a session', async ({ page }) =
     await page.close();
     for (const db of dbs.values()) await db.close().catch(() => {});
     await server.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('interactive atlas tiles, measurements, hidden layers and nested maps', async ({ page }) => {
+  page.setDefaultTimeout(5000);
+  const { root, dbs, errors } = await browserFolder(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  const canvas = page.locator('.atlas .map-view');
+  const layers = page.locator('.atlas-layers');
+  try {
+    await page.goto('/');
+    await page.getByText('Create a world', { exact: true }).click();
+    await page.getByPlaceholder('World name').fill('Atlas test');
+    await click('Choose folder and create');
+    for (const name of ['Port', 'Coast']) {
+      await page.getByTitle('New map').click();
+      await page.getByPlaceholder('Map name').fill(name);
+      await click('Create map');
+      await expect(field('Map image')).toBeVisible();
+    }
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 2304;
+      c.height = 1536;
+      c.getContext('2d')!.fillRect(0, 0, c.width, c.height);
+      return c.toDataURL().split(',')[1]!;
+    });
+    await field('Map image').setInputFiles({ name: 'coast.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    await expect(canvas.locator('.leaflet-tile-loaded').first()).toBeVisible();
+    await layers.locator('summary').first().click();
+    await layers.getByText('Scale and grid', { exact: true }).click();
+    await field('Unit').fill('km');
+    await field('Pixels per unit').fill('10');
+    await field('Grid').selectOption('hex');
+    await click('Apply scale and grid');
+    await expect(canvas.locator('.atlas-grid path')).toHaveAttribute('d', /Z/);
+    await field('Show grid').uncheck();
+    await expect(canvas.locator('.atlas-grid')).toHaveCount(0);
+    await layers.getByText('Scale and grid', { exact: true }).click();
+    const box = (await canvas.boundingBox())!;
+    const place = (x: number, y: number) => page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+    await field('Draw').selectOption('LineString');
+    await field('Speed (km/h)').fill('5');
+    await place(0.55, 0.4);
+    await place(0.7, 0.4);
+    await click('Finish path');
+    await expect(layers).toContainText(/km · [\d.]+ h/);
+    await field('Draw').selectOption('Polygon');
+    await field('Region entity').selectOption({ label: 'Port' });
+    await place(0.52, 0.6);
+    await place(0.65, 0.6);
+    await place(0.65, 0.7);
+    await click('Finish region');
+    await expect(layers.getByText('Region · Port')).toBeVisible();
+    await expect(canvas.locator('path[fill-opacity="0.27"]')).toHaveCount(1);
+    await field('Draw').selectOption('Label');
+    await field('Label text').fill('Lost cave');
+    await field('GM only').check();
+    await place(0.6, 0.5);
+    await click('Finish label');
+    await expect(canvas.getByText('Lost cave')).toBeVisible();
+    await field('Draw').selectOption('Fog');
+    await place(0.5, 0.35);
+    await place(0.6, 0.35);
+    await place(0.6, 0.6);
+    await click('Finish fog');
+    await expect(canvas.locator('.leaflet-fog-pane path')).toHaveCount(1);
+    await layers.locator('summary').first().click();
+    await field('Place public pin').selectOption({ label: 'Port' });
+    await place(0.5, 0.55);
+    await field('Open Port').click();
+    await expect(field('Map image')).toBeVisible();
+    await page.locator('.map-trail').getByRole('button', { name: 'Coast ›' }).click();
+    await expect(canvas.getByText('Lost cave')).toBeVisible();
+    await page.getByTitle('Map details').click();
+    await click('Reveal to everyone');
+    await expect(page.getByText('Make secret again', { exact: true })).toBeVisible();
+    await page.getByTitle('Close panel').click();
+    await page.getByRole('combobox', { name: 'View as' }).selectOption('viewer');
+    await expect(canvas.locator('.leaflet-fog-pane path')).toHaveAttribute('fill-opacity', '1');
+    await expect(canvas.getByText('Lost cave')).toHaveCount(0);
+    await page.getByRole('combobox', { name: 'View as' }).selectOption('gm');
+    await page.locator('nav').getByText('Coast', { exact: true }).click();
+    await layers.locator('summary').first().click();
+    page.on('dialog', dialog => dialog.accept());
+    await click('Lift fog');
+    await click('Reveal');
+    await page.getByRole('combobox', { name: 'View as' }).selectOption('viewer');
+    await expect(canvas.getByText('Lost cave')).toBeVisible();
+    await expect(canvas.locator('.leaflet-fog-pane path')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    for (const db of dbs.values()) await db.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('procedural terrain, brush replay and world biomes', async ({ page }) => {
+  page.setDefaultTimeout(5000);
+  const { root, dbs, errors } = await browserFolder(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
+  try {
+    await page.goto('/');
+    await page.getByText('Create a world', { exact: true }).click();
+    await page.getByPlaceholder('World name').fill('Terrain test');
+    await click('Choose folder and create');
+    await page.getByTitle('New map').click();
+    await page.getByPlaceholder('Map name').fill('Highlands');
+    await click('Create map');
+    await page.getByText('Generate terrain', { exact: true }).click();
+    await page.getByLabel('Seed', { exact: true }).fill('1234');
+    await page.getByLabel('Size', { exact: true }).selectOption('512');
+    await click('Create terrain');
+    const info = page.locator('.terrain-info'),
+      canvas = page.locator('.atlas .map-view');
+    await expect(info).toHaveText('Hover to inspect terrain');
+    await expect(canvas.locator('canvas')).toBeVisible();
+    await page.locator('.terrain-tools summary').first().click();
+    const tools = page.locator('.terrain-tools');
+    await tools.getByLabel('Style').selectOption('Natural');
+    await expect(info).not.toContainText('Computing');
+    await tools.getByLabel('Tool', { exact: true }).selectOption('Raise');
+    await canvas.hover();
+    await expect(info).toContainText('mm/yr');
+    const before = await info.innerText();
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(info).not.toContainText('Computing');
+    await canvas.hover();
+    await expect(info).not.toHaveText(before);
+    await tools.getByText('World biomes', { exact: true }).click();
+    await tools.getByLabel('Biome name 1', { exact: true }).fill('Icefield');
+    await click('Apply to world');
+    await tools.getByLabel('Tool', { exact: true }).selectOption('Biome');
+    await tools.getByLabel('Biome', { exact: true }).selectOption({ label: 'Icefield' });
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await canvas.click();
+    await expect(info).not.toContainText('Computing');
+    await canvas.hover();
+    await expect(info).toContainText('Icefield');
+    // Stroke 32 folds the edits into a second height asset without resetting the editor.
+    const box = (await canvas.boundingBox())!;
+    for (let i = 0; i < 30; i++) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const assets = join(root, 'world', '.worldstack', 'assets');
+    await expect.poll(async () => (await nodePlatform.fs.readdir(assets)).filter(f => f.endsWith('.gz')).length,
+      { timeout: 10000 }).toBe(2);
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await expect(tools.getByLabel('Tool', { exact: true })).toHaveValue('Biome');
+    await page.getByTitle('Close world').click();
+    await click('Open world folder');
+    await page.locator('nav').getByText('Highlands', { exact: true }).click();
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await canvas.hover();
+    await expect(info).toContainText('Icefield');
+    expect(errors).toEqual([]);
+  } finally {
+    for (const db of dbs.values()) await db.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
 });

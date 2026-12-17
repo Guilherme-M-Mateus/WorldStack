@@ -32,7 +32,7 @@ fn sql_value(v: &V) -> ResultV<Sql> {
     })
 }
 impl Storage {
-    fn path(&self, key: &str) -> ResultV<PathBuf> {
+    fn path(&self, key: &str, op: &str) -> ResultV<PathBuf> {
         // The shared rules database (plan 8b) lives in the app's data folder, not in a world.
         if let Some(name) = key.strip_prefix("app/") {
             if name != "rules.sqlite" {
@@ -48,10 +48,32 @@ impl Storage {
             .get(parts.next().unwrap().parse::<usize>()?)
             .ok_or("choose a folder")?
             .clone();
-        if parts.next() != Some(".worldstack") {
-            return Err("outside world".into());
+        let folder = parts.next().ok_or("missing folder")?;
+        // Outside .worldstack only allow the mirror's two-level files and atomic writes.
+        if folder != ".worldstack" {
+            let mut rest = parts.clone();
+            let allowed = match (rest.next(), rest.next()) {
+                (None, None) => matches!(op, "exists" | "mkdir" | "readdir"),
+                (Some(name), None) => {
+                    let file = name.strip_suffix(".tmp").unwrap_or(name);
+                    let valid = if folder == "_types" {
+                        file.ends_with(".yaml")
+                    } else {
+                        file.ends_with(".md") || file.ends_with(".map.json")
+                    };
+                    valid && if name == file {
+                        matches!(op, "exists" | "readFile" | "remove" | "mirrorTarget")
+                    } else {
+                        matches!(op, "writeFile" | "rename")
+                    }
+                }
+                _ => false,
+            };
+            if !allowed || folder.starts_with('.') {
+                return Err("outside world".into());
+            }
         }
-        for part in std::iter::once(".worldstack").chain(parts) {
+        for part in std::iter::once(folder).chain(parts) {
             if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':']) {
                 return Err("invalid world path".into());
             }
@@ -65,7 +87,7 @@ impl Storage {
         Ok(path)
     }
     fn call(&mut self, op: &str, key: &str, args: &[V]) -> ResultV {
-        let path = self.path(key)?;
+        let path = self.path(key, op)?;
         let first = args.first().unwrap_or(&V::Null);
         let text = first.as_str().unwrap_or_default();
         match op {
@@ -80,12 +102,22 @@ impl Storage {
             "readFile" => return Ok(json!(fs::read(path)?)),
             "writeFile" => fs::write(path, bytes(first)?)?,
             "copyFile" => {
-                fs::copy(path, self.path(text)?)?;
+                fs::copy(path, self.path(text, "copyFile")?)?;
             }
-            "rename" => fs::rename(path, self.path(text)?)?,
+            "rename" => {
+                let target = if key.split('/').nth(1) == Some(".worldstack") {
+                    self.path(text, "internal")?
+                } else {
+                    if key.strip_suffix(".tmp") != Some(text) {
+                        return Err("invalid mirror rename".into());
+                    }
+                    self.path(text, "mirrorTarget")?
+                };
+                fs::rename(path, target)?;
+            }
             "remove" => {
                 if path.try_exists()? {
-                    if path.is_dir() {
+                    if path.is_dir() && key.split('/').nth(1) == Some(".worldstack") {
                         fs::remove_dir_all(path)?
                     } else {
                         fs::remove_file(path)?
@@ -114,7 +146,7 @@ impl Storage {
                         .strip_prefix("VACUUM INTO '")
                         .and_then(|s| s.strip_suffix('\''))
                     {
-                        let dest = self.path(target)?;
+                        let dest = self.path(target, "internal")?;
                         if dest.parent() != Some(&path.parent().unwrap().join("snapshots")) {
                             return Err("invalid snapshot".into());
                         }
@@ -199,7 +231,17 @@ fn persistence_and_locking() -> ResultV<()> {
     s.call("exec", "app/rules.sqlite", &[json!("CREATE TABLE t(a); CREATE VIRTUAL TABLE f USING fts5(b)")])?;
     s.call("close", "app/rules.sqlite", &[])?;
     assert!(s.call("open", "app/other.sqlite", &[]).is_err());
-    assert!(s.path("0/.worldstack/../other").is_err());
+    assert!(s.path("0/.worldstack/../other", "exists").is_err());
+    s.call("mkdir", "0/Map", &[])?;
+    let sidecar = "0/Map/Coast.map.json";
+    let tmp = format!("{sidecar}.tmp");
+    s.call("writeFile", &tmp, &[json!([123, 125])])?;
+    assert!(s.call("rename", &tmp, &[json!("0/Map/Other.md")]).is_err());
+    s.call("rename", &tmp, &[json!(sidecar)])?;
+    assert_eq!(s.call("readFile", sidecar, &[])?, json!([123, 125]));
+    assert!(s.call("remove", "0/Map", &[]).is_err());
+    assert!(s.path("0/Other/dir/x.md", "readFile").is_err());
+    assert!(s.path("0/Map/x.sqlite", "readFile").is_err());
     s.call("mkdir", "0/.worldstack/snapshots", &[])?;
     s.call("open", key, &[])?;
     s.call("exec",key,&[json!("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; CREATE VIRTUAL TABLE search USING fts5(name); CREATE TABLE edits(data BLOB,n INTEGER); BEGIN")])?;

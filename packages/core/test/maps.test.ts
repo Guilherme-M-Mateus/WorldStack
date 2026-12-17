@@ -48,3 +48,45 @@ it('validates pin ranges and splits a pin when it moves', async () => {
   expect(at(9)).toEqual([[0.5, 0.5]]);
   expect(at(10)).toEqual([[0.1, 0.2]]);
 });
+
+it('validates map layers and keeps private features and lifted fog scoped to the recipient and map', async () => {
+  const C = await import('../src/index.js');
+  const index = new Y.Doc();
+  initWorld(index, { name: 'Marches' });
+  const { entry, doc } = createEntity(index, ensureMapType(index).id, 'Coast');
+  const gm = new Y.Doc(), known = new Y.Doc();
+  const key = 'shape:' + newId(), fog = 'shape:' + newId();
+  const coordinates = [[0, 0], [1, 0], [1, 1]];
+  const region = { type: 'Polygon', entityId: 'port', coordinates, color: '#123abc' };
+  gm.getMap('map').set(key, region);
+  doc.getMap('map').set(fog, { type: 'Fog', coordinates });
+  expect(C.checkGmDoc(gm)).toEqual([]);
+  expect(C.checkEntityDoc(doc, entry.id)).toEqual([]);
+  expect(C.mapFeatures(doc, gm).size).toBe(2);
+  expect(C.mapFeatures(doc).has(key)).toBe(false);
+  known.getMap('maps').set(entry.id + '/' + key, region);
+  known.getMap('maps').set(entry.id + '/' + fog, 'lifted');
+  expect([...C.mapFeatures(doc, undefined, known)]).toEqual([[key, region]]);
+  expect([...C.mapFeatures(doc, undefined, new Y.Doc()).keys()]).toEqual([fog]);
+  expect(C.mapFeatures(createEntity(index, entry.typeId, 'Other').doc, undefined, known).size).toBe(0);
+  expect(C.pathLength([[0, 0], [1, 1], [1, 0]], 300, 400, 10)).toBe(90);
+  for (const bad of [{ ...region, coordinates: [[1, 2]] }, { ...region, secret: true },
+    { ...region, color: 'red' }, { type: 'LineString', coordinates, speed: -1, color: '#123456' }]) {
+    doc.getMap('map').set(key, bad);
+    expect(checkEntityDoc(doc, entry.id)).toContain('Invalid public map feature');
+  }
+});
+
+it('validates every tile level before exposing its asset hashes', async () => {
+  const C = await import('../src/index.js');
+  const index = new Y.Doc();
+  initWorld(index, { name: 'Marches' });
+  const type = ensureMapType(index);
+  const { doc } = createEntity(index, type.id, 'Coast');
+  const tiles = { width: 2049, height: 512, hashes: [5, 3, 2, 1].map(n => Array(n).fill(String(n).repeat(64))) };
+  const base = { kind: 'image', hash: 'a'.repeat(64), tiles };
+  doc.getMap('map').set('base', base);
+  expect(imageHashes(doc, type)).toEqual(new Set([base.hash, ...tiles.hashes.flat()]));
+  expect(C.isMapBase({ ...base, tiles: { ...tiles, width: Infinity } })).toBe(false);
+  expect(C.isMapBase({ ...base, tiles: { ...tiles, hashes: [] } })).toBe(false);
+});

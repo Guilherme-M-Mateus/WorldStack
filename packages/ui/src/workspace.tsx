@@ -138,6 +138,7 @@ function WorkspaceView(props: Viewing) {
   const layout = small ? 'Compact' : mode;
   const [nav, toggleNav] = useState(layout === 'Normal');
   const [links, toggleLinks] = useState(true);
+  const [trail, setTrail] = useState<string[]>([]);
   const [selectedMap, setMap] = useState('');
   const [battles, setBattles] = useState<C.BattleMap[]>([]);
   const [battle, setBattle] = useState('');
@@ -268,7 +269,9 @@ function WorkspaceView(props: Viewing) {
     if (!document.startViewTransition) return change();
     document.startViewTransition(() => flushSync(change));
   }
-  function selectMap(id: string) {
+  function selectMap(id: string, path: string[] = []) {
+    const back = path.indexOf(id);
+    setTrail(back < 0 ? path : path.slice(0, back));
     setBattle('');
     setDest('');
     setMap(id);
@@ -718,16 +721,19 @@ function WorkspaceView(props: Viewing) {
           <BattleMapView key={active.id} ctx={ctx} map={active} save={saveBattle} remove={() => removeBattle(active)} />
         ) : map ? (
           <>
-            <Page key={map.id+String(!!C.getEntry(world.index,map.id))} entry={map} ctx={ctx} dismiss={dismiss} links={false} canvas />
-            <button
-              data-entity={map.id}
-              className="floating map-name"
-              title="Map details"
-              onClick={() => openPage(map.id)}
-            >
-              <Icon name="map" />
-              {map.name}
-            </button>
+            <Page key={map.id+String(!!C.getEntry(world.index,map.id))} entry={map} ctx={{ ...ctx, visit: (id) =>
+              maps.some(e => e.id === id) ? selectMap(id, [...trail, map.id]) : visit(id)
+            }} dismiss={dismiss} links={false} canvas />
+            <div className="floating map-name map-trail" role="group" aria-label="Map breadcrumbs">
+              {trail.map(id => {
+                const parent = maps.find(e => e.id === id);
+                return parent && <button key={id} onClick={() => selectMap(id, trail)}>{parent.name} ›</button>;
+              })}
+              <button data-entity={map.id} title="Map details" onClick={() => openPage(map.id)}>
+                <Icon name="map" />
+                {map.name}
+              </button>
+            </div>
           </>
         ) : (
           <div className="empty">
@@ -829,9 +835,11 @@ function WorkspaceView(props: Viewing) {
                   role="menuitem"
                   onClick={() =>
                     run(async () => {
-                      const data = (await world.entity(map.id)).getMap<C.MapPin>('map');
-                      if (can() && menu.pin && data.get(menu.pin)?.entityId === subject.id)
-                        data.delete(menu.pin);
+                      if (!menu.pin || !can()) return;
+                      const gm = await world.named('entity/' + map.id + '/gm');
+                      const source = gm.getMap('map').has(menu.pin) ? gm : await world.entity(map.id);
+                      const data = source.getMap<C.MapPin>('map');
+                      if (can() && data.get(menu.pin)?.entityId === subject.id) data.delete(menu.pin);
                     })
                   }
                 >

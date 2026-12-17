@@ -8,7 +8,7 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 
 - Specs: `foundation-design.md` (architecture, storage, sync, data safety), `features-design.md` (§T in-world time, §A roles/secrets, §B sessions, §C–§F later modules), `visual-design.md` (Illuminated Codex look).
 
-## Where it stands (2026-12-15)
+## Where it stands (2026-12-16)
 
 | Plan | Package | State |
 |---|---|---|
@@ -21,8 +21,8 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 | 5c Sync client | `packages/sync-client`, storage, server | merged in PR #7 |
 | **5d Packaging (entry point, Docker, Caddy)** | `apps/server` | implemented |
 | 6 UI + desktop shell (with the time slider) | `packages/ui`, `apps/desktop` | [local implementation](../apps/desktop/README.md) |
-| **6.5a Interactive maps (in progress)** | [Features §C](superpowers/specs/2026-12-14-worldstack-features-design.md#c-maps-phase-2) | Public image bases and linked pins, see [desktop usage](../apps/desktop/README.md#interactive-maps) |
-| **6.5b Procedural terrain** | [Features §D](superpowers/specs/2026-12-14-worldstack-features-design.md#d-terrain-generator-phase-2) | design only |
+| **6.5a Interactive maps** | [Features §C](superpowers/specs/2026-12-14-worldstack-features-design.md#c-maps-phase-2) | Implemented with tiles, scale, grids, layers, nested maps and reveals. See [desktop usage](../apps/desktop/README.md#interactive-maps) |
+| **6.5b Procedural terrain** | [Features §D](superpowers/specs/2026-12-14-worldstack-features-design.md#d-terrain-generator-phase-2) | Implemented in core and the desktop map editor. See [terrain usage](../apps/desktop/README.md#procedural-terrain) |
 | **7 Markdown mirror** | [Plan 7](superpowers/plans/2026-12-15-plan-7-markdown-mirror.md): `packages/core` (markdown, mirror), `packages/storage` (Mirror, layout v3), `packages/ui` | implemented; unit tests and desktop e2e (browser and native) pass. Types YAML is written only |
 | 8 AI | [Plan 8 design](superpowers/specs/2026-12-15-plan-8-ai-assistant-design.md): [8a core](superpowers/plans/2026-12-15-plan-8a-ai-core.md) (`packages/ai`, storage layout v5, desktop `ai.rs`/`mcp.rs`, `packages/ui` assistant), [8b rules knowledge base](superpowers/plans/2026-12-15-plan-8b-rules-knowledge-base.md) (Open5e, shared `rules.sqlite`, desktop `open5e.rs`), [8c table assistant](superpowers/plans/2026-12-15-plan-8c-table-assistant.md) (`packages/ai/src/table`, `packages/ui/src/table.tsx`) | 8a, 8b and 8c implemented, [usage](../apps/desktop/README.md#assistant). Kept NPCs start secret. Before release: check SRD 5.1/5.2 attribution text against the SRD PDFs and have the OGL 1.0a handling reviewed. [8d assistant tools](superpowers/plans/2026-12-16-plan-8d-assistant-tools.md): implemented (change sets, map pins, vision, chat formatting). |
 | 9 Table features | [Plan 9](superpowers/plans/2026-12-16-plan-9-table-features.md): 9a secrets and reveals, 9b sessions, Run and Journal, 9c player characters and notes | 9a, 9b and 9c implemented, see [usage](../apps/desktop/README.md#player-characters-and-notes). Desktop e2e includes a browser walk against a temporary synced server (GM reveal, View as, session end). Manual checks still open: a second signed-in player, ownership loss while editing, notes withdrawal, sync reconnect and date advancement |
@@ -30,11 +30,13 @@ An open-source worldbuilding suite for tabletop GMs: a Tauri + React desktop app
 
 The desktop includes the [Character and Location updates](../apps/desktop/README.md#character-and-location-fields), including multiclass characters, galleries, stats, HP, inventory, relationships, custom statuses, ruler restrictions and map links. Existing worlds opt in per type. Map pins resolve public portraits and gallery images at the viewing date.
 
-Map bases and pins live in the public entity document’s Yjs `map` root. Image hashes use the existing server and client image permissions. Keep secrets out of that root. Protected layers need a separately authorized GM document and recipient-specific reveals before they can ship. Next for 6.5a are large-image tiling, scale and grids, then the remaining layers and nested navigation. Sidecars belong to Plan 7.
+The public entity’s Yjs `map` root holds the image and tile hashes, settings, pins, regions, paths, labels and fog masks. Plan 7 sidecars round-trip those values. Plan 9’s protected `entity/<id>/gm` document holds secret features in its own `map` root. Recipient snapshots and lifted mask IDs live in the player's `known/<userId>` document under `maps`. Fog masks are visual only. Keep secret content out of the base image and public layers. Deploy server and clients together for validation and tile access.
+
+Terrain v1 runs in a CPU worker. Preserve the v1 pipeline and fixed render hash when adding versions. The gzip asset contains little-endian 16-bit heights and a byte per cell for explicit biome paint. Climate, drainage and biome classifications are computed locally. Brush edits use the entity’s Yjs `strokes` array. After 32 new strokes local worlds fold them into the base. Synced worlds keep the original and the log (up to 16,384 strokes) and use a checkpoint asset only if its prefix digest still matches, so late concurrent edits survive. The biome table lives in world index metadata. Deploy clients and server together for the new validation rules.
 
 The agreed order as of 2026-12-15 brings Phase 2 forward between Plans 6 and 7. Start with the map editor so generated terrain can use the same base layer, scale, grid and entity links. Keep existing plan numbers for the remaining work.
 
-Tests at this point: core 350, storage 106, ai 87, server 104, sync-client 29 (`pnpm typecheck && pnpm test` from the root).
+Tests at this point: core 370, storage 113, ai 88, server 105, sync-client 31 (`pnpm typecheck && pnpm test` from the root).
 
 ## Plan 5c — sync client
 

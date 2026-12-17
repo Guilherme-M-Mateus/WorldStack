@@ -119,7 +119,7 @@ async function changePins(store: Store, op: Extract<Op, { kind: 'pins' }>, refs:
     if (state === 'move') diff.push({ op: ' ', text: `~ move ${name} to ${x}, ${y}` });
     if (state === 'remove') diff.push({ op: '-', text: `pin ${name}` });
   }
-  return { title, stale: false, problems, diff, map: { mapId, hash: C.isMapBase(base) ? base.hash : null, pins } };
+  return { title, stale: false, problems, diff, map: { mapId, hash: C.isMapBase(base) && base.kind === 'image' ? base.hash : null, pins } };
 }
 
 export async function execute(store: Store, op: Op, refs: Map<string, string>): Promise<string[]> {

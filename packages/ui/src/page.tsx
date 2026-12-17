@@ -99,9 +99,9 @@ export function Page({
       const value = visibleValue(f);
       return Array.isArray(value) ? value : [];
     });
-  const pins = C.mapPins(doc);
-  if (canvas) return <Atlas {...data} pins={pins} />;
-  for (const [, pin] of pins) outgoing.push(pin.entityId);
+  if (canvas) return <Atlas {...data} gm={gm} />;
+  if (typeId === C.MAP_TYPE) for (const feature of C.mapFeatures(doc, gm, ctx.view.known).values())
+    if ('entityId' in feature) outgoing.push(feature.entityId);
   function mentions(node: unknown) {
     if (!(node instanceof XmlElement)) return;
     const target = node.getAttribute('entityId');

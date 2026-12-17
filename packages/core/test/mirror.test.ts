@@ -233,6 +233,25 @@ describe('map sidecars', () => {
     expect(() => parseMapSidecar('{nope')).toThrow(MirrorParseError);
   });
 
+  it('round-trips grid and shape edits without overwriting concurrent additions', () => {
+    const { index, map } = mapWorld();
+    const ctx = mirrorContext(index);
+    const key = 'shape:019b0000-0000-7000-8000-000000000001';
+    const settings = { pixels: 25, unit: 'km', grid: 'square', size: 2, x: -3, y: 1 };
+    const label = { type: 'Label', text: 'Port', coordinates: [0.2, 0.3], color: '#334455' };
+    const original = parseMapSidecar(mapSidecar(ctx, map.doc));
+    const file = { ...original, settings, shapes: { [key]: label } };
+    expect(applyMapSidecar(ctx, map.doc, original, file)).toEqual([]);
+    expect(parseMapSidecar(mapSidecar(ctx, map.doc))).toEqual(file);
+    const data = map.doc.getMap('map');
+    data.set(key.slice(0, -1) + '2', label);
+    expect(applyMapSidecar(ctx, map.doc, file, { ...file, settings: { ...settings, pixels: 0 }, shapes: {} }))
+      .toEqual(['Invalid map scale or grid']);
+    expect(data.get('settings')).toEqual(settings);
+    expect(data.has(key)).toBe(false);
+    expect(data.has(key.slice(0, -1) + '2')).toBe(true);
+  });
+
   it('applies moved, added and deleted pins', () => {
     const { index, map, aria } = mapWorld();
     const ctx = mirrorContext(index);

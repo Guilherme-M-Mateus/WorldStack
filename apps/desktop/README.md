@@ -38,7 +38,25 @@ For existing starter worlds, open **Types**, select the type to update and choos
 
 Choose **Add map** or the **+** beside Maps, name the map and upload a PNG, JPEG or WebP up to 16 MiB. Choose an existing entity under **Place public pin**, then click the image. Select a map in the sidebar. Click a pin or an entity name to open the details panel. Click the map name on the canvas to edit its page. Use the expand buttons for a fullscreen view of the map or panel and Escape to return. Drag to pan, scroll to zoom and use **Fit map** to reset the view. Pins use the first public single-image field with a picture at the viewed date, then the first public gallery image, then the type icon. Changing dates keeps unchanged portraits in place. Drag a pin to reposition it. Right-click a pin to remove it without deleting the entity. Right-click an entity, tab or map for options including **Move to trash**. Restore deleted entries from **Settings → Trash**.
 
-Images and pins are public to world members. Use only images suitable for all players. The first map in an existing world upgrades it to schema 2. Update the sync server and clients together before creating a map. Older clients open newer schemas read-only.
+A pin or region linked to another Map opens it. Use the breadcrumbs to go back. New uploads larger than 2,048 pixels on either side are tiled at multiple zoom levels. The original stays available for thumbnails and the assistant. The image limit is 128 megapixels and 65,536 pixels per side.
+
+Open **Layers & scale** to set pixels per unit, choose miles, km or a custom unit, and align a square or pointy-top hex grid. Cell size uses map units and offsets use image pixels. **Show grid** only changes your view. For example, at 10 pixels per km a 5 km cell spans 50 pixels.
+
+Under **Draw**, choose a region, path, label or fog. Click the image to add points, then finish the feature. Regions need a linked entity and three points. Paths show distance and, with an optional speed in units per hour, journey time. Labels take one click. Use **Undo point** to correct a position or close the panel to cancel.
+
+Use **Secret pin** or **GM only** before placing a secret. **Fog is a visual mask.** Players with access to the map receive its image and public features, including those beneath fog. Keep spoilers off the base image. **Lift fog** clears one polygon. **Reveal** shares a secret feature. Both default to everyone. In a synced world choose a player under **Reveal to** first to share only with them. Publish the map and share any linked entity first. Player snapshots stay fixed until you use **Update reveal**. Players can keep previously shared copies.
+
+Update the server and clients together before using new layers. The Markdown mirror stores public scale, grid, shapes and pins in the map’s `.map.json` sidecar. GM-only features and individual reveals stay out of the sidecar.
+
+## Procedural terrain
+
+On an empty map, open **Generate terrain**. Choose a template or use **Sketch** to paint land and erase sea. Set a seed, size, roughness, sea level and latitude range. Enable hydraulic erosion for more weathered slopes. **Create terrain** saves the result as the map base. Keep the same seed, settings and sketch to reproduce it.
+
+Open **Terrain** to switch between Atlas and Natural styling. Hover to inspect elevation, biome, temperature and annual rainfall. Use **Layers & scale** for the grid and measurements. Wind, temperature and humidity change the whole map. **World biomes** changes the names, colors and climate thresholds across all terrain maps in this world.
+
+Use **Raise**, **Lower**, **Smooth**, **Flatten** or **Roughen** to sculpt. Flatten samples the first point. **Biome** overrides the climate classification on land and **Clear biome** restores it. Release the pointer to recompute rivers, lakes and climate. Return to **Explore** or close Terrain to pan. To keep a river or lake as a public map feature, select **Promote**, choose an entity and click the water. A river follows the channel downstream from the click. The feature takes the entity’s name and keeps its geometry through later terrain edits.
+
+Everyone who can see a map can access its terrain, including areas under fog. The map sidecar includes the base asset reference, climate settings and brush strokes. Keep the world assets with it. AI image inspection and nested-map picture previews require an uploaded image.
 
 ## Battle maps
 
