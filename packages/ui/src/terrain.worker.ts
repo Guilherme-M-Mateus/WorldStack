@@ -1,35 +1,25 @@
-import { generate, pack, unpack, replay, derive, render } from '@worldstack/core/terrain-v1';
-import type { TerrainParams, Climate, Biome, Stroke } from '@worldstack/core';
+import { buildGrid, derive, generateHeights, packHeights, render, unpackHeights } from '@worldstack/core/geo';
+import type { Climate, Edit, TerrainParams } from '@worldstack/core';
 
 type Job =
-  | { params: TerrainParams; sketch?: Uint8Array }
-  | {
-      params: TerrainParams;
-      bytes: Uint8Array;
-      strokes: Stroke[];
-      climate: Climate;
-      table: Biome[];
-      atlas: boolean;
-      compact: boolean;
-    };
+  | { params: TerrainParams }
+  | { params: TerrainParams; bytes: Uint8Array; edits: Edit[]; climate: Climate };
+
 self.onmessage = async ({ data: job }: MessageEvent<Job>) => {
   try {
     if (!('bytes' in job)) {
-      self.postMessage({ asset: await pack(generate(job.params, job.sketch)) });
+      self.postMessage({ asset: await packHeights(generateHeights(job.params)) });
       return;
     }
-    const w = job.params.width;
-    const field = replay(await unpack(job.bytes, w), w, job.strokes);
-    const asset = job.compact ? await pack(field) : undefined;
-    const t = derive(field, job.params, job.climate, job.table);
-    const pixels = render(t, w, job.table, job.atlas);
-    const result = { t, pixels, asset };
-    self.postMessage(result, {
-      transfer: [
-        pixels.buffer,
-        ...Object.values(t).flatMap((a) => (typeof a === 'number' ? [] : [a.buffer])),
-      ],
-    });
+    const g = buildGrid(job.params.seed, job.params.cells);
+    const w = derive(job.params, await unpackHeights(job.bytes, g.n), job.edits, job.climate, g);
+    const layers = render(w);
+    // The grid and per-cell fields go back for hover and tools; the main thread never re-derives.
+    const { plates: _, icons: __, ...world } = w;
+    const buffers = [...Object.values(g), ...Object.values(world)].flatMap((a) =>
+      ArrayBuffer.isView(a) ? [a.buffer as ArrayBuffer] : [],
+    );
+    self.postMessage({ layers, world }, { transfer: buffers });
   } catch (e) {
     self.postMessage({ error: String(e) });
   }

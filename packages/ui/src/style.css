@@ -1694,9 +1694,21 @@ dialog[open]::backdrop {
 .terrain-create label { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; }
 .terrain-create input, .terrain-create select { margin: 0; width: 52%; }
 .terrain-create input[type=checkbox] { width: auto; }
-.terrain-create canvas { width: 100%; background: #537f94; touch-action: none; cursor: crosshair; }
 .terrain-tools { right: 12px; left: auto; top: 90px; }
 .terrain-tools label { margin: 7px 0; }
 .terrain-tools .row { margin: 4px 0; gap: 3px; }
 .terrain-tools .row input[type=number] { width: 58px; }
 .terrain-info { bottom: 76px; left: 10px; padding: 6px 10px; max-width: 70%; }
+
+/* Terrain v2 live layers (claims, brush). The static map is an SVG image styled by world-art/world.css. */
+.world-map { pointer-events: none; }
+.world-map { --ink-map: #3b3026; --halo: #f1e6c8; }
+.world-map.natural { --ink-map: #2b3127; --halo: #e8eddc; }
+.world-map .claim { fill-opacity: .22; }
+.world-map .claim-border { fill: none; stroke: var(--ink-map); stroke-width: 2; stroke-dasharray: 5 2 1 2; stroke-linecap: round; }
+.world-map .claim-name { font-family: 'Cinzel Variable', serif; font-weight: 650; letter-spacing: .08em; dominant-baseline: middle; text-anchor: middle; paint-order: stroke; stroke: var(--halo); stroke-width: 3; }
+.world-map .brush path { fill: #ffffff; fill-opacity: .25; stroke: #1d1d1d; stroke-width: .8; stroke-dasharray: 2 2; }
+.world-map .claim-border, .world-map .brush path { vector-effect: non-scaling-stroke; }
+.terrain-tools .claims { border: 1px solid var(--border); padding: 6px 8px; margin: 8px 0; }
+.terrain-tools .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.terrain-tools p { max-width: 250px; }

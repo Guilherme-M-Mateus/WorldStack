@@ -72,7 +72,17 @@ export type MapShape =
   | { type: 'LineString'; entityId?: string; coordinates: MapPoint[]; speed?: number; color: string }
   | { type: 'Label'; coordinates: MapPoint; text: string; color: string }
   | { type: 'Fog'; coordinates: MapPoint[] };
-export type MapFeature = MapPin | MapShape;
+/** Territory a faction or person holds over terrain cells, optionally limited to a date range like pins. */
+export type MapClaim = { type: 'Claim'; entityId: string; cells: number[]; color: string; from?: Bound; to?: Bound };
+export type MapFeature = MapPin | MapShape | MapClaim;
+
+export function isMapClaim(value: unknown): value is MapClaim {
+  const c = value as MapClaim;
+  return c?.type === 'Claim' && keys(c, 'type entityId cells color from to') && typeof c.entityId === 'string'
+    && !!c.entityId && c.entityId.length <= 100 && typeof c.color === 'string' && /^#[a-f0-9]{6}$/i.test(c.color)
+    && Array.isArray(c.cells) && c.cells.length <= 40000 && c.cells.every(n => Number.isInteger(n) && n >= 0 && n < 40000)
+    && (c.from === undefined || isBound(c.from)) && (c.to === undefined || isBound(c.to));
+}
 
 const keys = (v: object, allowed: string) => Object.keys(v).every(k => allowed.split(' ').includes(k));
 const positive = (n: unknown) => typeof n === 'number' && n >= 0.000001 && n <= 1e9;
@@ -101,6 +111,7 @@ export function isMapShape(value: unknown): value is MapShape {
 }
 
 export function isMapFeature(key: string, value: unknown): value is MapFeature {
+  if (/^claim:[a-f0-9-]{36}$/.test(key)) return isMapClaim(value);
   return /^pin:[a-f0-9-]{36}$/.test(key) ? isMapPin(value) : /^shape:[a-f0-9-]{36}$/.test(key) && isMapShape(value);
 }
 

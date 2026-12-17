@@ -130,7 +130,7 @@ function buildTools(a: WorldAccess, state: { current?: ChangeSet }, view?: Table
       });
       return {
         hash: C.isMapBase(base) && base.kind === 'image' ? base.hash : null,
-        terrain: C.isTerrain(base) ? { width: base.width, height: base.width / 2 } : null,
+        terrain: C.isTerrain(base) ? { width: 2048, height: 1024 } : null, // terrain v2 canvas (geo W × H)
         pins,
       };
     });

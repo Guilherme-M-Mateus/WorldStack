@@ -1,4 +1,3 @@
-import { isCheckpoint } from './terrain.js';
 import { MAP_TYPE, isMapBase } from './maps.js';
 import * as Y from 'yjs';
 import { ValidationError, newId } from './schema.js';
@@ -280,8 +279,6 @@ export function imageHashes(doc: Y.Doc, type: TypeDef | undefined): Set<string> 
     const base = doc.getMap('map').get('base');
     if (isMapBase(base)) {
       hashes.add(base.hash);
-      const checkpoint=doc.getMap('map').get('checkpoint');
-      if(base.kind==='terrain' && isCheckpoint(checkpoint)) hashes.add(checkpoint.hash);
       for (const level of base.tiles?.hashes ?? []) for (const hash of level) hashes.add(hash);
     }
   }

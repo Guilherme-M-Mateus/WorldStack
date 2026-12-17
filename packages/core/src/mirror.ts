@@ -1,4 +1,4 @@
-import { isClimate, isStroke, isTerrain, strokeLimit } from './terrain.js';
+import { editLimit, isClimate, isEdit, isTerrain } from './terrain.js';
 import * as Y from 'yjs';
 import { parse, stringify } from 'yaml';
 import { formatDate } from './calendar.js';
@@ -6,7 +6,7 @@ import { defaultCalendar } from './calendars.js';
 import { isWorldDate } from './dates.js';
 import type { WorldDate } from './dates.js';
 import { entityBody, entityMeta, getFieldValues, listEntries, setExistence, setField } from './entity.js';
-import { MAP_TYPE, isMapBase, isMapPin, mapPins, isMapShape, isMapSettings } from './maps.js';
+import { MAP_TYPE, isMapBase, isMapFeature, isMapPin, mapPins, isMapSettings } from './maps.js';
 import type { MapPin } from './maps.js';
 import { bodyChunks, bodyToMarkdown, markdownChunks } from './markdown.js';
 import type { MarkdownContext } from './markdown.js';
@@ -380,7 +380,8 @@ export function mapSidecar(ctx: MirrorContext, doc: Y.Doc): string {
   const base = doc.share.has('map') ? doc.getMap('map').get('base') : undefined;
   const pins = mapPins(doc).map(([key, { coordinates, entityId, from, to }]) => ({ id: key.slice(4), at: coordinates, entity: `[[${ctx.ref(entityId)}]]`, from, to }));
   const map = doc.getMap('map');
-  const shapes = Object.fromEntries([...map].filter(([, value]) => isMapShape(value)));
+  // Shapes and claims, keyed by feature id.
+  const shapes = Object.fromEntries([...map].filter(([key, value]) => !key.startsWith('pin:') && isMapFeature(key, value)));
   return JSON.stringify({ base: isMapBase(base) ? base : null, pins, settings: map.get('settings'),
     climate: map.get('climate'), strokes: isTerrain(base) ? doc.getArray('strokes').toArray() : undefined,
     shapes: Object.keys(shapes).length ? shapes : undefined }, null, 2) + '\n';
@@ -413,7 +414,7 @@ export function applyMapSidecar(ctx: MirrorContext, doc: Y.Doc, base: MapFile | 
       const ops = theirs.strokes ?? [];
       const log = doc.getArray('strokes');
       if (theirs.base !== null && !isMapBase(theirs.base)) problems.push('base: expected an image, terrain or null');
-      else if (!Array.isArray(ops) || ops.length > strokeLimit || !ops.every(isStroke) || (ops.length && !isTerrain(theirs.base)))
+      else if (!Array.isArray(ops) || ops.length > editLimit || !ops.every(isEdit) || (ops.length && !isTerrain(theirs.base)))
         problems.push('Invalid terrain strokes');
       else if ((isTerrain(was.base) || isTerrain(map.get('base'))) &&
         (!sameValue(was.base, map.get('base')) || !sameValue(was.strokes ?? [], log.toArray())))
@@ -437,11 +438,11 @@ export function applyMapSidecar(ctx: MirrorContext, doc: Y.Doc, base: MapFile | 
       else problems.push('Invalid map scale or grid');
     }
     for (const [key, shape] of Object.entries(theirs.shapes ?? {})) {
-      if (!/^shape:[a-f0-9-]{36}$/.test(key) || !isMapShape(shape)) problems.push('Invalid shape: ' + key);
+      if (key.startsWith('pin:') || !isMapFeature(key, shape)) problems.push('Invalid shape: ' + key);
       else if (!sameValue(was.shapes?.[key], shape)) map.set(key, shape);
     }
     for (const key of Object.keys(was.shapes ?? {}))
-      if (/^shape:[a-f0-9-]{36}$/.test(key) && !Object.hasOwn(theirs.shapes ?? {}, key)) map.delete(key);
+      if (/^(shape|claim):[a-f0-9-]{36}$/.test(key) && !Object.hasOwn(theirs.shapes ?? {}, key)) map.delete(key);
     const kept = new Set<string>();
     for (const raw of theirs.pins) {
       if (!isObj(raw)) {
