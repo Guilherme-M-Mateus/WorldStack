@@ -205,7 +205,7 @@ export function MapLayers({ ctx, doc, gm, view, features, placing, setDrawing }:
   }
   function describe(f: C.MapFeature) {
     if ('entityId' in f)
-      return (f.type === 'Point' ? 'Pin · ' : f.type === 'LineString' ? 'Path · ' : 'Region · ') + (byId.get(f.entityId)?.name ?? 'Unavailable');
+      return ({ Point: 'Pin · ', LineString: 'Path · ', Polygon: 'Region · ', Claim: 'Claim · ' })[f.type] + (byId.get(f.entityId)?.name ?? 'Unavailable');
     if (f.type === 'Label') return f.text;
     if (f.type === 'Fog') return 'Fog';
     const distance = C.pathLength(f.coordinates, width, height, settings.pixels);
@@ -221,7 +221,7 @@ export function MapLayers({ ctx, doc, gm, view, features, placing, setDrawing }:
     pane.style.zIndex = '680';
     pane.style.pointerEvents = manager ? 'none' : 'auto';
     for (const f of features.values()) {
-      if (f.type === 'Point') continue;
+      if (f.type === 'Point' || f.type === 'Claim') continue; // claims draw in the terrain layer
       if (f.type === 'Fog') {
         L.polygon(f.coordinates.map(project), {
           pane: 'fog',

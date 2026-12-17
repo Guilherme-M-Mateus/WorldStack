@@ -1,0 +1,28 @@
+/* Styles inside the static world SVG image (it cannot see the page's CSS). No blend modes: they made panning re-raster slowly. */
+.world-map { --sea: #a9c2c0; --ink-map: #3b3026; --halo: #f1e6c8; --river: #5c8ea0; --lake: #b9d0cc; }
+.world-map.natural { --sea: #4f7f92; --ink-map: #2b3127; --halo: #e8eddc; --river: #3f7896; --lake: #5d93a6; }
+.world-map .sea { fill: var(--sea); }
+.world-map .depth { fill: #eef5f1; fill-opacity: .1; } /* stacked bands: shallow water near the coast is lightest */
+.world-map .ripple { fill: none; stroke: var(--ink-map); stroke-opacity: .09; stroke-linejoin: round; }
+.world-map .ripple.r1 { stroke-width: 4; } .world-map .ripple.r2 { stroke-width: 9; } .world-map .ripple.r3 { stroke-width: 16; stroke-opacity: .05; }
+.world-map path { fill-rule: evenodd; }
+.world-map .texture { opacity: .35; }
+.world-map.natural .texture { opacity: .5; }
+.world-map .hyp { fill: #f3ead6; } .world-map .hyp.h1 { fill-opacity: .06; } .world-map .hyp.h2 { fill-opacity: .09; }
+.world-map .hyp.h3 { fill-opacity: .12; } .world-map .hyp.h4 { fill-opacity: .18; }
+.world-map .shade { fill: #2d2014; fill-opacity: .07; }
+.world-map .lake { fill: var(--lake); stroke: var(--ink-map); stroke-width: 1; }
+.world-map .lake.salt { fill: #d9dccf; }
+.world-map .saltflat { fill: #eeeadf; stroke: var(--ink-map); stroke-width: .4; stroke-dasharray: 2 1.5; }
+.world-map .river { fill: var(--river); }
+.world-map .coast { fill: none; stroke: var(--ink-map); stroke-width: 1.4; stroke-linejoin: round; }
+.world-map .parchment { opacity: .9; }
+.world-map.natural .parchment { display: none; }
+.world-map .ink path { stroke: var(--ink-map); }
+/* Sprites are drawn at 64 px with 1–2 px lines; icons render far smaller, so thicken the ink. */
+.world-map .ink path[stroke-width="1"] { stroke-width: 1.8; } .world-map .ink path[stroke-width="2"] { stroke-width: 3; }
+.world-map .halo path[stroke-width="4"] { stroke-width: 6; } .world-map .halo path[stroke-width="5"] { stroke-width: 7.5; }
+.world-map .halo path { stroke: var(--halo); stroke-opacity: .85; }
+.world-map.natural .halo path { stroke-opacity: .35; }
+/* Ink lines keep their screen width at any zoom; Leaflet re-renders the SVG at each scale. */
+.world-map .coast, .world-map .lake, .world-map .saltflat { vector-effect: non-scaling-stroke; }

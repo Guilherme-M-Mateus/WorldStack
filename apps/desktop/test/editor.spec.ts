@@ -898,7 +898,7 @@ test('interactive atlas tiles, measurements, hidden layers and nested maps', asy
   }
 });
 
-test('procedural terrain, brush replay and world biomes', async ({ page }) => {
+test('procedural world: region edits, biome override and claims', async ({ page }) => {
   page.setDefaultTimeout(5000);
   const { root, dbs, errors } = await browserFolder(page);
   const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
@@ -907,54 +907,55 @@ test('procedural terrain, brush replay and world biomes', async ({ page }) => {
     await page.getByText('Create a world', { exact: true }).click();
     await page.getByPlaceholder('World name').fill('Terrain test');
     await click('Choose folder and create');
-    await page.getByTitle('New map').click();
-    await page.getByPlaceholder('Map name').fill('Highlands');
-    await click('Create map');
-    await page.getByText('Generate terrain', { exact: true }).click();
+    for (const name of ['Varn', 'Highlands']) {
+      await page.getByTitle('New map').click();
+      await page.getByPlaceholder('Map name').fill(name);
+      await click('Create map');
+    }
+    await page.getByText('Generate world', { exact: true }).click();
     await page.getByLabel('Seed', { exact: true }).fill('1234');
-    await page.getByLabel('Size', { exact: true }).selectOption('512');
-    await click('Create terrain');
+    await page.getByLabel('Detail', { exact: true }).selectOption('10000');
+    await click('Create world');
     const info = page.locator('.terrain-info'),
       canvas = page.locator('.atlas .map-view');
-    await expect(info).toHaveText('Hover to inspect terrain');
-    await expect(canvas.locator('canvas')).toBeVisible();
+    await expect(info).toHaveText('Hover to inspect terrain', { timeout: 15000 });
+    await expect(canvas.locator('img.world-image')).toBeAttached();
     await page.locator('.terrain-tools summary').first().click();
     const tools = page.locator('.terrain-tools');
     await tools.getByLabel('Style').selectOption('Natural');
-    await expect(info).not.toContainText('Computing');
-    await tools.getByLabel('Tool', { exact: true }).selectOption('Raise');
+    await expect(canvas.locator('img.world-image[data-style="natural"]')).toBeAttached();
     await canvas.hover();
     await expect(info).toContainText('mm/yr');
     const before = await info.innerText();
+    await tools.getByLabel('Tool', { exact: true }).selectOption('Raise');
     await page.mouse.down();
     await page.mouse.up();
-    await expect(info).not.toContainText('Computing');
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await canvas.hover({ position: { x: 5, y: 5 } });
     await canvas.hover();
     await expect(info).not.toHaveText(before);
-    await tools.getByText('World biomes', { exact: true }).click();
-    await tools.getByLabel('Biome name 1', { exact: true }).fill('Icefield');
-    await click('Apply to world');
     await tools.getByLabel('Tool', { exact: true }).selectOption('Biome');
-    await tools.getByLabel('Biome', { exact: true }).selectOption({ label: 'Icefield' });
-    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await tools.getByLabel('Biome', { exact: true }).selectOption({ label: 'Glacier' });
     await canvas.click();
-    await expect(info).not.toContainText('Computing');
-    await canvas.hover();
-    await expect(info).toContainText('Icefield');
-    // Stroke 32 folds the edits into a second height asset without resetting the editor.
-    const box = (await canvas.boundingBox())!;
-    for (let i = 0; i < 30; i++) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    const assets = join(root, 'world', '.worldstack', 'assets');
-    await expect.poll(async () => (await nodePlatform.fs.readdir(assets)).filter(f => f.endsWith('.gz')).length,
-      { timeout: 10000 }).toBe(2);
     await expect(info).toHaveAttribute('aria-busy', 'false');
-    await expect(tools.getByLabel('Tool', { exact: true })).toHaveValue('Biome');
+    await canvas.hover({ position: { x: 5, y: 5 } });
+    await canvas.hover();
+    await expect(info).toContainText('Glacier');
+    await tools.getByLabel('Tool', { exact: true }).selectOption('Claim');
+    await tools.getByLabel('Entity', { exact: true }).selectOption({ label: 'Varn' });
+    await tools.getByRole('button', { name: /^New claim/ }).click();
+    await canvas.click();
+    await expect(canvas.locator('svg.world-map path.claim')).toBeAttached();
+    await canvas.hover({ position: { x: 5, y: 5 } });
+    await canvas.hover();
+    await expect(info).toContainText('Claimed by Varn');
     await page.getByTitle('Close world').click();
     await click('Open world folder');
     await page.locator('nav').getByText('Highlands', { exact: true }).click();
-    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await expect(info).toHaveAttribute('aria-busy', 'false', { timeout: 15000 });
     await canvas.hover();
-    await expect(info).toContainText('Icefield');
+    await expect(info).toContainText('Glacier');
+    await expect(info).toContainText('Claimed by Varn');
     expect(errors).toEqual([]);
   } finally {
     for (const db of dbs.values()) await db.close().catch(() => {});

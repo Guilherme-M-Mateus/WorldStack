@@ -1,4 +1,5 @@
 import { Generate, TerrainLayer } from './terrain.js';
+import { H, W } from '@worldstack/core/geo';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import * as L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -25,8 +26,8 @@ export function Atlas(props: Props) {
     };
   }, []);
   if (C.isMapBase(base)) {
-    // Folding strokes into a new height asset must preserve the viewport and current brush.
-    const key = base.kind === 'terrain' ? props.entry.id + ':' + base.width : base.hash;
+    // A regenerated world keeps the viewport.
+    const key = base.kind === 'terrain' ? props.entry.id : base.hash;
     return <ImageMap key={key} {...props} base={base} />;
   }
   if (!ctx.can()) return <p>No map image yet.</p>;
@@ -119,7 +120,7 @@ function ImageMap({ ctx, doc, entry, gm, base }: Props & { base: C.MapBase }) {
     ctx.run(async () => {
       setMissing(false);
       if (base.kind === 'terrain') {
-        const width = base.width, height = width / 2;
+        const width = W, height = H;
         const bounds = L.latLngBounds([0, 0], [-height, width]);
         map.fitBounds(bounds).setMaxBounds(bounds.pad(0.5));
         setView({ map, width, height });
@@ -153,7 +154,7 @@ function ImageMap({ ctx, doc, entry, gm, base }: Props & { base: C.MapBase }) {
       map.remove();
       URL.revokeObjectURL(url);
     };
-  }, [base.kind === 'image' ? base : base.width, retry]);
+  }, [base.kind === 'image' ? base : 'terrain', retry]);
   const byId = new Map(entries.map((e) => [e.id, e]));
   const linked = [...features].flatMap(([key, pin]) => {
     if (pin.type !== 'Point') return [];
@@ -162,7 +163,7 @@ function ImageMap({ ctx, doc, entry, gm, base }: Props & { base: C.MapBase }) {
   });
   return (
     <section className="atlas">
-      {view && base.kind === 'terrain' && <TerrainLayer {...{ctx,doc,base,view}} blocked={drawing || placing} onEdit={setEditing} />}
+      {view && base.kind === 'terrain' && <TerrainLayer {...{ctx,doc,gm,base,view}} blocked={drawing || placing} onEdit={setEditing} />}
       {view && <MapLayers {...{ ctx, doc, gm, view, features, placing: placing || editing, setDrawing }} />}
       <div className="row">
         {missing && <button onClick={() => reload(retry + 1)}>Retry missing tiles</button>}

@@ -1,159 +1,82 @@
 import { it, expect } from 'vitest';
 import * as Y from 'yjs';
 import * as C from '../src/index.js';
-import {
-  generate,
-  weather,
-  derive,
-  render,
-  pack,
-  unpack,
-  replay,
-  river,
-  sea,
-  classify,
-  trace,
-} from '../src/terrain-v1.js';
 
-const params: C.TerrainParams = {
-  version: 1,
-  width: 512,
-  seed: 1234,
-  template: 'Continent',
-  sea: 50,
-  roughness: 50,
-  erosion: true,
-  north: 75,
-  south: -65,
-};
-const field = generate(params);
-const t = derive(field, params, C.defaultClimate);
-it('locks the generator, hydrology, biomes and renderer to v1', async () => {
-  const pixels = render(t, 512, C.biomes, true);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pixels.buffer));
-  expect(Array.from(digest, (x) => x.toString(16).padStart(2, '0')).join('')).toBe(
-    'a291e72673abbaa1d0676673d8197ce524d7e9978ed5f3ce15451d03d2653ce6',
-  );
-});
-it('routes river cells down the filled surface to water without cycles', () => {
-  let rivers = 0,
-    lakes = 0;
-  for (let i = 0; i < t.height.length; i++) {
-    if (t.lake[i]) lakes++;
-    if (!river(t, i)) continue;
-    rivers++;
-    let j = i;
-    while (river(t, j)) {
-      const k = t.to[j]!;
-      if (k < 0 || t.surface[k]! >= t.surface[j]! || t.flow[k]! <= t.flow[j]!)
-        throw Error('Invalid drainage at ' + j);
-      j = k;
-    }
-    if (t.height[j]! > sea && !t.lake[j]) throw Error('River ends on land');
-  }
-  expect(rivers).toBeGreaterThan(0);
-  expect(lakes).toBeGreaterThan(0);
-  expect(trace(t, 512, t.lake.indexOf(1)).length).toBeGreaterThanOrEqual(4);
-  expect(
-    trace(
-      t,
-      512,
-      t.flow.findIndex((_, i) => river(t, i)),
-    ).length,
-  ).toBeGreaterThanOrEqual(2);
-});
-it('covers every climate even with edited biome thresholds', () => {
-  for (let temp = -120; temp <= 80; temp++)
-    for (let rain = 0; rain <= 10000; rain += 10) {
-      if (!C.biomes[classify(C.biomes, temp, rain, 300, false)]) throw Error('Unclassified');
-    }
-  expect(C.isBiomes(C.biomes)).toBe(true);
-  expect(C.isBiomes(C.biomes.map((b) => ({ ...b, minRain: 2 })))).toBe(false);
-});
-it('replays concurrent edits in Yjs order and preserves them in a checkpoint', async () => {
+const hash = 'c'.repeat(64);
+const params: C.TerrainParams = { version: 2, seed: 1234, cells: 10000, template: 'Continents', sea: 50, north: 70, south: -50 };
+const base = { ...params, kind: 'terrain', hash };
+function mapDoc() {
   const index = new Y.Doc();
   C.initWorld(index, { name: 'Valley' });
-  const type = C.ensureMapType(index),
-    { doc, entry } = C.createEntity(index, type.id, 'Coast');
-  const hash = 'a'.repeat(64),
-    base = { ...params, kind: 'terrain', hash };
+  const { doc, entry } = C.createEntity(index, C.ensureMapType(index).id, 'Coast');
+  return { index, doc, entry };
+}
+
+it('validates terrain v2 bases, edits and climate', () => {
+  expect(C.isMapBase(base)).toBe(true);
+  expect(C.isMapBase({ ...base, cells: 12345 })).toBe(false);
+  expect(C.isMapBase({ ...base, south: 65 })).toBe(false);
+  expect(C.isEdit({ tool: 'Raise', cells: [1, 2] })).toBe(true);
+  expect(C.isEdit({ tool: 'Biome', cells: [1], biome: 3 })).toBe(true);
+  expect(C.isEdit({ tool: 'Biome', cells: [1] })).toBe(false);
+  expect(C.isEdit({ tool: 'Raise', cells: [] })).toBe(false);
+  expect(C.isEdit({ tool: 'Raise', cells: [40000] })).toBe(false);
+  expect(C.isClimate({ temperature: 2, humidity: -10 })).toBe(true);
+  expect(C.isClimate({ temperature: 2, humidity: -10, wind: 'Eastward' })).toBe(false);
+});
+
+it('keeps old v1 terrain documents editable but no longer shows them as a map base', () => {
+  const { doc, entry } = mapDoc();
+  const v1 = { kind: 'terrain', version: 1, seed: 1, width: 512, template: 'Continent', roughness: 50, sea: 50, erosion: false, north: 75, south: -65, hash };
+  doc.transact(() => {
+    doc.getMap('map').set('base', v1);
+    doc.getMap('map').set('climate', { temperature: 0, humidity: 0, wind: 'Eastward' });
+    doc.getMap('map').set('checkpoint', { hash, count: 2, digest: hash });
+    doc.getArray('strokes').push([{ tool: 'Raise', radius: 7, biome: 2, points: [65000] }]);
+  });
+  expect(C.checkEntityDoc(doc, entry.id)).toEqual([]);
+  expect(C.isMapBase(v1)).toBe(false);
+  expect(C.isLegacyTerrain(v1)).toBe(true);
+  // Once a v2 world replaces it, only v2 edits are accepted.
   doc.getMap('map').set('base', base);
-  const peer = new Y.Doc();
-  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
-  const op: C.Stroke = { tool: 'Raise', points: [65000, 65001], radius: 7, biome: 2 };
-  doc.getArray('strokes').push([op]);
-  peer.getArray('strokes').push([
-    { ...op, tool: 'Smooth' },
-    { ...op, tool: 'Biome' },
-  ]);
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
-  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
-  expect(C.checkEntityDoc(peer, entry.id)).toEqual([]);
-  expect(C.imageHashes(doc, type)).toEqual(new Set([hash]));
-  const apply = (d: Y.Doc) => replay(structuredClone(field), 512, d.getArray<C.Stroke>('strokes').toArray());
-  const a = apply(doc),
-    b = apply(peer);
-  expect(a.paint[65000]).toBe(3);
-  const bytes = await pack(a);
-  expect(bytes).toEqual(await pack(b));
-  const copy = await unpack(bytes, 512);
-  expect(copy.height.every((z, i) => a.height[i] === z && a.paint[i] === copy.paint[i])).toBe(true);
-  await expect(unpack(bytes, 256)).rejects.toThrow();
-  doc.getArray('strokes').push([{ ...op, radius: 10000 }]);
   expect(C.checkEntityDoc(doc, entry.id)).toContain('Invalid terrain strokes');
-  expect(C.isMapBase({ ...base, version: 2 })).toBe(false);
+  doc.getArray('strokes').delete(0, 1);
+  doc.getArray('strokes').push([{ tool: 'Lower', cells: [5, 6] }]);
+  expect(C.checkEntityDoc(doc, entry.id).filter((p) => p.includes('strokes'))).toEqual([]);
 });
-it('mirrors terrain without erasing concurrent edits and invalidates reordered checkpoints', async () => {
-  const index = new Y.Doc();
-  C.initWorld(index, { name: 'Valley' });
-  const type = C.ensureMapType(index),
-    { doc } = C.createEntity(index, type.id, 'Coast');
-  const hash = 'c'.repeat(64),
-    base = { ...params, kind: 'terrain', hash };
+
+it('stores time-aware claims as map features and mirrors them', () => {
+  const { index, doc, entry } = mapDoc();
+  const faction = C.createEntity(index, C.ensureMapType(index).id, 'Varn').entry;
+  const claim: C.MapClaim = { type: 'Claim', entityId: faction.id, cells: [3, 4, 5], color: '#9b3d2e', from: { day: 10, precision: 'year', circa: false } };
+  expect(C.isMapClaim(claim)).toBe(true);
+  expect(C.isMapClaim({ ...claim, cells: [-1] })).toBe(false);
+  expect(C.isMapClaim({ ...claim, color: 'red' })).toBe(false);
+  const key = 'claim:' + C.newId();
+  doc.transact(() => {
+    doc.getMap('map').set('base', base);
+    doc.getMap('map').set(key, claim);
+  });
+  expect(C.checkEntityDoc(doc, entry.id)).toEqual([]);
+  expect(C.mapFeatures(doc).get(key)).toEqual(claim);
+  const ctx = C.mirrorContext(index);
+  const written = C.parseMapSidecar(C.mapSidecar(ctx, doc));
+  expect(written.shapes?.[key]).toEqual(claim);
+  // Deleting the claim from the file deletes it from the map.
+  expect(C.applyMapSidecar(ctx, doc, written, { ...written, shapes: {} })).toEqual([]);
+  expect(doc.getMap('map').has(key)).toBe(false);
+});
+
+it('mirrors terrain edits without erasing concurrent ones', () => {
+  const { index, doc } = mapDoc();
   const ctx = C.mirrorContext(index),
-    op: C.Stroke = { tool: 'Raise', points: [65000], radius: 7, biome: 2 };
+    op: C.Edit = { tool: 'Raise', cells: [10, 11] };
   const file = { base, climate: C.defaultClimate, strokes: [op], pins: [] };
   expect(C.applyMapSidecar(ctx, doc, undefined, file)).toEqual([]);
   const written = C.parseMapSidecar(C.mapSidecar(ctx, doc));
   expect(written.strokes).toEqual([op]);
   expect(written.climate).toEqual(C.defaultClimate);
-  const next: C.Stroke = { ...op, tool: 'Lower' };
-  doc.getArray('strokes').push([next]);
-  expect(C.applyMapSidecar(ctx, doc, written, { ...file, strokes: [] })).toContain(
-    'Terrain changed while editing the map file',
-  );
+  doc.getArray('strokes').push([{ ...op, tool: 'Lower' }]);
+  expect(C.applyMapSidecar(ctx, doc, written, { ...file, strokes: [] })).toContain('Terrain changed while editing the map file');
   expect(doc.getArray('strokes').length).toBe(2);
-  expect(await C.strokeDigest(hash, [op, next])).not.toBe(await C.strokeDigest(hash, [next, op]));
-});
-
-it('uses the sketch and wind direction, including the lee side of a ridge', () => {
-  const p = { ...params, template: 'Sketch', erosion: false } as const;
-  const mask = new Uint8Array(256 * 128);
-  const mid = 128 * p.width + 256;
-  const ocean = generate(p, mask);
-  mask[64 * 256 + 128] = 1;
-  expect(generate(p, mask).height[mid]!).toBeGreaterThan(ocean.height[mid]!);
-  const ridge = new Uint16Array(ocean.height.length).fill(sea + 100);
-  ridge[mid] = sea + 12000;
-  const east = weather(ridge, p, { ...C.defaultClimate, wind: 'Eastward' });
-  const west = weather(ridge, p, { ...C.defaultClimate, wind: 'Westward' });
-  expect(east.rain[mid - 1]!).toBeGreaterThan(east.rain[mid + 1]!);
-  expect(west.rain[mid - 1]!).toBeLessThan(west.rain[mid + 1]!);
-  expect(west.temp[mid]!).toBeLessThan(west.temp[mid - 1]!);
-});
-
-it('promotes both kinds of water to linked map features', () => {
-  const index = new Y.Doc();
-  C.initWorld(index, { name: 'Valley' });
-  const { doc, entry } = C.createEntity(index, C.ensureMapType(index).id, 'Coast');
-  for (const [type, start] of [
-    ['LineString', t.flow.findIndex((_, i) => river(t, i))],
-    ['Polygon', t.lake.indexOf(1)],
-  ] as const) {
-    doc.getMap('map').set('shape:' + C.newId(), {
-      type, coordinates: trace(t, 512, start), color: '#31759a', entityId: type,
-    });
-  }
-  expect(C.checkEntityDoc(doc, entry.id)).toEqual([]);
-  expect(C.extractLinks(index, doc).sort()).toEqual(['LineString', 'Polygon']);
 });

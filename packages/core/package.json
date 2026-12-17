@@ -4,18 +4,21 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts", "./terrain-v1": "./src/terrain-v1.ts"
+    ".": "./src/index.ts",
+    "./geo": "./src/geo/index.ts"
   },
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "d3-delaunay": "^6.0.6",
     "uuid": "^14.0.3",
     "yaml": "^2.9.1",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
+    "@types/d3-delaunay": "^6.0.4",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
