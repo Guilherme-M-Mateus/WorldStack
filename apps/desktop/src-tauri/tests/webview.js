@@ -9,6 +9,18 @@
       throw Error('Startup error ' + window.testError + ' ' + document.readyState);
     throw Error('Missing ' + selector + ' ' + (document.querySelector('[role=alert]')?.innerText ?? ''));
   };
+  const waitButton = async (text) => {
+    for (let i = 0; i < 100; i++) {
+      const button = Array.from(document.querySelectorAll('button')).find(b => b.innerText.trim() === text);
+      if (button) return button;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error('Missing button ' + text);
+  };
+  const publish = async () => {
+    (await waitButton('Reveal to everyone')).click();
+    await waitButton('Make secret again');
+  };
   const click = async (selector) => (await wait(selector)).click();
   await click('.library summary');
   const name = await wait('[name=name]');
@@ -108,7 +120,12 @@
   await click('nav details button');
   const reopened = await wait('.tiptap');
   if (!reopened.innerText.includes('Flowing south')) throw Error('Lost edit: ' + reopened.innerText);
+  // Maps and entities start private. Publish both fixtures for the viewer check below.
+  await publish();
   await openAtlas();
+  await click('[title="Map details"]');
+  await publish();
+  await click('[title="Close panel"]');
   await click('[aria-label="Open River"]');
   await wait('.drawer .tiptap');
   await click('header .seal');
@@ -156,6 +173,9 @@
     const copy = await wait('.tiptap[contenteditable=true]');
     if (!copy.innerText.includes('Flowing south')) throw Error('Download lost text');
     await window.__TAURI_INTERNALS__.invoke('ready');
+    // A role change remounts the workspace with the viewer's navigation.
+    await wait('nav:not(:has(.primary)) details button');
+    await click('nav details button');
     await wait('.tiptap[contenteditable=false]');
     await openAtlas();
     const slider = await wait('input[type=range]');

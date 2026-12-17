@@ -128,7 +128,11 @@ function buildTools(a: WorldAccess, state: { current?: ChangeSet }, view?: Table
         const e = C.getEntry(index, entityId);
         return e && a.visible(e) ? [{ pin: key.slice(4), entityId, name: e.name, x: +x.toFixed(3), y: +y.toFixed(3) }] : [];
       });
-      return { hash: C.isMapBase(base) ? base.hash : null, pins };
+      return {
+        hash: C.isMapBase(base) && base.kind === 'image' ? base.hash : null,
+        terrain: C.isTerrain(base) ? { width: base.width, height: base.width / 2 } : null,
+        pins,
+      };
     });
   }
 
@@ -253,8 +257,8 @@ function buildTools(a: WorldAccess, state: { current?: ChangeSet }, view?: Table
       schema: schema({ map }, ['map']),
       async run(input) {
         const { id, name } = visibleMap(input);
-        const { hash, pins } = await mapData(id);
-        let size = null;
+        const { hash, pins, terrain } = await mapData(id);
+        let size = terrain;
         if (hash) {
           try { size = imageSize(await world.readAsset(hash)); }
           catch { /* The image may not have synced yet. */ }
@@ -284,7 +288,7 @@ function buildTools(a: WorldAccess, state: { current?: ChangeSet }, view?: Table
         }
         const { hash, pins } = await view!.doc(id,true).then(doc => {
           const base = doc.getMap('map').get('base');
-          if (!C.isMapBase(base)) throw new Error('This map has no image. Use read_map for its pins.');
+          if (!C.isMapBase(base) || base.kind !== 'image') throw new Error('This map has no image. Use read_map for its pins.');
           const pins = C.mapPins(doc).flatMap(([, { entityId, coordinates: [x, y] }]) => {
             const e = view!.entries.find(e=>e.id===entityId);
             return e ? [{ x, y, ...(a.visible(e) && { name: e.name }) }] : [];

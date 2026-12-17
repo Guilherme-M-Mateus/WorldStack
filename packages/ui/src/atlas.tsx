@@ -1,13 +1,16 @@
+import { Generate, TerrainLayer } from './terrain.js';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import * as L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import * as C from '@worldstack/core';
+import { addTiles, makeTiles } from './map-tiles.js';
+import { MapLayers } from './map-layers.js';
 import { Icon } from './icon.js';
 import { createPortal } from 'react-dom';
 import { Doc } from 'yjs';
 import type { Context } from './workspace.js';
 
-type Props = { ctx: Context; doc: Doc; entry: C.IndexEntry; pins: [string, C.MapPin][] };
+type Props = { ctx: Context; doc: Doc; entry: C.IndexEntry; gm: Doc | undefined };
 
 export function Atlas(props: Props) {
   const { ctx, doc } = props;
@@ -21,14 +24,18 @@ export function Atlas(props: Props) {
       mounted.current = false;
     };
   }, []);
-  if (C.isMapBase(base)) return <ImageMap key={base.hash} {...props} hash={base.hash} />;
+  if (C.isMapBase(base)) {
+    // Folding strokes into a new height asset must preserve the viewport and current brush.
+    const key = base.kind === 'terrain' ? props.entry.id + ':' + base.width : base.hash;
+    return <ImageMap key={key} {...props} base={base} />;
+  }
   if (!ctx.can()) return <p>No map image yet.</p>;
   return (
     <section className="empty upload">
       <h2>{props.entry.name}</h2>
       <small>Map image · visible to all world members</small>
       <label>
-        Choose a PNG, JPEG or WebP up to 16 MiB
+        {busy ? 'Preparing map…' : 'Choose a PNG, JPEG or WebP up to 16 MiB'}
         <input
           type="file"
           aria-label="Map image"
@@ -47,11 +54,12 @@ export function Atlas(props: Props) {
                 const image = new Image();
                 image.src = url;
                 await image.decode();
+                const tiles = await makeTiles(image, ctx.world, () => mounted.current && ctx.can());
                 const bytes = new Uint8Array(await file.arrayBuffer());
                 if (!mounted.current || !ctx.can()) return;
                 const hash = await ctx.world.putAsset(bytes, file.type.slice(6));
                 if (mounted.current && ctx.can() && !data.has('base'))
-                  data.set('base', { kind: 'image', hash });
+                  data.set('base', { kind: 'image', hash, ...(tiles && { tiles }) });
               } finally {
                 URL.revokeObjectURL(url);
                 setBusy(false);
@@ -60,11 +68,18 @@ export function Atlas(props: Props) {
           }}
         />
       </label>
+      {!busy && <Generate ctx={ctx} doc={doc} />}
     </section>
   );
 }
 
-function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
+function ImageMap({ ctx, doc, entry, gm, base }: Props & { base: C.MapBase }) {
+  const { hash, tiles } = base;
+  const [secret, setSecret] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [drawing, setDrawing] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const features = C.mapFeatures(doc, gm, ctx.view.known);
   const container = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<{ map: L.Map; width: number; height: number }>();
   const [target, select] = useState('');
@@ -72,7 +87,6 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
   const [moving, setMoving] = useState(false);
   const { world, entries, can, visit, now } = ctx;
   const resolve = C.resolver(world.index);
-  const data = doc.getMap('map');
   const options = entries.filter((e) => e.id !== entry.id);
   const placing = can() && options.some((e) => e.id === target);
   const place = useEffectEvent(({ latlng }: L.LeafletMouseEvent) => {
@@ -84,7 +98,8 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
     };
     if (moving && now) pin.from = now;
     if (!C.isMapPin(pin)) return;
-    data.set('pin:' + C.newId(), pin);
+    const destination = secret ? gm : doc;
+    if (destination) destination.getMap('map').set('pin:' + C.newId(), pin);
     select('');
   });
   useEffect(() => {
@@ -102,6 +117,22 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
     observer.observe(node);
     map.on('click', place);
     ctx.run(async () => {
+      setMissing(false);
+      if (base.kind === 'terrain') {
+        const width = base.width, height = width / 2;
+        const bounds = L.latLngBounds([0, 0], [-height, width]);
+        map.fitBounds(bounds).setMaxBounds(bounds.pad(0.5));
+        setView({ map, width, height });
+        return;
+      }
+      if (tiles) {
+        const { width, height } = tiles;
+        const bounds = L.latLngBounds([0, 0], [-height, width]);
+        map.fitBounds(bounds).setMaxBounds(bounds.pad(0.5));
+        addTiles(map, tiles, world, bounds).on('tileerror', () => { if (live) setMissing(true); });
+        setView({ map, width, height });
+        return;
+      }
       const bytes = await world.readAsset(hash);
       if (!live) return;
       url = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
@@ -117,26 +148,33 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
     });
     return () => {
       live = false;
+      setView(undefined);
       observer.disconnect();
       map.remove();
       URL.revokeObjectURL(url);
     };
-  }, [hash, retry]);
+  }, [base.kind === 'image' ? base : base.width, retry]);
   const byId = new Map(entries.map((e) => [e.id, e]));
-  const linked = pins.flatMap(([key, pin]) => {
+  const linked = [...features].flatMap(([key, pin]) => {
+    if (pin.type !== 'Point') return [];
     const entity = byId.get(pin.entityId);
     return entity && (!now || C.inRange(pin, now.day, resolve)) ? [{ key, pin, entity }] : [];
   });
   return (
     <section className="atlas">
+      {view && base.kind === 'terrain' && <TerrainLayer {...{ctx,doc,base,view}} blocked={drawing || placing} onEdit={setEditing} />}
+      {view && <MapLayers {...{ ctx, doc, gm, view, features, placing: placing || editing, setDrawing }} />}
       <div className="row">
+        {missing && <button onClick={() => reload(retry + 1)}>Retry missing tiles</button>}
+        {can() && gm && <label><input type="checkbox" checked={secret} onChange={e => setSecret(e.target.checked)} /> Secret pin</label>}
         {can() && (
           <select
-            aria-label="Place public pin"
+            aria-label={secret ? 'Place secret pin' : 'Place public pin'}
+            disabled={drawing || editing}
             value={placing ? target : ''}
             onChange={(e) => select(e.target.value)}
           >
-            <option value="">{options.length ? 'Place public pin…' : 'Create another entity to pin'}</option>
+            <option value="">{options.length ? (secret ? 'Place secret pin…' : 'Place public pin…') : 'Create another entity to pin'}</option>
             {options.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}
@@ -167,7 +205,7 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
       </div>
       <div
         ref={container}
-        className={'map-view' + (placing ? ' placing' : '')}
+        className={'map-view' + (placing || drawing ? ' placing' : '')}
         aria-label={entry.name}
         role="region"
       />
@@ -178,20 +216,21 @@ function ImageMap({ ctx, doc, entry, pins, hash }: Props & { hash: string }) {
           </summary>
           {linked.map(({ key, pin, entity }) => {
             const type = C.getType(world.index, entity.typeId);
+            const source = gm?.getMap('map').has(key) ? gm : doc;
             return (
               <div key={key} className="row">
                 {view && (
-                  <Pin {...view} pin={pin} entity={entity} type={type} ctx={ctx} doc={doc} pinKey={key} moving={moving} />
+                  <Pin {...view} pin={pin} entity={entity} type={type} ctx={ctx} doc={source} pinKey={key} moving={moving} />
                 )}
                 <button data-entity={entity.id} data-pin={key} onClick={() => visit(entity.id)}>
                   <Icon name={type?.icon ?? 'book'} />
-                  {entity.name}
+                  {source === gm && '🔒 '}{entity.name}{!gm && !doc.getMap('map').has(key) && ' · Known to you'}
                 </button>
                 {can() && (
                   <button
                     aria-label={'Remove pin for ' + entity.name}
                     onClick={() => {
-                      if (can()) data.delete(key);
+                      if (can()) source.getMap('map').delete(key);
                     }}
                   >
                     <Icon name="trash" /> Remove pin
@@ -333,7 +372,7 @@ function PinImage({
         const base = snapshot.getMap('map').get('base');
         const values = snapshot.getMap('fields');
         setImages(
-          entity.typeId === C.MAP_TYPE && C.isMapBase(base)
+          entity.typeId === C.MAP_TYPE && C.isMapBase(base) && base.kind === 'image'
             ? [base.hash]
             : fields.split(',').map((id) => values.get(id)),
         );

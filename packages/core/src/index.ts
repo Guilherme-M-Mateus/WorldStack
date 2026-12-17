@@ -21,3 +21,4 @@ export * from './mirror.js';
 export * from './audience.js';
 export * from './reveals.js';
 export * from './sessions.js';
+export * from './terrain.js';

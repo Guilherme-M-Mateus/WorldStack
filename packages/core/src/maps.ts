@@ -1,18 +1,30 @@
+import { isTerrain, type TerrainBase } from './terrain.js';
 import type * as Y from 'yjs';
 import { ValidationError, newId } from './schema.js';
 import { isBound, resolver, startOf } from './time.js';
 import type { Bound } from './time.js';
 
 export const MAP_TYPE = '019b1234-57ab-7000-8000-000000000001';
-export type MapBase = { kind: 'image'; hash: string };
+export type MapBase = TerrainBase | { kind: 'image'; hash: string; tiles?: { width: number; height: number; hashes: string[][] } };
 // Fractional image coordinates, measured from the top left.
 // An optional from/to range limits when the pin shows (from inclusive, to exclusive).
 export type MapPin = { type: 'Point'; coordinates: [number, number]; entityId: string; from?: Bound; to?: Bound };
 
 export function isMapBase(value: unknown): value is MapBase {
+  if (isTerrain(value)) return true;
   const base = value as MapBase;
   return base?.kind === 'image' && typeof base.hash === 'string' && /^[a-f0-9]{64}$/.test(base.hash)
-    && Object.keys(base).length === 2;
+    && keys(base, 'kind hash tiles') && (!('tiles' in base) || validTiles(base.tiles));
+}
+
+function validTiles(t: MapBase['tiles']) {
+  if (!t || !keys(t, 'width height hashes') || ![t.width, t.height].every(n => Number.isInteger(n) && n > 0 && n <= 65536)
+    || t.width * t.height > 128 * 1024 * 1024 || !Array.isArray(t.hashes)) return false;
+  const levels = tileLevels(t.width, t.height);
+  return t.hashes.length === levels.length && levels.every(({ cols, rows }, i) => {
+    const hashes = t.hashes[i];
+    return Array.isArray(hashes) && hashes.length === cols * rows && hashes.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h));
+  });
 }
 
 export function isMapPin(value: unknown): value is MapPin {
@@ -44,4 +56,89 @@ export function movePinAt(index: Y.Doc, doc: Y.Doc, key: string, coordinates: [n
     map.set(key, { ...pin, to: at });
     map.set('pin:' + newId(), next);
   });
+}
+
+export type MapPoint = MapPin['coordinates'];
+export type MapSettings = {
+  pixels: number;
+  unit: string;
+  grid: 'none' | 'square' | 'hex';
+  size: number;
+  x: number;
+  y: number;
+};
+export type MapShape =
+  | { type: 'Polygon'; coordinates: MapPoint[]; entityId: string; color: string }
+  | { type: 'LineString'; entityId?: string; coordinates: MapPoint[]; speed?: number; color: string }
+  | { type: 'Label'; coordinates: MapPoint; text: string; color: string }
+  | { type: 'Fog'; coordinates: MapPoint[] };
+export type MapFeature = MapPin | MapShape;
+
+const keys = (v: object, allowed: string) => Object.keys(v).every(k => allowed.split(' ').includes(k));
+const positive = (n: unknown) => typeof n === 'number' && n >= 0.000001 && n <= 1e9;
+const point = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every(n => Number.isFinite(n) && n >= 0 && n <= 1);
+
+export function isMapSettings(value: unknown): value is MapSettings {
+  const s = value as MapSettings;
+  return !!s && keys(s, 'pixels unit grid size x y') && positive(s.pixels) && positive(s.size)
+    && typeof s.unit === 'string' && !!s.unit.trim() && s.unit.length <= 24
+    && (s.grid === 'none' || s.grid === 'square' || s.grid === 'hex')
+    && [s.x, s.y].every(n => Number.isFinite(n) && Math.abs(n) <= 1e7);
+}
+
+export function isMapShape(value: unknown): value is MapShape {
+  const s = value as MapShape;
+  if (!s || typeof s !== 'object') return false;
+  if (s.type !== 'Fog' && (typeof s.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(s.color))) return false;
+  if (s.type === 'Label') return keys(s, 'type coordinates text color') && point(s.coordinates)
+    && typeof s.text === 'string' && !!s.text.trim() && s.text.length <= 200;
+  if (!Array.isArray(s.coordinates) || s.coordinates.length > 4096 ||
+      s.coordinates.length < (s.type === 'LineString' ? 2 : 3) || !s.coordinates.every(point)) return false;
+  if (s.type === 'Fog') return keys(s, 'type coordinates');
+  if (s.type === 'Polygon') return keys(s, 'type coordinates entityId color')
+    && typeof s.entityId === 'string' && !!s.entityId && s.entityId.length <= 100;
+  return s.type === 'LineString' && keys(s, 'type coordinates speed color entityId') && (!('entityId' in s) || typeof s.entityId === 'string' && !!s.entityId && s.entityId.length <= 100) && (s.speed === undefined || positive(s.speed));
+}
+
+export function isMapFeature(key: string, value: unknown): value is MapFeature {
+  return /^pin:[a-f0-9-]{36}$/.test(key) ? isMapPin(value) : /^shape:[a-f0-9-]{36}$/.test(key) && isMapShape(value);
+}
+
+export function pathLength(points: MapPoint[], width: number, height: number, pixels: number) {
+  let length = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i]!, [a, b] = points[i - 1]!;
+    length += Math.hypot((x - a) * width, (y - b) * height);
+  }
+  return length / pixels;
+}
+
+// Recipient snapshots live only in known/<user>. A lifted mask never grants other features.
+export function mapFeatures(doc: Y.Doc, gm?: Y.Doc, known?: Y.Doc) {
+  const features = new Map<string, MapFeature>();
+  for (const source of [doc, gm]) {
+    if (source?.share.has('map')) for (const [key, value] of source.getMap('map'))
+      if (isMapFeature(key, value)) features.set(key, value);
+  }
+  if (known && !gm) {
+    const prefix = doc.getMap('meta').get('id') + '/';
+    for (const [id, value] of known.getMap('maps')) {
+      if (!id.startsWith(prefix)) continue;
+      const key = id.slice(prefix.length);
+      if (value === 'lifted' && features.get(key)?.type === 'Fog') features.delete(key);
+      else if (!features.has(key) && isMapFeature(key, value)) features.set(key, value);
+    }
+  }
+  return features;
+}
+
+export const TILE_SIZE = 512;
+export function tileLevels(width: number, height: number) {
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0)) throw new ValidationError('Invalid tile dimensions');
+  const levels = [];
+  for (let scale = 1; ; scale *= 2) {
+    const cols = Math.ceil(width / (scale * TILE_SIZE)), rows = Math.ceil(height / (scale * TILE_SIZE));
+    levels.push({ scale, cols, rows });
+    if (cols <= 1 && rows <= 1) return levels;
+  }
 }

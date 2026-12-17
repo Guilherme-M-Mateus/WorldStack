@@ -1,4 +1,5 @@
-import { MAP_TYPE, isMapBase, isMapPin } from './maps.js';
+import { strokeLimit, isCheckpoint, isStroke, isBiomes, isClimate } from './terrain.js';
+import { MAP_TYPE, isMapBase, isMapFeature, isMapSettings } from './maps.js';
 import * as Y from 'yjs';
 import { validateCalendar } from './calendar.js';
 import { isWorldDate } from './dates.js';
@@ -88,7 +89,7 @@ function checkRichText(root: Y.XmlFragment, name: string): string[] {
 }
 
 /** Roots a doc may contain; anything else was not written by WorldStack. Also checks each root's content shape. */
-function checkRoots(doc: Y.Doc, allowed: Record<string, 'map' | 'xml'>): string[] {
+function checkRoots(doc: Y.Doc, allowed: Record<string, 'map' | 'xml' | 'array'>): string[] {
   const out: string[] = [];
   for (const [name, type] of doc.share) {
     const want = allowed[name];
@@ -98,6 +99,14 @@ function checkRoots(doc: Y.Doc, allowed: Record<string, 'map' | 'xml'>): string[
     }
     // roots created by a remote update arrive as AbstractType until first accessed with a getter (which converts them)
     const untyped = type.constructor === Y.AbstractType;
+    if (want === 'array') {
+      if ((!untyped && !(type instanceof Y.Array)) || hasMapContent(type)) out.push('Invalid stroke array');
+      else {
+        const strokes = doc.getArray(name);
+        if (strokes.length > strokeLimit || !strokes.toArray().every(isStroke)) out.push('Invalid terrain strokes');
+      }
+      continue;
+    }
     if (want === 'xml') {
       if (!untyped && !(type instanceof Y.XmlFragment)) out.push(`root "${name}" must be rich text`);
       else out.push(...checkRichText(doc.getXmlFragment(name), name));
@@ -140,6 +149,7 @@ export function checkIndexDoc(index: Y.Doc): string[] {
   const out = checkRoots(index, { meta: 'map', types: 'map', entities: 'map', calendars: 'map' });
   if (out.length) return out;
   const meta = index.getMap<unknown>('meta').toJSON();
+  if (meta.biomes !== undefined && !isBiomes(meta.biomes)) out.push('Invalid biome table');
   if (meta.id !== undefined && !isText(meta.id, 100)) out.push('meta.id must be text');
   if (meta.name !== undefined && !isText(meta.name)) out.push('meta.name must be text');
   if (meta.description !== undefined && !isText(meta.description, 100_000)) out.push('meta.description must be text');
@@ -183,7 +193,7 @@ export function checkIndexDoc(index: Y.Doc): string[] {
 
 /** An entity doc. `id` is the entity id the doc is stored under; the doc must describe that entity. */
 export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
-  const out = checkRoots(doc, { meta: 'map', fields: 'map', attention: 'map', map: 'map', body: 'xml' });
+  const out = checkRoots(doc, { meta: 'map', fields: 'map', attention: 'map', strokes: 'array', map: 'map', body: 'xml' });
   if (out.length) return out;
   const meta = doc.getMap<unknown>('meta').toJSON();
   // an empty doc is fine: a client may connect before it has written anything
@@ -192,10 +202,15 @@ export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
     if (!isText(meta.typeId, 100) || !isText(meta.name)) out.push('meta.typeId and meta.name must be text');
     if (meta.exists !== undefined && !isRange(meta.exists)) out.push('meta.exists must be a date range');
   }
+  if (doc.share.has('strokes') && meta.typeId !== MAP_TYPE) out.push('Only maps have terrain strokes');
   if (doc.share.has('map')) {
     for (const [key, value] of doc.getMap('map')) {
-      if (meta.typeId !== MAP_TYPE || (key === 'base' ? !isMapBase(value) : !/^pin:[a-f0-9-]{36}$/.test(key) || !isMapPin(value)))
-        out.push('Invalid public map feature');
+      const valid = key === 'base' ? isMapBase(value)
+        : key === 'settings' ? isMapSettings(value)
+        : key === 'climate' ? isClimate(value)
+        : key === 'checkpoint' ? isCheckpoint(value)
+        : isMapFeature(key, value);
+      if (meta.typeId !== MAP_TYPE || !valid) out.push('Invalid public map feature');
     }
   }
   out.push(...checkValues(doc));
@@ -215,8 +230,10 @@ function checkValues(doc: Y.Doc) {
   return out;
 }
 export function checkGmDoc(doc: Y.Doc): string[] {
-  const errors = checkRoots(doc, { fields: 'map', body: 'xml', scratch: 'xml', reveals: 'map' });
+  const errors = checkRoots(doc, { fields: 'map', body: 'xml', scratch: 'xml', reveals: 'map', map: 'map' });
   if (errors.length) return errors;
+  if (doc.share.has('map')) for (const [key, value] of doc.getMap('map'))
+    if (!isMapFeature(key, value) || value.type === 'Fog') errors.push('Invalid GM map feature');
   for (const [id, r] of doc.getMap('reveals')) {
     if (
       !isObj(r) ||

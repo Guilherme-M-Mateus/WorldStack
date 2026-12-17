@@ -1,4 +1,4 @@
-import { mapPins } from './maps.js';
+import { mapFeatures } from './maps.js';
 import * as Y from 'yjs';
 import { entityBody, entityMeta } from './entity.js';
 import { blockRange } from './blocks.js';
@@ -35,7 +35,7 @@ export function extractLinks(index: Y.Doc, doc: Y.Doc): string[] {
     for (const list of lists) if (Array.isArray(list)) for (const t of list) if (typeof t === 'string') out.add(t);
   }
   for (const t of mentions(entityBody(doc))) out.add(t);
-  for (const [, pin] of mapPins(doc)) out.add(pin.entityId);
+  for (const [, pin] of mapFeatures(doc)) if ('entityId' in pin) out.add(pin.entityId);
   out.delete(id);
   return [...out];
 }

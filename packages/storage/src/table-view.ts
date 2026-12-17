@@ -10,7 +10,8 @@ export async function tableView(
   allowed = (_e: C.IndexEntry) => true,
 ) {
   const gm = C.manager(v) ? await w.named('gm-index') : undefined;
-  const k = v.role === 'player' ? C.readKnown(await w.named('known/' + v.userId), v.userId) : undefined;
+  const known = v.role === 'player' ? await w.named('known/' + v.userId) : undefined;
+  const k = v.role === 'player' && known ? C.readKnown(known, v.userId) : undefined;
   const entries = C.visibleEntries(v, C.listEntries(w.index), gm ? C.listEntries(gm) : [], k);
   const index = new Y.Doc();
   Y.applyUpdate(index, Y.encodeStateAsUpdate(w.index));
@@ -43,6 +44,12 @@ export async function tableView(
     const g = gm ? await w.named('entity/' + id + '/gm') : undefined;
     const page = C.visiblePage(v, id, C.getFieldValues(copy), g ? C.getFieldValues(g) : {}, k);
     for (const [key, x] of Object.entries(page.fields)) copy.getMap('fields').set(key, x);
+    if (byId.get(id)?.typeId === C.MAP_TYPE) {
+      const map = copy.getMap('map');
+      const visible = C.mapFeatures(copy, g, known);
+      for (const [key, feature] of map) if (C.isMapFeature(key, feature) && !visible.has(key)) map.delete(key);
+      for (const [key, feature] of visible) if (!map.has(key)) map.set(key, feature);
+    }
     if (g) C.appendRich(C.entityBody(copy), C.entityBody(g));
     for (const s of page.snippets) if (s.kind === 'text' && s.body) C.appendRich(C.entityBody(copy), s.body);
     if (atDate && (!gm || day !== undefined)) {
@@ -85,6 +92,6 @@ export async function tableView(
     }
     return hits;
   }
-  return { index, entries, gm, k, doc, projected, backlinks, search };
+  return { index, entries, gm, k, known, doc, projected, backlinks, search };
 }
 export type TableView = Awaited<ReturnType<typeof tableView>>;
