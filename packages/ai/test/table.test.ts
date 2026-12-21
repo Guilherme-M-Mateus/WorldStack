@@ -187,6 +187,41 @@ describe('table tools', () => {
     await world.close();
   });
 
+  it('edits battle maps: add with entity ref and snap, move, remove, images, atomic rejection', async () => {
+    const world = await store();
+    const type = C.addType(world.index, { name: 'Person', icon: 'user', color: '#000000', fields: [{ kind: 'image', label: 'Portrait', options: {} }] });
+    const doc = await world.createEntity(type.id, 'Aria');
+    const hero = C.listEntries(world.index).find((e) => e.name === 'Aria')!;
+    const portrait = 'c'.repeat(64);
+    C.setField(world.index, doc, C.getType(world.index, type.id)!.fields[0]!.id, portrait);
+    const own = await world.putAsset(new Uint8Array([1, 2, 3]), 'png');
+    const bg = 'a'.repeat(64);
+    await world.saveBattleMap({ id: 'b1', name: 'Docks', image: bg, tags: [], grid: { kind: 'square', size: 70, x: 0, y: 0, feet: 5 }, tokens: [] });
+    const tools = tableTools({ world, levels: async () => [], onCard: () => {} });
+    const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input) as Promise<string>;
+    const read = async () => JSON.parse(await run('read_battlemap', { id: 'b1' }));
+
+    await run('edit_battlemap', { id: 'b1', add: [{ label: 'Aria', x: 80, y: 100, entity: hero.id }, { label: 'Goblin', x: 10, y: 10, color: '#112233' }] });
+    let m = await read();
+    expect(m.tokens.map((t: { label: string; x: number; y: number; image: unknown }) => [t.label, t.x, t.y, t.image])).toEqual([['Aria', 105, 105, 'entity default'], ['Goblin', 35, 35, null]]);
+    const [aria, gob] = m.tokens.map((t: { id: string }) => t.id);
+
+    await run('edit_battlemap', { id: 'b1', move: [{ token: gob, x: 200, y: 200 }], images: [{ token: gob, image: own }] });
+    m = await read();
+    expect(m.tokens[1]).toMatchObject({ x: 175, y: 175, image: own });
+    await run('edit_battlemap', { id: 'b1', images: [{ token: gob, image: null }], remove: [aria], tags: ['x'], grid: null });
+    m = await read();
+    expect(m).toMatchObject({ tags: ['x'], grid: null });
+    expect(m.tokens).toHaveLength(1);
+    expect(m.tokens[0].image).toBeNull();
+
+    const before = await world.listBattleMaps();
+    await expect(run('edit_battlemap', { id: 'b1', add: [{ label: 'Ok', x: 1, y: 1 }, { label: 'Ghost', x: 1, y: 1, entity: 'nope' }], remove: ['zzz'], images: [{ token: gob, image: 'f'.repeat(64) }] }))
+      .rejects.toThrow(/Nothing saved.*add\[1\].*remove\[0\].*images\[0\]/);
+    expect(await world.listBattleMaps()).toEqual(before);
+    await world.close();
+  });
+
   it('builds the Create request from seeds and history', () => {
     const text = createRequest('need a fight at the docks', { facts: ['Location: Docks'], inspiration: ['twist: the map is wrong on purpose'] },
       [{ id: '1', at: 1, kind: 'npc', name: 'Odo Brask', monsters: ['srd-2024_gray-ooze'], twist: 'x' }]);

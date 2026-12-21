@@ -1,65 +1,279 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import * as C from '@worldstack/core';
 import type { TrashItem } from '@worldstack/storage';
+import { AssistantSettings } from './assistant.js';
 import { Icon } from './icon.js';
+import { SHORTCUTS } from './keys.js';
 import type { Context } from './workspace.js';
 
-export function Settings({
-  ctx,
-  panel,
-  setPanel,
-  setPin,
-  tabs,
-}: {
+export const SECTIONS = ['General', 'Calendar', 'Types', 'Assistant', 'Data', 'Shortcuts', 'Account'] as const;
+
+const META: Record<string, { icon: string; about: string }> = {
+  General: { icon: 'palette', about: 'How WorldStack looks and how much fits on screen.' },
+  Calendar: { icon: 'calendar', about: 'The date your world is in, and the calendars it uses.' },
+  Types: { icon: 'types', about: 'Define what kinds of entities exist and the fields they carry.' },
+  Assistant: { icon: 'sparkles', about: 'Connect an AI model, or let your own AI app use this world.' },
+  Data: { icon: 'database', about: 'Snapshots, sharing, the trash, and closing this world.' },
+  Shortcuts: { icon: 'keyboard', about: 'Keyboard shortcuts that work anywhere in the app.' },
+  Account: { icon: 'user', about: 'Who you are signed in as.' },
+};
+
+export interface SettingsProps {
   ctx: Context;
-  panel: string;
-  setPanel: (s: string) => void;
+  section: string;
+  setSection: (s: string) => void;
+  close: () => void;
+  theme: string;
+  setTheme: (t: 'system' | 'light' | 'dark') => void;
+  layout: string;
+  setLayout: (m: 'Normal' | 'Spread' | 'Compact') => void;
+  account: string | undefined;
+  snapshot: () => void;
+  publish: (() => void) | undefined;
+  closeWorld: () => void;
   setPin: (d?: C.WorldDate) => void;
   tabs: string[];
-}) {
-  const { world, run, visit, can } = ctx;
-  const { index } = world;
-  const [trash, setTrash] = useState<TrashItem[]>([]);
-  const [type, setType] = useState(C.listTypes(index)[0]?.id ?? '');
-  const [kind, setKind] = useState<C.FieldKind>('text');
-  const t = C.getType(index, type);
+}
 
-  const cal = C.defaultCalendar(index);
+function Card({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <section className="s-card">
+      {title && <h3>{title}</h3>}
+      {children}
+    </section>
+  );
+}
+
+function Row({ label, hint, children }: { label: string; hint?: string; children?: ReactNode }) {
+  return (
+    <div className="s-row">
+      <div className="s-text">
+        <strong>{label}</strong>
+        {hint && <span>{hint}</span>}
+      </div>
+      {children && <div className="s-ctl">{children}</div>}
+    </div>
+  );
+}
+
+function Segmented<T extends string>({
+  name, label, value, options, onChange,
+}: {
+  name: string;
+  label: string;
+  value: string;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <label key={o.value}>
+          <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
+          <span>{o.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export function SettingsPanel(p: SettingsProps) {
+  const { ctx, section, setSection, close } = p;
+  const can = ctx.can();
+  const meta = META[section] ?? META.General!;
+  return (
+    <div className="s-shell">
+      <div role="navigation" className="s-nav" aria-label="Settings sections">
+        <span className="s-mark" style={{ ['--i' as string]: Math.max(0, SECTIONS.indexOf(section as never)) }} aria-hidden />
+        {SECTIONS.map((s) => (
+          <button key={s} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>
+            <Icon name={META[s]!.icon as never} /> {s}
+          </button>
+        ))}
+      </div>
+      <div className="s-main">
+        <button className="s-close" title="Close settings" aria-label="Close settings" onClick={close}>
+          <Icon name="close" />
+        </button>
+        <div className="s-page" key={section}>
+          {ctx.error && <p role="alert">{ctx.error}</p>}
+          <h2>{section}</h2>
+          <p className="s-about">{meta.about}</p>
+          {section === 'General' && (
+            <>
+              <Card title="Appearance">
+                <Row label="Theme" hint="System follows your device setting.">
+                  <Segmented
+                    name="theme"
+                    label="Theme"
+                    value={p.theme}
+                    onChange={p.setTheme}
+                    options={[
+                      { value: 'system', label: 'System' },
+                      { value: 'light', label: 'Light' },
+                      { value: 'dark', label: 'Dark' },
+                    ]}
+                  />
+                </Row>
+              </Card>
+              <Card title="Layout">
+                <Row label="Panel arrangement" hint="Normal balances panels, Spread gives the page more room, Compact fits more on screen.">
+                  <Segmented
+                    name="layout"
+                    label="Layout"
+                    value={p.layout}
+                    onChange={p.setLayout}
+                    options={(['Normal', 'Spread', 'Compact'] as const).map((value) => ({ value, label: value }))}
+                  />
+                </Row>
+              </Card>
+            </>
+          )}
+          {section === 'Calendar' && <CalendarSection {...p} />}
+          {section === 'Types' && (can ? <div className="s-card s-types"><TypesEditor ctx={ctx} tabs={p.tabs} /></div> : <Card>You do not have permission to edit types.</Card>)}
+          {section === 'Assistant' && (
+            <div className="s-assistant">
+              <AssistantSettings ctx={ctx} />
+            </div>
+          )}
+          {section === 'Data' && <DataSection {...p} />}
+          {section === 'Shortcuts' && (
+            <Card>
+              <table className="s-keys">
+                <tbody>
+                  {SHORTCUTS.map((k) => (
+                    <tr key={k.action}>
+                      <th scope="row">{k.action}</th>
+                      <td>
+                        {k.keys.split('·').map((alt, i) => (
+                          <span key={i}>
+                            {i > 0 && ' · '}
+                            {alt.trim().split(/\s+/).map((key, j) => <kbd key={j}>{key}</kbd>)}
+                          </span>
+                        ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          )}
+          {section === 'Account' && (
+            <Card>
+              <Row
+                label={p.account ? 'Signed in' : 'Signed out'}
+                hint={p.account ? 'Signed in to ' + p.account : 'Working locally. You are signed out.'}
+              >
+                <button onClick={p.closeWorld}>Close world and manage account</button>
+              </Row>
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DataSection({ ctx, snapshot, publish, closeWorld, close }: SettingsProps) {
+  const { world, run, visit, can } = ctx;
+  const [trash, setTrash] = useState<TrashItem[]>([]);
   useEffect(() => {
-    if (panel === 'Trash' && can()) run(async () => setTrash(await world.listTrash()));
+    if (can()) run(async () => setTrash(await world.listTrash()));
   }, []);
-  if (panel === 'Calendar')
-    return (
-      <>
-        {cal && <DatePicker key={JSON.stringify(cal)} {...{ cal, ctx, setPin, setPanel }} />}
-        {can() && (
-          <>
-            {cal && (
-              <>
-                <label>
-                  Default calendar
-                  <select
-                    aria-label="Default calendar"
-                    value={cal.id}
-                    onChange={(e) => {
-                      if (can()) C.setDefaultCalendar(index, e.target.value);
-                    }}
-                  >
-                    {C.listCalendars(index).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <CalendarRules key={JSON.stringify(cal)} cal={cal} ctx={ctx} />
-              </>
+  return (
+    <>
+      {can() && (
+        <>
+          <Card title="Backup and sharing">
+            <Row label="Snapshots" hint="Save a restorable copy of the world as it is right now.">
+              <button onClick={snapshot}>
+                <Icon name="snapshot" /> Take snapshot
+              </button>
+            </Row>
+            {publish && (
+              <Row label="Share online" hint="Publish this world so players can open it.">
+                <button data-publish onClick={publish}>
+                  <Icon name="upload" /> Put online
+                </button>
+              </Row>
             )}
+          </Card>
+          <Card title="Trash">
+            {trash.length ? (
+              trash.map((item) => (
+                <Row key={item.id} label={item.name}>
+                  <button
+                    onClick={() =>
+                      run(async () => {
+                        if (can()) {
+                          await world.restoreEntity(item.id);
+                          visit(item.id);
+                          close();
+                        }
+                      })
+                    }
+                  >
+                    <Icon name="return" /> Restore
+                  </button>
+                </Row>
+              ))
+            ) : (
+              <p className="s-empty">Trash is empty</p>
+            )}
+          </Card>
+        </>
+      )}
+      <Card title="Danger zone">
+        <div className="s-danger">
+          <Row label="Close world" hint="Saves and leaves this world. Unsaved tabs are closed; nothing is deleted.">
+            <button className="danger" onClick={closeWorld}>Close world</button>
+          </Row>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+function CalendarSection({ ctx, setPin, close }: SettingsProps) {
+  const { run, can } = ctx;
+  const { index } = ctx.world;
+  const cal = C.defaultCalendar(index);
+  return (
+    <>
+      {cal && (
+        <Card title="Current date">
+          <DatePicker key={JSON.stringify(cal)} {...{ cal, ctx, setPin, close }} />
+        </Card>
+      )}
+      {can() && (
+        <>
+          {cal && (
+            <Card title="Calendar">
+              <Row label="Default calendar" hint="Dates across the world are read and written with this calendar.">
+                <select
+                  aria-label="Default calendar"
+                  value={cal.id}
+                  onChange={(e) => {
+                    if (can()) C.setDefaultCalendar(index, e.target.value);
+                  }}
+                >
+                  {C.listCalendars(index).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <CalendarRules key={JSON.stringify(cal)} cal={cal} ctx={ctx} />
+            </Card>
+          )}
+          <Card>
             <details open={!cal}>
               <summary>
                 <Icon name="plus" /> Add calendar
               </summary>
               <form
+                className="s-form"
                 onSubmit={(e) => {
                   e.preventDefault();
                   const data = new FormData(e.currentTarget);
@@ -84,37 +298,19 @@ export function Settings({
                 <button>Add calendar</button>
               </form>
             </details>
-          </>
-        )}
-      </>
-    );
-  if (!can()) return null;
-  if (panel === 'Trash')
-    return (
-      <>
-        {trash.length
-          ? trash.map((item) => (
-              <p key={item.id}>
-                {item.name}
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      if (can()) {
-                        await world.restoreEntity(item.id);
-                        visit(item.id);
-                        setPanel('');
-                      }
-                    })
-                  }
-                >
-                  <Icon name="return" /> Restore
-                </button>
-              </p>
-            ))
-          : 'Trash is empty'}
-      </>
-    );
-  if (panel !== 'Types') return null;
+          </Card>
+        </>
+      )}
+    </>
+  );
+}
+
+function TypesEditor({ ctx, tabs }: { ctx: Context; tabs: string[] }) {
+  const { world, run, can } = ctx;
+  const { index } = world;
+  const [type, setType] = useState(C.listTypes(index)[0]?.id ?? '');
+  const [kind, setKind] = useState<C.FieldKind>('text');
+  const t = C.getType(index, type);
   const types = C.listTypes(index);
   const targets = types.some((t) => t.id === C.MAP_TYPE)
     ? types
@@ -122,6 +318,7 @@ export function Settings({
   return (
     <>
       <form
+        className="s-form"
         onSubmit={(e) => {
           e.preventDefault();
           const form = e.currentTarget;
@@ -139,7 +336,7 @@ export function Settings({
       </form>
       {t && (
         <>
-          <select aria-label="Edit type" value={type} onChange={(e) => setType(e.target.value)}>
+          <select aria-label="Edit type" className="s-pick" value={type} onChange={(e) => setType(e.target.value)}>
             {types.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
@@ -166,8 +363,8 @@ export function Settings({
           {t.fields
             .filter((f) => !f.gmOnly || can())
             .map((f) => (
-              <div key={f.id}>
-                <div className="row">
+              <div key={f.id} className="s-field">
+                <div className="s-field-main">
                   {f.gmOnly && <small>GM only</small>}<input
                     aria-label="Field label"
                     defaultValue={f.label}
@@ -255,6 +452,7 @@ export function Settings({
                 )}
                 {f.kind === 'select' && (
                   <form
+                    className="s-form"
                     onSubmit={(e) => {
                       e.preventDefault();
                       const form = e.currentTarget;
@@ -276,6 +474,7 @@ export function Settings({
               </div>
             ))}
           <form
+            className="s-form s-add-field"
             onSubmit={(e) => {
               e.preventDefault();
               const form = e.currentTarget;
@@ -331,12 +530,12 @@ function DatePicker({
   cal,
   ctx,
   setPin,
-  setPanel,
+  close,
 }: {
   cal: C.CalendarDef;
   ctx: Context;
   setPin: (d?: C.WorldDate) => void;
-  setPanel: (s: string) => void;
+  close: () => void;
 }) {
   const { world, now, can, run } = ctx;
   const [text, setText] = useState(now ? C.formatDate(cal, now) : '');
@@ -355,7 +554,7 @@ function DatePicker({
         C.setCampaignDate(world.index, date);
         setPin();
       } else setPin(date);
-      setPanel('');
+      close();
     });
   }
   return (

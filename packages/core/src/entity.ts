@@ -277,7 +277,7 @@ export function imageHashes(doc: Y.Doc, type: TypeDef | undefined): Set<string> 
   const hashes = new Set<string>();
   if (type?.id === MAP_TYPE && doc.share.has('map')) {
     const base = doc.getMap('map').get('base');
-    if (isMapBase(base)) {
+    if (isMapBase(base) && base.kind !== 'city') {
       hashes.add(base.hash);
       for (const level of base.tiles?.hashes ?? []) for (const hash of level) hashes.add(hash);
     }

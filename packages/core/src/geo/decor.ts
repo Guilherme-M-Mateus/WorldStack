@@ -1,5 +1,5 @@
 import { biomeIds } from './biomes.js';
-import { H, W, biomes, rng, type Icon, type World } from './types.js';
+import { H, W, rng, type Icon, type World } from './types.js';
 
 const DRY = new Set([biomeIds.hot, biomeIds.cold, biomeIds.dunes, biomeIds.steppe]);
 
@@ -78,7 +78,8 @@ export function decorate(w: World, seed: number): void {
       for (let c = Math.max(1, Math.round((g.area[i]! * 0.8) / (size * size))); c > 0; c--)
         place(i, rand() < 0.5 ? 'd-hill' : 'd-hills', size);
     } else {
-      const def = biomes[b]!;
+      const def = w.table[b];
+      if (!def) continue;
       if (!def.icons.length) continue;
       const e = (def.density * g.area[i]!) / (sp * sp);
       for (let c = Math.floor(e) + (rand() < e - Math.floor(e) ? 1 : 0); c > 0; c--) {

@@ -1,3 +1,4 @@
+import { Icon } from './icon.js';
 import { useEffect, useState } from 'react';
 import * as C from '@worldstack/core';
 import * as Y from 'yjs';
@@ -10,8 +11,9 @@ export function ViewAs({ ctx }: { ctx: Context }) {
   if (ctx.sync && !ctx.sync.canWrite('index')) return null;
   const v = ctx.audience;
   return (
-    <label className="view-as">
-      View as{' '}
+    <label className={'view-as' + (v.role === 'owner' || v.role === 'gm' ? '' : ' previewing')} title="Preview the world as a player or viewer sees it">
+      <Icon name="eye" />
+      <span>View as</span>
       <select
         aria-label="View as"
         value={v.role === 'player' ? v.userId : v.role === 'viewer' ? 'viewer' : 'gm'}

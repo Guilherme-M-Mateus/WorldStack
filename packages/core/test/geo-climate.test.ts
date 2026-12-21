@@ -36,9 +36,18 @@ test('equator is warmer than 60°, and temperature falls 6.5 °C per km of heigh
   const lo = run(block(200, 1850, 40, 980, () => 100), 70, -70), hi = run(block(200, 1850, 40, 980, () => 1100), 70, -70);
   const land = (i: number) => lo.water[i] === 0 && lo.coast[i]! > 3;
   expect(mean(lo.temp, (i) => land(i) && Math.abs(lo.lat[i]!) < 8)).toBeGreaterThan(mean(lo.temp, (i) => land(i) && Math.abs(lo.lat[i]!) > 55) + 20);
-  const drop = mean(lo.temp, land) - mean(hi.temp, land);
+  // poleward of the subtropical deserts, whose dryness warming depends on rain the height changes
+  const drop = mean(lo.temp, (i) => land(i) && Math.abs(lo.lat[i]!) > 48) - mean(hi.temp, (i) => land(i) && Math.abs(lo.lat[i]!) > 48);
   expect(drop).toBeCloseTo(6.5, 1);
   expect(mean(lo.amp, (i) => land(i) && Math.abs(lo.lat[i]!) > 50)).toBeGreaterThan(mean(lo.amp, (i) => lo.water[i] === 1 && Math.abs(lo.lat[i]!) > 50));
+});
+
+test('dry subtropical land runs ~5 °C hotter than wet land at the same latitude', () => {
+  const h = block(200, 1850, 40, 980, () => 100);
+  const wet = run(h, 30, 10, { temperature: 0, humidity: 100 }), dry = run(h, 30, 10, { temperature: 0, humidity: -100 });
+  const inland = (i: number) => wet.water[i] === 0 && wet.coast[i]! > 3;
+  expect(mean(dry.temp, inland) - mean(wet.temp, inland)).toBeGreaterThan(4);
+  expect(mean(dry.temp, inland)).toBeGreaterThan(25);
 });
 
 test('a north-south ridge at 45°N dries its east (lee) side', () => {

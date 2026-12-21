@@ -108,7 +108,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.screenshot({ path: test.info().outputPath('empty.png'), animations: 'disabled' });
     await click('Account');
     await expect(page.getByRole('dialog')).toContainText('Working locally');
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     await click('Types');
     await fill('Type name', 'City');
     await click('Add type');
@@ -120,7 +120,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await fill('Field name', 'Portrait');
     await page.getByLabel('Field kind').selectOption('image');
     await click('Add field');
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     for (const name of ['North', 'South']) {
       await click('New entity');
       await fill('Entity name', name);
@@ -144,6 +144,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByLabel('Return to campaign').click();
     await expect(page.getByLabel('Motto', { exact: true })).toHaveValue('Before');
     await click('Settings');
+    await click('Data');
     await click('Take snapshot');
     await page.getByTitle('Close world').click();
     await click('Open world folder');
@@ -196,10 +197,10 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     page.once('dialog',dialog=>dialog.accept());
     await click('Make secret again');
     await expect(page.getByText('Reveal to everyone',{exact:true})).toBeVisible();
-    await click('Move to trash');
+    await page.getByRole('button', { name: 'Move to trash' }).first().click();
     await expect(page.locator('nav')).not.toContainText('South');
     await click('Settings');
-    await click('Trash');
+    await click('Data');
     await click('Restore');
     await expect(page.getByLabel('Entity title')).toHaveValue('South');
     await click('Sessions');
@@ -218,8 +219,8 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await click('Journal');
     await expect(page.locator('[data-body="Journal"] .tiptap')).toContainText('Session 1');
     await click('Settings');
-    await page.getByLabel('Theme').selectOption('dark');
-    await click('Close');
+    await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'Dark' }).check();
+    await page.getByTitle('Close settings').click();
     await page.screenshot({ path: test.info().outputPath('dark.png') });
     await click('New entity');
     await page.getByLabel('Type', { exact: true }).selectOption({ label: 'Map' });
@@ -301,7 +302,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.screenshot({ path: test.info().outputPath('calendar.png') });
     await click('Save calendar');
     await expect(page.getByTitle('Open calendar')).toContainText('Dawn');
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     await page.getByTitle('Hide navigator').click();
     await expect(page.getByLabel('Search')).toBeHidden();
     await page.getByTitle('Fullscreen map').click();
@@ -333,7 +334,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await click('Types');
     await fill('New Status choice', 'Petrified');
     await page.getByPlaceholder('New Status choice').locator('..').getByText('Add choice').click();
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     for (const [type, name] of [
       ['Character', 'Aria'],
       ['Faction', 'Guild'],
@@ -381,12 +382,12 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
       .locator('summary')
       .click();
     await page.getByLabel('Faction allows Location').check();
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     await expect(options('Faction')).toHaveText(['Add faction…', 'Guild', 'Port']);
     await click('Types');
     page.once('dialog', (dialog) => dialog.accept());
     await click('Update Character defaults');
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     await expect(options('Faction')).toHaveText(['Add faction…', 'Guild']);
     await page.getByTitle('New map').click();
     await fill('Map name', 'Starter map');
@@ -498,7 +499,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await click('Get the book list');
     await click('Download');
     await expect(page.getByLabel('Use System Reference Document 5.2')).toBeChecked();
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     replies = [
       sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'r1', function: { name: 'search_rules', arguments: '{"query":"grappled"}' } }] }, finish_reason: 'tool_calls' }] }),
       sse({ choices: [{ delta: { content: 'Speed 0 [SRD 5.2 · Grappled](rule:srd-2024_grappled).' }, finish_reason: 'stop' }] }),
@@ -518,7 +519,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.keyboard.press('Control+Space');
     await page.getByLabel('Ask the assistant').fill('Who is here?');
     await page.getByLabel('Ask the assistant').press('Enter');
-    await expect(page.locator('.assistant .tool')).toContainText('list entities');
+    await expect(page.locator('.assistant .tool')).toContainText('Listed entities');
     await expect(page.locator('.assistant .log')).toContainText('You have Aria.');
     await page.locator('.assistant .link', { hasText: 'Aria' }).click();
     await expect(page.getByLabel('Entity title')).toHaveValue('Aria');
@@ -538,7 +539,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     ];
     await page.getByLabel('Ask the assistant').fill('Table please');
     await page.getByLabel('Ask the assistant').press('Enter');
-    const answer = page.locator('.log div.assistant .md').last();
+    const answer = page.locator('.log div.answer .md').last();
     await expect(answer.locator('td').first()).toHaveText('Aria');
     await expect(answer).toContainText('<script>window.hacked = 1</script>');
     expect(await page.evaluate(() => (window as any).hacked)).toBeUndefined();
@@ -565,18 +566,14 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByLabel('Ask the assistant').fill('Tidy up the harbour');
     await page.getByLabel('Ask the assistant').press('Enter');
     await expect(page.locator('.assistant .log')).toContainText('Proposed.');
-    await page.getByRole('button', { name: 'Proposals · 1' }).click();
+    // Proposals pop up above the composer with one Accept / Deny decision for the whole set.
     const changes = page.locator('.assistant .proposal');
     await expect(changes.locator('h3')).toHaveText('1 new entity, 1 rename, 1 move to trash');
-    await changes.getByLabel('Trash Odo Brask').uncheck();
-    await changes.getByText('Accept selected').click();
-    await expect(changes.getByLabel('Results')).toContainText('Rename Saltmere Warden to Saltmere Keeper: done');
+    await changes.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect(page.locator('.assistant .log')).toContainText('Accepted: 1 new entity, 1 rename, 1 move to trash');
     await expect(page.locator('nav').getByText('Saltmere Keeper', { exact: true })).toBeVisible();
-    await expect(page.locator('nav').getByText('Odo Brask', { exact: true })).toBeVisible();
-    await expect(changes.locator('h3')).toHaveText('1 move to trash');
-    await changes.getByText('Reject').click();
-    await expect(page.locator('.assistant')).toContainText('No pending proposals.');
-    await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await expect(page.locator('nav').getByText('Odo Brask', { exact: true })).toHaveCount(0);
+    await expect(changes).toHaveCount(0);
     // Pins: a new entity and its pin in one change set; the GM nudges the pin before accepting.
     let starter = '';
     replies = [
@@ -591,8 +588,8 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByLabel('Ask the assistant').fill('Put a warden on the pier');
     await page.getByLabel('Ask the assistant').press('Enter');
     await expect(page.locator('.assistant .log')).toContainText('Pinned.');
-    await page.getByRole('button', { name: 'Proposals · 1' }).click();
     await expect(changes.locator('h3')).toHaveText('1 new entity, 1 pin');
+    await changes.getByText('Details').click();
     await expect(changes.locator('.pin-preview img')).toBeVisible();
     await expect(changes.locator('.pin-preview .pin.keep')).toHaveCount(1);
     const newPin = changes.getByLabel(/^Pier Warden: new pin/);
@@ -600,11 +597,9 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await expect(newPin).toHaveAttribute('style', /left: 25%/);
     await newPin.press('Shift+ArrowRight');
     await expect(newPin).toHaveAttribute('style', /left: 30%/);
-    await changes.getByText('Accept all').click();
-    await expect(changes.locator('h3')).toHaveText('Accepted: 1 new entity, 1 pin');
-    await expect(changes.getByLabel('Results')).toContainText('Pins on Starter map: done');
-    await expect(page.locator('.assistant')).toContainText('No pending proposals.');
-    await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await changes.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect(page.locator('.assistant .log')).toContainText('Accepted: 1 new entity, 1 pin');
+    await expect(changes).toHaveCount(0);
     // Vision: view_map sends the drawn map to the model and shows what it saw.
     replies = [
       sse({ choices: [{ delta: { tool_calls: [call(0, 'view_map', { map: starter })] }, finish_reason: 'tool_calls' }] }),
@@ -613,9 +608,9 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     await page.getByLabel('Ask the assistant').fill('Look at the starter map');
     await page.getByLabel('Ask the assistant').press('Enter');
     await expect(page.locator('.assistant .log')).toContainText('I see the map.');
-    await expect(page.locator('.assistant p.tool', { hasText: 'view map' }).locator('img')).toBeVisible();
+    await expect(page.locator('.assistant .tool', { hasText: 'Viewed' }).locator('img')).toBeVisible();
     expect(bodies.at(-1)).toContain('"image_url":{"url":"data:image/jpeg;base64,');
-    await page.locator('.assistant p.tool', { hasText: 'view map' }).getByTitle('Show the image').click();
+    await page.locator('.assistant .tool', { hasText: 'Viewed' }).getByTitle('Show the image').click();
     await expect(page.getByRole('dialog', { name: 'Image' }).locator('img')).toBeVisible();
     await page.getByTitle('Close image').click();
     // A pasted image goes out with the message; a provider that rejects images gets a text note instead.
@@ -631,7 +626,7 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     expect(bodies[sentBefore]).toContain('data:image/');
     expect(bodies[sentBefore + 1]).toContain('[image omitted: this model cannot read images]');
     expect(bodies[sentBefore + 1]).not.toContain('data:image/');
-    await expect(page.locator('.assistant .note')).toContainText("This model can't read images");
+    await expect(page.locator('.assistant .note', { hasText: "This model can't read images" })).toBeVisible();
     // The model is now text-only: no view tools are offered.
     replies = [sse({ choices: [{ delta: { content: 'Ok.' }, finish_reason: 'stop' }] })];
     await page.getByLabel('Ask the assistant').fill('Again');
@@ -706,10 +701,11 @@ test('GM reveals to one player, previews and ends a session', async ({ page }) =
     await page.getByPlaceholder('Field name').fill('Motive');
     await page.getByLabel('GM only').check();
     await click('Add field');
-    await click('Close');
+    await page.getByTitle('Close settings').click();
     await click('Settings');
+    await click('Data');
     await click('Put online');
-    if (await page.getByRole('dialog').isVisible()) await click('Close');
+    if (await page.getByRole('dialog').isVisible()) await page.getByTitle('Close settings').click();
     const worlds = async () => (await server.api('GET', '/api/worlds', undefined, owner.accessToken)).json;
     await expect.poll(async () => (await worlds()).length).toBe(1);
     const id = (await worlds())[0].id;
@@ -855,22 +851,52 @@ test('interactive atlas tiles, measurements, hidden layers and nested maps', asy
     await place(0.65, 0.7);
     await click('Finish region');
     await expect(layers.getByText('Region · Port')).toBeVisible();
-    await expect(canvas.locator('path[fill-opacity="0.27"]')).toHaveCount(1);
+    await expect(canvas.locator('.atlas-region')).toHaveCount(1);
+    await field('Draw').selectOption('Territory');
+    await field('Claimed by').selectOption({ label: 'Port' });
+    await place(0.55, 0.55);
+    await place(0.64, 0.55);
+    await place(0.64, 0.7);
+    await click('Finish territory');
+    await field('Regions').uncheck();
+    await expect(canvas.locator('.atlas-region')).toHaveCount(0);
+    await expect(canvas.locator('.atlas-territory')).toHaveCount(1);
+    await field('Territories').uncheck();
+    await field('Regions').check();
+    await expect(canvas.locator('.atlas-region')).toHaveCount(1);
+    await expect(canvas.locator('.atlas-territory')).toHaveCount(0);
     await field('Draw').selectOption('Label');
     await field('Label text').fill('Lost cave');
     await field('GM only').check();
     await place(0.6, 0.5);
     await click('Finish label');
     await expect(canvas.getByText('Lost cave')).toBeVisible();
+    // Drag and drop: an entity dragged from the navigator onto the map becomes a pin where it lands.
+    const pins = await canvas.locator('.atlas-pin').count();
+    await page.locator('nav').getByRole('button', { name: /^Port/ }).dragTo(canvas, {
+      targetPosition: { x: box.width * 0.45, y: box.height * 0.3 },
+    });
+    await expect(canvas.locator('.atlas-pin')).toHaveCount(pins + 1);
+    await expect(page.locator('.pins summary')).toContainText('Pins · ' + (pins + 1));
+    await page.locator('.pins summary').click();
+    await page.getByRole('button', { name: 'Remove pin for Port' }).click();
+    await expect(canvas.locator('.atlas-pin')).toHaveCount(pins);
     await field('Draw').selectOption('Fog');
     await place(0.5, 0.35);
     await place(0.6, 0.35);
     await place(0.6, 0.6);
     await click('Finish fog');
+    await field('Labels').uncheck();
+    await expect(canvas.getByText('Lost cave')).toHaveCount(0);
+    await field('Labels').check();
     await expect(canvas.locator('.leaflet-fog-pane path')).toHaveCount(1);
     await layers.locator('summary').first().click();
     await field('Place public pin').selectOption({ label: 'Port' });
-    await place(0.5, 0.55);
+    const cave = canvas.getByText('Lost cave');
+    const original = (await cave.boundingBox())!;
+    const anchor = original.y + original.height / 2;
+    await page.mouse.click(original.x + original.width / 2, anchor);
+    await expect.poll(async () => (await cave.boundingBox())?.y ?? 0).toBeGreaterThan(anchor);
     await field('Open Port').click();
     await expect(field('Map image')).toBeVisible();
     await page.locator('.map-trail').getByRole('button', { name: 'Coast ›' }).click();
@@ -941,10 +967,48 @@ test('procedural world: region edits, biome override and claims', async ({ page 
     await canvas.hover({ position: { x: 5, y: 5 } });
     await canvas.hover();
     await expect(info).toContainText('Glacier');
+    // Detailed: set an exact height; Change biome: fill the connected patch.
+    await tools.getByLabel('Tool', { exact: true }).selectOption('Height');
+    await tools.getByLabel('Height', { exact: true }).fill('4321');
+    await canvas.click();
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await canvas.hover({ position: { x: 5, y: 5 } });
+    await canvas.hover();
+    await expect(info).toContainText('4321 m');
+    await tools.getByLabel('Mode', { exact: true }).selectOption('Change biome');
+    await tools.getByLabel('Select', { exact: true }).selectOption('Fill');
+    await tools.getByLabel('Biome', { exact: true }).selectOption({ label: 'Dunes' });
+    await canvas.click();
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    await canvas.hover({ position: { x: 5, y: 5 } });
+    await canvas.hover();
+    await expect(info).toContainText('Dunes');
+    // A plane renames the sea and brings its own biomes; back to Material for the rest.
+    await tools.locator('.world-rules > summary').click();
+    await tools.getByLabel('Preset', { exact: true }).selectOption('Plane of Fire');
+    await tools.locator('.world-rules > summary').click();
+    await expect(info).toHaveAttribute('aria-busy', 'false');
+    const box = (await canvas.boundingBox())!, seen: string[] = [];
+    for (const [fx, fy] of [[0.2, 0.3], [0.7, 0.3], [0.3, 0.7], [0.8, 0.7], [0.5, 0.2]] as const) {
+      await canvas.hover({ position: { x: box.width * fx, y: box.height * fy } });
+      seen.push(await info.innerText());
+    }
+    expect(seen.join(' | ')).toMatch(/Magma sea|Ash waste|Cinder dunes|Obsidian peaks/);
+    await tools.locator('.world-rules > summary').click();
+    await tools.getByLabel('Preset', { exact: true }).selectOption('Material plane');
+    await tools.locator('.world-rules > summary').click();
+    await tools.getByLabel('Mode', { exact: true }).selectOption('Detailed');
     await tools.getByLabel('Tool', { exact: true }).selectOption('Claim');
     await tools.getByLabel('Entity', { exact: true }).selectOption({ label: 'Varn' });
     await tools.getByRole('button', { name: /^New claim/ }).click();
     await canvas.click();
+    await expect(canvas.locator('svg.world-map path.claim')).toBeAttached();
+    const layers = page.locator('.atlas-layers:not(.terrain-tools)');
+    await layers.locator('summary').first().click();
+    await layers.getByLabel('Territories').uncheck();
+    await expect(canvas.locator('svg.world-map path.claim')).toHaveCount(0);
+    await layers.getByLabel('Territories').check();
+    await layers.locator('summary').first().click();
     await expect(canvas.locator('svg.world-map path.claim')).toBeAttached();
     await canvas.hover({ position: { x: 5, y: 5 } });
     await canvas.hover();
@@ -954,8 +1018,140 @@ test('procedural world: region edits, biome override and claims', async ({ page 
     await page.locator('nav').getByText('Highlands', { exact: true }).click();
     await expect(info).toHaveAttribute('aria-busy', 'false', { timeout: 15000 });
     await canvas.hover();
-    await expect(info).toContainText('Glacier');
+    await expect(info).toContainText('Dunes');
     await expect(info).toContainText('Claimed by Varn');
+    expect(errors).toEqual([]);
+  } finally {
+    for (const db of dbs.values()) await db.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('place city, promote a building and rezone its ward', async ({ page }) => {
+  const { root, dbs, errors } = await browserFolder(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
+  try {
+    await page.goto('/');
+    await page.getByText('Create a world', { exact: true }).click();
+    await page.getByPlaceholder('World name').fill('City test');
+    await click('Choose folder and create');
+    await click('New entity');
+    await page.getByLabel('Type', { exact: true }).selectOption({ label:'Location' });
+    await page.getByPlaceholder('Entity name').fill('Testford');
+    await click('Create entity');
+    await expect(page.getByRole('button',{name:'Place on a map first'})).toBeDisabled();
+    await page.getByLabel('Population',{exact:true}).fill('2400');
+    await page.getByLabel('Population',{exact:true}).blur();
+    await page.getByTitle('New map').click();
+    await page.getByPlaceholder('Map name').fill('Highlands');
+    await click('Create map');
+    await page.getByText('Generate world', { exact: true }).click();
+    await page.getByLabel('Seed', { exact: true }).fill('1234');
+    await page.getByLabel('Detail', { exact: true }).selectOption('10000');
+    await click('Create world');
+    const info = page.locator('.terrain-info'), canvas = page.locator('.atlas .map-view');
+    await expect(info).toHaveText('Hover to inspect terrain', { timeout: 15000 });
+    const bounds = (await canvas.boundingBox())!;
+    const cx=bounds.x+bounds.width/2, cy=bounds.y+bounds.height/2;
+    await page.getByText('Layers & scale',{exact:true}).click();
+    await page.getByLabel('Draw',{exact:true}).selectOption('LineString');
+    await page.mouse.click(cx-85,cy);
+    await page.mouse.click(cx+85,cy);
+    await click('Finish path');
+    await page.getByText('Layers & scale',{exact:true}).click();
+    await click('Place city');
+    await page.mouse.move(cx,cy+8);
+    await expect(canvas.locator('.snap-ring')).toBeVisible();
+    await page.screenshot({path:'/tmp/city-ui-snap.png'});
+    await page.keyboard.down('Alt');
+    await page.mouse.move(cx+1,cy+8);
+    await expect(canvas.locator('.snap-ring')).toHaveCount(0);
+    await page.keyboard.up('Alt');
+    await page.mouse.click(cx,cy+8);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('2 roads: W, E');
+    await click('Cancel');
+    await page.getByLabel('Place public pin',{exact:true}).selectOption({label:'Testford'});
+    await page.mouse.click(cx,cy+8);
+    await canvas.getByLabel('Open Testford').click({button:'right'});
+    await page.getByRole('menuitem',{name:'Open page'}).click();
+    await click('Create city');
+    await expect(dialog.getByLabel('Population')).toHaveValue('2400');
+    await dialog.getByRole('button',{name:'Cancel'}).click();
+    await canvas.getByLabel('Open Testford').click({button:'right'});
+    await page.getByRole('menuitem',{name:'Create city here…'}).click();
+    await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('Testford');
+    await expect(dialog).toContainText('2 roads: W, E');
+    await dialog.getByLabel('Population').fill('3000');
+    await click('Create');
+    await expect(canvas.locator('img.city-image')).toBeAttached({ timeout: 20000 });
+    await expect(canvas.locator('.atlas-pin').first()).toBeAttached();
+    const panel = page.locator('.city-tools'), tool = panel.getByLabel('Tool', { exact: true });
+    await expect(page.locator('.city-info')).toHaveAttribute('aria-busy','false');
+    await canvas.locator('img.city-image').evaluate(img => (img as HTMLImageElement).decode());
+    await panel.locator('summary').click();
+    await click('City data');
+    await click('Advanced');
+    await dialog.getByRole('button',{name:'Remove',exact:true}).first().click();
+    await expect(dialog).toContainText('1 road: E');
+    await click('Re-read site from world map');
+    await expect(dialog).toContainText('2 roads: W, E');
+    await dialog.getByRole('button',{name:'Cancel'}).click();
+
+    await expect(info).toHaveAttribute('aria-busy','false');
+    const box = (await canvas.boundingBox())!;
+    let point;
+    for (let i = 0; i < 160; i++) {
+      const r = Math.sqrt(i)*7;
+      const x = box.x + box.width/2 + r*Math.cos(i*2.4), y = box.y + box.height/2 + r*Math.sin(i*2.4);
+      await page.mouse.move(x,y);
+      if (/storey.*ward.*right-click/.test(await info.innerText()) && await page.evaluate(([x,y]) =>
+        !!document.elementFromPoint(x!,y!)?.classList.contains('map-view'),[x,y])) {
+        point = {x,y};
+        break;
+      }
+    }
+    expect(point).toBeTruthy();
+    await expect(info).toContainText('storey');
+    await page.mouse.dblclick(point!.x,point!.y);
+    await expect(dialog.getByText('Promote to entity',{exact:true})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await page.mouse.click(point!.x,point!.y,{button:'right'});
+    await page.getByRole('menuitem',{name:'Promote to entity…'}).click();
+    await dialog.getByLabel('Name',{exact:true}).fill('Testford House');
+    await expect(dialog.getByLabel('Link to Testford as Region')).toBeChecked();
+    await dialog.getByLabel('Secret',{exact:true}).check();
+    await page.screenshot({path:'/tmp/city-ui-promote.png',animations:'disabled'});
+    await click('Create');
+    await expect(canvas.getByLabel('Open Testford House')).toBeAttached();
+    await expect(dialog.getByRole('button',{name:'Open'})).toBeVisible();
+    await dialog.getByRole('button',{name:'Close'}).click();
+    await panel.getByLabel('Search buildings').fill('Testford House');
+    await expect(panel.locator('.building-list button')).toContainText('Testford House');
+    await page.screenshot({path:'/tmp/city-ui-buildings.png',animations:'disabled'});
+    await expect(page.locator('.pins')).toContainText('🔒 Testford House');
+    await expect(info).toHaveAttribute('aria-busy','false');
+    await tool.selectOption('Rezone');
+    await panel.getByLabel('Ward').selectOption('rich');
+    const before = Number((await panel.locator('small').textContent())!.match(/(\d+) edits?/)![1]);
+    await page.mouse.move(point!.x,point!.y);
+
+    await expect(page.locator('.city-info')).toContainText('ward');
+    await page.mouse.click(point!.x,point!.y);
+    await expect(panel.locator('small')).toContainText((before+1)+' edits');
+    await expect(info).toHaveAttribute('aria-busy','false');
+    await tool.selectOption('Add building');
+    await expect(panel.getByText(/Drag a rectangle/)).toBeVisible();
+    await page.mouse.move(point!.x,point!.y);
+    await page.mouse.down();
+    await page.mouse.move(point!.x+12,point!.y+10);
+    await page.mouse.up();
+    await expect(panel.locator('small')).toContainText((before+2)+' edits');
+    await page.getByRole('group',{name:'Map breadcrumbs'}).getByText(/Highlands/).click();
+    await expect(canvas.locator('.atlas-pin')).toHaveCount(1);
+    await canvas.getByLabel('Open Testford').click();
+    await expect(canvas.locator('img.city-image')).toBeAttached({timeout:20000});
     expect(errors).toEqual([]);
   } finally {
     for (const db of dbs.values()) await db.close().catch(() => {});

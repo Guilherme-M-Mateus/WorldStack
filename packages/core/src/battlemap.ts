@@ -1,7 +1,14 @@
+import type * as Y from 'yjs';
+import { campaignDate } from './calendars.js';
+import { getEntry, getFieldValues } from './entity.js';
+import { fieldKeys } from './mirror.js';
+import { isTimeline, resolver, startOf, visibleEntryIndex } from './time.js';
+import { getType } from './types.js';
+
 /** GM-only battle maps (Plan 10). Kept in the world database on one computer, never synced. Coordinates are image pixels. */
 export type BattleGrid = { kind: 'square' | 'hex'; size: number; x: number; y: number; feet: number };
 export type TokenRef = { kind: 'entity' | 'statblock'; id: string };
-export type BattleToken = { id: string; label: string; x: number; y: number; cells: number; color: string; ref?: TokenRef };
+export type BattleToken = { id: string; label: string; x: number; y: number; cells: number; color: string; ref?: TokenRef; /** Asset hash; without it a linked entity's image is used. */ image?: string };
 export type BattleMap = { id: string; name: string; image: string; tags: string[]; grid: BattleGrid | null; tokens: BattleToken[] };
 
 export const MAX_TOKENS = 500;
@@ -18,9 +25,10 @@ export function isBattleGrid(v: unknown): v is BattleGrid {
 }
 
 export function isBattleToken(v: unknown): v is BattleToken {
-  if (!isObj(v) || !hasKeys(v, ['id', 'label', 'x', 'y', 'cells', 'color'], ['ref'])) return false;
+  if (!isObj(v) || !hasKeys(v, ['id', 'label', 'x', 'y', 'cells', 'color'], ['ref', 'image'])) return false;
   const ref = v.ref;
-  return isText(v.id, 100) && isText(v.label, 100) && isNum(v.x, 0, 100_000) && isNum(v.y, 0, 100_000)
+  return (v.image === undefined || (typeof v.image === 'string' && /^[a-f0-9]{64}$/.test(v.image)))
+    && isText(v.id, 100) && isText(v.label, 100) && isNum(v.x, 0, 100_000) && isNum(v.y, 0, 100_000)
     && Number.isInteger(v.cells) && isNum(v.cells, 1, 6)
     && typeof v.color === 'string' && /^#[0-9a-f]{6}$/i.test(v.color)
     && (ref === undefined || (isObj(ref) && hasKeys(ref, ['kind', 'id'])
@@ -36,6 +44,29 @@ export function isBattleMap(v: unknown): v is BattleMap {
     && (v.grid === null || isBattleGrid(v.grid))
     && Array.isArray(tokens) && tokens.length <= MAX_TOKENS && tokens.every(isBattleToken)
     && new Set(tokens.map((t: BattleToken) => t.id)).size === tokens.length;
+}
+
+/** The hash of an entity's own image: the first public image field with a value (first of a gallery; timelines use the campaign date, else the latest entry). */
+export function entityImage(index: Y.Doc, id: string, doc: Y.Doc): string | undefined {
+  const entry = getEntry(index, id);
+  if (!entry) return undefined;
+  const values = getFieldValues(doc);
+  const day = campaignDate(index)?.day;
+  const resolve = resolver(index);
+  for (const f of fieldKeys(getType(index, entry.typeId)).pub.values()) {
+    if (f.kind !== 'image') continue;
+    const raw = values[f.id];
+    let value = raw;
+    if (isTimeline(raw)) {
+      const e = raw.timeline;
+      const i = day !== undefined ? visibleEntryIndex(e, day, resolve)
+        : e.reduce((best, x, k) => (best < 0 || startOf(x, resolve) >= startOf(e[best]!, resolve) ? k : best), -1);
+      value = e[i]?.value;
+    }
+    const hash = (Array.isArray(value) ? value : [value]).find((v): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v));
+    if (hash) return hash;
+  }
+  return undefined;
 }
 
 const ROOT3 = Math.sqrt(3);

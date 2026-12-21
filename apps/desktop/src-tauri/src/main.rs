@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod ai;
+mod assets;
 mod http;
 mod mcp;
 mod open5e;
@@ -72,7 +73,8 @@ fn main() {
             mcp::mcp_start,
             mcp::mcp_reply,
             mcp::mcp_stop,
-            open5e::open5e
+            open5e::open5e,
+            assets::fetch_image
         ])
         .run(tauri::generate_context!())
         .expect("WorldStack failed to start")

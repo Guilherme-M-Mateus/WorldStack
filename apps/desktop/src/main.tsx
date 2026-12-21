@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '@worldstack/ui';
 import type { Platform } from '@worldstack/storage';
 import type { Keychain } from '@worldstack/sync-client';
-import type { AiPort, McpPort, RulesPort } from '@worldstack/ai';
+import type { AiPort, FetchImage, McpPort, RulesPort } from '@worldstack/ai';
 
 declare global {
   interface Window {
@@ -134,6 +134,15 @@ const mcp: McpPort | undefined = !isTauri()
 const rules: RulesPort | undefined = isTauri()
   ? { open: () => platform.openDb('app/rules.sqlite'), fetch: (path) => invoke<string>('open5e', { path }) }
   : window.testRules && { open: () => platform.openDb(window.testRules!.path), fetch: window.testRules.fetch };
+const fetchImage: FetchImage = async (url) => {
+  if (/^\/bank\/[a-z0-9-]+\.(png|webp|jpg)$/.test(url)) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Bundled image unavailable');
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  if (!isTauri()) throw new Error('Remote artwork requires the desktop app');
+  return new Uint8Array(await invoke<ArrayBuffer>('fetch_image', { url }));
+};
 // Browser-only (tests): an in-memory keychain and the page's own fetch, since there is no Tauri backend.
 const browserSlots = new Map<string, Parameters<Keychain['write']>[1]>();
 const browserKeys: Keychain = {
@@ -145,4 +154,4 @@ const browserKeys: Keychain = {
   },
 };
 const ports = isTauri() ? { keychain, send } : { keychain: browserKeys, send: window.fetch.bind(window) };
-createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, ai, mcp, rules, ...ports }} />);
+createRoot(document.getElementById('root')!).render(<App {...{ platform, choose, onClose, ai, mcp, rules, fetchImage, ...ports }} />);

@@ -14,7 +14,7 @@ export function ChatMarkdown({ ctx, text, openRule }: { ctx: Context; text: stri
       if (href.startsWith('entity:')) {
         const name = decodeURIComponent(href.slice(7));
         const target = ctx.entries.find((e) => e.name === name);
-        return target ? <button className="link" onClick={() => ctx.visit(target.id)}>{children}</button> : <>{children}</>;
+        return target ? <button className="link" data-entity={target.id} draggable onClick={() => ctx.visit(target.id)}>{children}</button> : <>{children}</>;
       }
       if (href.startsWith('rule:'))
         return <button className="cite" title="Show the source" onClick={() => openRule?.(href.slice(5))}>{children}</button>;

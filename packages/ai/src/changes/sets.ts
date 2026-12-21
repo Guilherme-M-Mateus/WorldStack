@@ -6,6 +6,15 @@ import { draft } from './engine.js';
 export type ChangeSet = { id: string; created: number; author: string; note: string; ops: Op[] };
 export type OpResult = { op: string; status: 'applied' | 'skipped' | 'failed'; message: string };
 
+const fieldRef = (v: unknown) => typeof v === 'string' ? /^\[\[(ref:e\d+)\]\]$/.exec(v)?.[1] : undefined;
+function targetsOf(op: Op): string[] {
+  if (op.kind === 'pins') return op.add?.map(p => p.entity) ?? [];
+  if (op.kind === 'map') return [op.mapId, ...(op.set?.flatMap(f => 'entityId' in f.value && f.value.entityId ? [f.value.entityId] : []) ?? [])];
+  if (op.kind === 'fields') return [op.entityId, ...Object.values(op.set).flatMap(v =>
+    (Array.isArray(v) ? v : [v]).flatMap(x => fieldRef(x) ?? []))];
+  return 'entityId' in op ? [op.entityId] : [];
+}
+
 export function isChangeSet(v: unknown): v is ChangeSet {
   if (!v || typeof v !== 'object') return false;
   const s = v as Partial<ChangeSet>;
@@ -21,8 +30,7 @@ export function isChangeSet(v: unknown): v is ChangeSet {
       if (refs.has(op.ref)) return false;
       refs.add(op.ref);
     }
-    if (op.kind === 'pins' && op.add?.some(p => p.entity.startsWith('ref:') && !refs.has(p.entity.slice(4)))) return false;
-    if ('entityId' in op && op.entityId.startsWith('ref:') && !refs.has(op.entityId.slice(4))) return false;
+    if (targetsOf(op).some(id => id.startsWith('ref:') && !refs.has(id.slice(4)))) return false;
   }
   return true;
 }
@@ -59,7 +67,7 @@ export async function applyChangeSet(world: WorldStore, set: ChangeSet, selected
       results.push({ op: op.id, status: 'skipped', message: 'not selected' });
       continue;
     }
-    const targets = op.kind === 'pins' ? op.add?.map(p => p.entity) ?? [] : 'entityId' in op ? [op.entityId] : [];
+    const targets = targetsOf(op);
     const missing = targets.find(t => t.startsWith('ref:') && !refs.has(t.slice(4)));
     if (missing) {
       const ref = missing.slice(4);
@@ -67,13 +75,13 @@ export async function applyChangeSet(world: WorldStore, set: ChangeSet, selected
       results.push({ op: op.id, status: 'skipped', message: `Depends on ${source?.id ?? ref} (${missing})` });
       continue;
     }
-    let id = op.kind === 'pins' ? op.mapId : targets[0];
-    if (op.kind !== 'pins' && id?.startsWith('ref:')) id = refs.get(id.slice(4));
+    let id = op.kind === 'pins' || op.kind === 'map' ? op.mapId : targets[0];
+    if (id?.startsWith('ref:')) id = refs.get(id.slice(4));
     try {
       if (!can(op, id)) throw new Error('not allowed');
       // Mirror imports can partially succeed. Check the selected subset against the live world first.
       if (op.kind === 'entity' || op.kind === 'fields' || op.kind === 'edit') {
-        const preview = await (await draft(world)).preview(op.kind === 'entity' ? op : { ...op, entityId: id! });
+        const preview = await (await draft(world, refs)).preview(op);
         if (preview.problems.length) throw new Error(preview.problems.join('; '));
       }
       const problems = await applyOp(world, op, refs);
@@ -92,9 +100,18 @@ export function remainingOps(set: ChangeSet, results: OpResult[]): Op[] {
   const refs = new Map<string, string>();
   for (const op of set.ops)
     if (op.kind === 'entity' && applied.has(op.id)) refs.set('ref:' + op.ref, applied.get(op.id)!);
+  const target = (id: string) => refs.get(id) ?? id;
+  const link = (v: unknown) => {
+    const ref = fieldRef(v);
+    return ref && refs.has(ref) ? `[[${target(ref)}]]` : v;
+  };
   return set.ops.filter(op => !applied.has(op.id)).map(op =>
-    op.kind === 'pins' && op.add ? { ...op, add: op.add.map(p => ({ ...p, entity: refs.get(p.entity) ?? p.entity })) } :
-    'entityId' in op && refs.has(op.entityId) ? { ...op, entityId: refs.get(op.entityId)! } : op);
+    op.kind === 'pins' && op.add ? { ...op, add: op.add.map(p => ({ ...p, entity: target(p.entity) })) } :
+    op.kind === 'map' ? { ...op, mapId: target(op.mapId), ...(op.set && { set: op.set.map(f => 'entityId' in f.value && f.value.entityId && refs.has(f.value.entityId)
+      ? { ...f, value: { ...f.value, entityId: target(f.value.entityId) } } : f) }) } :
+    op.kind === 'fields' ? { ...op, entityId: target(op.entityId),
+      set: Object.fromEntries(Object.entries(op.set).map(([k, v]) => [k, Array.isArray(v) ? v.map(link) : link(v)])) } :
+    'entityId' in op && refs.has(op.entityId) ? { ...op, entityId: target(op.entityId) } : op);
 }
 
 export function setPinPosition(set: ChangeSet, opId: string, pin: string, x: number, y: number): ChangeSet {

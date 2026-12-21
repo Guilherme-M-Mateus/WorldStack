@@ -22,3 +22,6 @@ export * from './audience.js';
 export * from './reveals.js';
 export * from './sessions.js';
 export * from './terrain.js';
+export * from './city/index.js';
+export type { Era } from './calendar.js';
+export type { Era as CityEra } from './city/index.js';

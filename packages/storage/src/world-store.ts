@@ -771,6 +771,46 @@ export class WorldStore {
     await this.queue.run(() => this.db.run('DELETE FROM battlemaps WHERE id = ?', [id]));
   }
 
+  /** Saved assistant conversations: local only, like battle maps. `data` is `{ messages, attachments }`; shapes are the caller's. */
+  async listConversations(): Promise<{ id: string; title: string; updated: number }[]> {
+    this.#assertOpen();
+    return this.queue.run(() =>
+      this.db.all<{ id: string; title: string; updated: number }>('SELECT id, title, updated FROM conversations ORDER BY updated DESC'),
+    );
+  }
+
+  /** Undefined when missing or malformed. */
+  async loadConversation(id: string): Promise<{ messages: unknown[]; attachments: unknown[] } | undefined> {
+    this.#assertOpen();
+    const [row] = await this.queue.run(() => this.db.all<{ data: string }>('SELECT data FROM conversations WHERE id = ?', [id]));
+    try {
+      const v = JSON.parse(row?.data ?? 'null') as { messages?: unknown; attachments?: unknown } | null;
+      const ok = Array.isArray(v?.messages) && v.messages.every((m) => {
+        const r = m as { role?: unknown; parts?: unknown } | null;
+        return !!r && typeof r === 'object' && (r.role === 'user' || r.role === 'assistant') && Array.isArray(r.parts);
+      });
+      if (ok) return { messages: v.messages as unknown[], attachments: Array.isArray(v?.attachments) ? v.attachments : [] };
+    } catch {}
+    if (row) await this.deleteConversation(id).catch(() => {});
+    return undefined;
+  }
+
+  async saveConversation(id: string, title: string, messages: unknown[], attachments: unknown[] = []): Promise<void> {
+    this.#assertWritable();
+    const data = JSON.stringify({ messages, attachments });
+    if (!id || id.length > 200) throw new StorageError('Invalid conversation');
+    if (data.length > 20_000_000) throw new StorageError('This conversation is too large to save');
+    await this.queue.run(async () => {
+      await this.db.run('INSERT OR REPLACE INTO conversations(id, title, data, updated) VALUES (?, ?, ?, ?)', [id, title.slice(0, 200), data, Date.now()]);
+      await this.db.run('DELETE FROM conversations WHERE id NOT IN (SELECT id FROM conversations ORDER BY updated DESC LIMIT 200)');
+    });
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    this.#assertWritable();
+    await this.queue.run(() => this.db.run('DELETE FROM conversations WHERE id = ?', [id]));
+  }
+
   /** Rows of one kind, oldest first. Kept on this computer only: never synced, mirrored or sent to the server. */
   async listLocal(kind: string): Promise<unknown[]> {
     this.#assertOpen();

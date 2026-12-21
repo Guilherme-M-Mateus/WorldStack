@@ -33,6 +33,15 @@ const paths: Record<string, string> = {
   plus: 'M5 12h14M12 5v14',
   down: 'M6 9l6 6 6-6',
   end: 'M4 12h11m-4-4 4 4-4 4M19 5v14',
+  sparkles: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8zM5 2l.6 1.4L7 4l-1.4.6L5 6l-.6-1.4L3 4l1.4-.6z',
+  copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
+  eye: 'M2 12q4-7 10-7t10 7q-4 7-10 7T2 12m13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  check: 'M4 12l5 5L20 6',
+  undo: 'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4',
+  redo: 'M15 14l5-5-5-5m5 5H9a5 5 0 0 0 0 10h4',
+  keyboard: 'M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10',
+  palette: 'M12 3a9 9 0 0 0 0 18c1.5 0 2-1 2-2s-1-2 0-3 3 0 5-1 2-3 2-4a9 9 0 0 0-9-8M7.5 11h.01M10 7h.01M15 7h.01',
+  database: 'M4 5c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3m0 0v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
 };
 export function Icon({ name }: { name: string }) {
   return (

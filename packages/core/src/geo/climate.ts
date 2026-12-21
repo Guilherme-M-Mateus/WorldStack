@@ -57,7 +57,11 @@ export function latitudes(g: Grid, north: number, south: number) {
 /** km per world unit: (north - south) * 111.2 / H. */
 export const kmPerUnit = (north: number, south: number) => ((north - south) * 111.2) / H;
 
-export function climate(g: Grid, h: Float32Array, water: Uint8Array, coast: Int8Array, lat: Float32Array, km: number, c: Climate) {
+/** dT adds °C and dP multiplies precipitation per cell (local edits); seasons scales the seasonal swing. */
+export function climate(
+  g: Grid, h: Float32Array, water: Uint8Array, coast: Int8Array, lat: Float32Array, km: number, c: Climate,
+  dT?: Float32Array, dP?: Float32Array, seasons = 1,
+) {
   const n = g.n, hop = g.spacing * km;
   const temp = new Float32Array(n), amp = new Float32Array(n), prec = new Float32Array(n);
   const dkm = (i: number) => (coast[i]! > 0 ? coast[i]! * hop : 0);
@@ -157,6 +161,13 @@ export function climate(g: Grid, h: Float32Array, water: Uint8Array, coast: Int8
     }
   }
   const hum = Math.max(0, 1 + c.humidity / 100);
-  for (let i = 0; i < n; i++) prec[i] = clamp(rain[i]! * hum, 0, 12000);
+  for (let i = 0; i < n; i++) {
+    prec[i] = clamp(rain[i]! * hum * (dP ? dP[i]! : 1), 0, 12000);
+    // Clear skies and dry ground: subtropical deserts run ~5 °C above the zonal mean (Sahara, Arabia),
+    // less on cold-current coasts (Atacama, Namib).
+    if (water[i] !== 1) temp[i]! += 5 * (1 - ramp(prec[i]!, 200, 700)) * (1 - ramp(Math.abs(lat[i]!), 35, 48)) * (1 - cold[i]!);
+    if (dT) temp[i]! += dT[i]!;
+    amp[i]! *= seasons;
+  }
   return { temp, amp, prec };
 }

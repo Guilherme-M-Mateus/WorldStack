@@ -27,3 +27,4 @@ export * from './table/party.js';
 export * from './table/tools.js';
 export * from './markdown.js';
 export * from './image-size.js';
+export * from './assets/bank.js';

@@ -6,6 +6,7 @@ import {
   type Card, type Extension, type PartyMember,
 } from '@worldstack/ai';
 import { rulesDb, rulesOn } from './rules.js';
+import { editable, openMenu } from './menu.js';
 import { imagePort } from './vision.js';
 import type { Context } from './workspace.js';
 
@@ -26,7 +27,7 @@ export function useTable(ctx: Context, onCard: (card: Card) => void): Extension 
       const rules = rulesOn() ? await rulesDb(ctx) : undefined;
       const levels = await partyLevels(ctx.world,ctx.view.index);
       setExt({
-        tools: tableTools({ world: ctx.world, ...(rules && { rules }), images: imagePort(ctx.world), levels: () => partyLevels(ctx.world,ctx.view.index), onCard: (c) => onCard(c) }),
+        tools: tableTools({ world: ctx.world, ...(rules && { rules }), images: imagePort(ctx.world, ctx.fetchImage), ...(ctx.fetchImage && { assets: ctx.fetchImage }), onBattleMap: () => window.dispatchEvent(new Event('worldstack-battlemaps')), levels: () => partyLevels(ctx.world,ctx.view.index), onCard: (c) => onCard(c) }),
         prompt: [tablePrompt(levels)],
       });
     });
@@ -80,8 +81,23 @@ export function CardView({ ctx, card, reroll, placed }: {
       URL.revokeObjectURL(url);
     }
   });
+  const text = () =>
+    card.kind === 'npc'
+      ? [card.name, card.role, `Look: ${card.look}`, `Voice: ${card.voice}`, `Wants: ${card.want}`, `Secret: ${card.secret}`, `To stall the party: ${card.stall}`].join('\n')
+      : [card.title, card.hook, ...card.monsters.map((m) => `${m.count}x ${m.name} (${m.role}): ${m.tactics}`), ...(card.terrain.length ? ['Terrain: ' + card.terrain.join('; ')] : []), `Twist: ${card.twist}`].join('\n');
   return (
-    <article className={'card ' + card.kind}>
+    <article
+      className={'card ' + card.kind}
+      onContextMenu={(e) => {
+        if (editable(e.target)) return;
+        openMenu(e, [
+          card.kind === 'npc' && ctx.can() && !!type && { label: 'Keep as ' + (types.find((t) => t.id === type)?.name ?? 'entity'), icon: 'save', onSelect: () => keepNpc(card) },
+          card.kind === 'encounter' && !!card.battlemap && { label: 'Place on battle map', icon: 'map', onSelect: () => place(card) },
+          { label: 'Reroll', icon: 'sparkles', onSelect: () => reroll(nudge) },
+          { label: 'Copy card text', icon: 'copy', onSelect: () => void navigator.clipboard.writeText(text()) },
+        ], card.kind === 'npc' ? card.name : card.title);
+      }}
+    >
       {card.kind === 'npc' ? (
         <>
           <h3>{card.name}</h3>
@@ -157,7 +173,18 @@ export function PartySettings({ ctx }: { ctx: Context }) {
       {characters.map((e) => {
         const m = members.find((x) => x.entityId === e.id);
         return (
-          <div key={e.id} className="row">
+          <div
+            key={e.id}
+            className="row"
+            onContextMenu={(ev) => {
+              if (editable(ev.target)) return;
+              openMenu(ev, [{
+                label: m ? 'Remove from party' : 'Add to party',
+                icon: m ? 'close' : 'plus',
+                onSelect: () => save(m ? members.filter((x) => x.entityId !== e.id) : [...members, { entityId: e.id, level: 1 }]),
+              }], e.name);
+            }}
+          >
             <label>
               <input type="checkbox" checked={!!m} onChange={(ev) => save(ev.target.checked ? [...members, { entityId: e.id, level: 1 }] : members.filter((x) => x.entityId !== e.id))} />
               {e.name}

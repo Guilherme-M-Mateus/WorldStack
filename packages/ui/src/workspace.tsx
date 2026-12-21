@@ -3,7 +3,7 @@ import {ViewAs} from './secrets.js';
 import {Journal,RunPane,Sessions} from './sessions.js';
 import {Notes} from './notes.js';
 import type {Member} from '@worldstack/sync-client';
-import { useEffect, useState, useRef, useReducer, type ReactNode } from 'react';
+import { useEffect, useState, useRef, useReducer } from 'react';
 import { flushSync } from 'react-dom';
 import * as C from '@worldstack/core';
 import type { Mirror, WorldStore } from '@worldstack/storage';
@@ -12,10 +12,14 @@ import type { Run } from './index.js';
 import { BattleMapView } from './battlemap.js';
 import { Icon } from './icon.js';
 import { Page } from './page.js';
-import { Settings } from './settings.js';
-import { Assistant, AssistantSettings, useMcp } from './assistant.js';
+import { SettingsPanel } from './settings.js';
+import { Assistant, useMcp } from './assistant.js';
+import { editable, openMenu, type MenuItem } from './menu.js';
+import { History } from './undo.js';
+import { ENTITY, dropTarget } from './drag.js';
+import type { Doc } from 'yjs';
 import { useRules } from './rules.js';
-import type { AiPort, McpPort, RulesPort } from '@worldstack/ai';
+import type { AiPort, FetchImage, McpPort, RulesPort } from '@worldstack/ai';
 
 interface Props {
   previewRef: {current:boolean};
@@ -24,13 +28,15 @@ interface Props {
   run: Run;
   close: () => void;
   publish: (() => void) | undefined;
-  themeMenu: ReactNode;
+  theme: string;
+  setTheme: (t: 'system' | 'light' | 'dark') => void;
   account: string | undefined;
   error: string;
   mirror: Mirror | undefined;
   ai: AiPort | undefined;
   mcp: McpPort | undefined;
   rules: RulesPort | undefined;
+  fetchImage: FetchImage | undefined;
 }
 interface Viewing extends Props {
   audience: C.Audience;
@@ -45,6 +51,8 @@ export interface Context extends Viewing {
   entries: C.IndexEntry[];
   can: (id?: string) => boolean;
   visit: (id: string, right?: boolean) => void;
+  /** Adds a doc to app-wide undo; pages call it once they load an entity. */
+  track: (doc: Doc) => void;
 }
 export function Workspace(props: Props) {
   const { world, sync, run, previewRef } = props;
@@ -129,7 +137,7 @@ export function Workspace(props: Props) {
   );
 }
 function WorkspaceView(props: Viewing) {
-  const { world, sync, run, close, themeMenu, publish } = props;
+  const { world, sync, run, close, publish } = props;
   const {index} = props.view;
   const {revision,preview,members} = props;
   const meta = C.getWorldMeta(index);
@@ -157,46 +165,15 @@ function WorkspaceView(props: Viewing) {
   const [left, setLeft] = useState('');
   const [right, setRight] = useState('');
   const [pin, setPin] = useState<C.WorldDate>();
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number; pin?: string }>();
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const node = menuRef.current!;
-    const close = () => setMenu(undefined);
-    const outside = (e: PointerEvent) => {
-      if (!node.contains(e.target as Node)) close();
-    };
-    const keys = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        close();
-      }
-      if (e.key === 'Tab') close();
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const items = Array.from(node.querySelectorAll('button'));
-        items[
-          (items.indexOf(document.activeElement as HTMLButtonElement) +
-            (e.key === 'ArrowDown' ? 1 : -1) +
-            items.length) %
-            items.length
-        ]?.focus();
-      }
-    };
-    node.style.left = Math.max(6, Math.min(menu.x, innerWidth - node.offsetWidth - 6)) + 'px';
-    node.style.top = Math.max(6, Math.min(menu.y, innerHeight - node.offsetHeight - 6)) + 'px';
-    node.querySelector('button')?.focus();
-    window.addEventListener('pointerdown', outside, true);
-    window.addEventListener('keydown', keys, true);
-    window.addEventListener('resize', close);
-    window.addEventListener('blur', close);
-    return () => {
-      window.removeEventListener('pointerdown', outside, true);
-      window.removeEventListener('keydown', keys, true);
-      window.removeEventListener('resize', close);
-      window.removeEventListener('blur', close);
-    };
-  }, [menu]);
+  const [section, setSection] = useState('');
+  const [newType, setNewType] = useState('');
+  const settingsDialog = useRef<HTMLDialogElement>(null);
+  const history = useRef<History>(undefined);
+  if (!history.current) {
+    history.current = new History();
+    history.current.track(world.index);
+  }
+  useEffect(() => () => history.current?.destroy(), []);
   const [saved, setSaved] = useState('');
   const searchBox = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -227,13 +204,17 @@ function WorkspaceView(props: Viewing) {
   // Battle maps are local rows, not Yjs docs, so the workspace holds the list and updates it after each write.
   useEffect(() => {
     let live = true;
-    run(async () => {
+    const load = () => run(async () => {
       if (restricted) return;
       const list = await world.listBattleMaps();
       if (live) setBattles(list);
     });
+    load();
+    // The table assistant edits battle maps directly.
+    window.addEventListener('worldstack-battlemaps', load);
     return () => {
       live = false;
+      window.removeEventListener('worldstack-battlemaps', load);
     };
   }, [world]);
   // GM screen only: players never get battle map controls, even for their own local copy.
@@ -295,7 +276,7 @@ function WorkspaceView(props: Viewing) {
     } else setLeft(id);
     if (layout !== 'Normal') toggleNav(false);
   }
-  const ctx = { ...props, entries, now, can, visit, revision };
+  const ctx: Context = { ...props, entries, now, can, visit, revision, track: (doc) => history.current?.track(doc) };
   const rules = useRules(ctx);
   useMcp(ctx, rules);
   function selectDate(date?: C.WorldDate) {
@@ -324,35 +305,93 @@ function WorkspaceView(props: Viewing) {
     localStorage[meta.id] = mode;
     toggleNav(layout === 'Normal');
   }, [mode, layout]);
-  useEffect(() => {
-    function keys(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !dialog.current?.open) {
-        setFocus(false);
-        if (expanded) morph(() => setExpanded(false));
-        else hideDrawer();
-      }
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (!preview && e.code === 'Space') {
-        e.preventDefault();
-        showAssistant(true);
-        requestAnimationFrame(() => askBox.current?.focus());
-      }
-      if (e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setFocus(false);
-        setExpanded(false);
-        toggleNav(true);
-        requestAnimationFrame(() => searchBox.current?.focus());
-      }
-      const m = ['Normal', 'Spread', 'Compact'][Number(e.key) - 1];
-      if (m) {
-        e.preventDefault();
-        setMode(m);
-      }
+  // The handler is rebuilt every render so it sees current tabs and permissions; the listener reads it through a ref.
+  const keys = useRef<(e: KeyboardEvent) => void>(undefined);
+  keys.current = (e) => {
+    const modal = dialog.current?.open || settingsDialog.current?.open;
+    if (e.key === 'Escape' && !modal) {
+      setFocus(false);
+      if (expanded) morph(() => setExpanded(false));
+      else hideDrawer();
     }
-    window.addEventListener('keydown', keys);
-    return () => window.removeEventListener('keydown', keys);
-  }, [expanded]);
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    // Text fields and the page editor keep their own undo; elsewhere Ctrl Z undoes world edits.
+    if ((key === 'z' || key === 'y') && !editable(e.target) && !modal) {
+      e.preventDefault();
+      if (key === 'y' || e.shiftKey) undoStep('redo');
+      else undoStep('undo');
+      return;
+    }
+    if (!preview && e.code === 'Space') {
+      e.preventDefault();
+      showAssistant(true);
+      requestAnimationFrame(() => askBox.current?.focus());
+    }
+    if (key === 'k') {
+      e.preventDefault();
+      setFocus(false);
+      setExpanded(false);
+      toggleNav(true);
+      requestAnimationFrame(() => searchBox.current?.focus());
+    }
+    if (key === 'n' && !e.shiftKey && manager && !modal) {
+      e.preventDefault();
+      newEntity();
+    }
+    if (key === 's') {
+      e.preventDefault();
+      save();
+    }
+    if (key === 'w' && drawer && left) {
+      e.preventDefault();
+      dismiss(left);
+    }
+    if (key === 'b') {
+      e.preventDefault();
+      toggleNav((n) => !n);
+    }
+    if (key === ',' && !preview) {
+      e.preventDefault();
+      openSettings('General');
+    }
+    const m = ['Normal', 'Spread', 'Compact'][Number(e.key) - 1];
+    if (m) {
+      e.preventDefault();
+      setMode(m);
+    }
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keys.current?.(e);
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+  const [toast, setToast] = useState('');
+  function undoStep(which: 'undo' | 'redo') {
+    if (!can()) return;
+    const done = history.current?.[which]();
+    setToast(done ? (which === 'undo' ? 'Undone' : 'Redone') : which === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
+  }
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 1400);
+    return () => clearTimeout(t);
+  }, [toast]);
+  function save() {
+    if (preview) return;
+    run(async () => {
+      await world.flush();
+      setSaved('Saved · ' + new Date().toLocaleTimeString());
+    });
+  }
+  function newEntity(type = '') {
+    setNewType(type);
+    setPanel(types.length ? 'New entity' : '');
+    if (!types.length) openSettings('Types');
+  }
+  function openSettings(s: string) {
+    setSection(s);
+  }
   useEffect(() => {
     let live = true;
     if (query)
@@ -368,17 +407,23 @@ function WorkspaceView(props: Viewing) {
     if (panel) dialog.current?.showModal();
     else dialog.current?.close();
   }, [panel]);
+  useEffect(() => {
+    if (section) settingsDialog.current?.showModal();
+    else settingsDialog.current?.close();
+  }, [section]);
   function pane(id: string, second = false) {
     const permitted = restricted ? entries : all;
     const entry = permitted.find((e) => e.id === id);
     return (
       <section
         className="pane"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          const key = e.dataTransfer.getData('application/worldstack');
-          if (tabs.includes(key)) openPage(key, second || e.clientX > innerWidth * 0.7);
-        }}
+        data-drop={second ? 'Drop to compare' : 'Drop to open'}
+        {...dropTarget((id, e) => {
+          const key = e.dataTransfer.getData(ENTITY);
+          const other = second || e.clientX > innerWidth * 0.7;
+          if (tabs.includes(key)) openPage(key, other);
+          else visit(id, other);
+        })}
       >
         <div className="tabs">
           {tabs.map((t) => (
@@ -408,7 +453,7 @@ function WorkspaceView(props: Viewing) {
             {second ? (
               'Shift-click an entry to compare pages.'
             ) : manager ? (
-              <button className="primary" onClick={() => setPanel(types.length ? 'New entity' : 'Types')}>
+              <button className="primary" onClick={() => newEntity()}>
                 {types.length ? 'New entity' : 'Add a type'}
               </button>
             ) : (
@@ -427,7 +472,63 @@ function WorkspaceView(props: Viewing) {
         <button onClick={close}>Close world</button>
       </main>
     );
-  const subject = menu && (manager ? all : entries).find((e) => e.id === menu.id);
+  function removePin(pin: string, id: string) {
+    run(async () => {
+      if (!map || !can()) return;
+      const gm = await world.named('entity/' + map.id + '/gm');
+      const source = gm.getMap('map').has(pin) ? gm : await world.entity(map.id);
+      const data = source.getMap<C.MapPin>('map');
+      if (can() && data.get(pin)?.entityId === id) data.delete(pin);
+    });
+  }
+  function trash(id: string) {
+    run(async () => {
+      if (can()) {
+        await world.trashEntity(id);
+        dismiss(id);
+      }
+    });
+  }
+  function closeOthers(id: string) {
+    for (const t of tabs) if (t !== id && map?.id !== t) world.releaseEntity(t);
+    setTabs([id]);
+    setLeft(id);
+    setRight('');
+  }
+  function focusSearch() {
+    setFocus(false);
+    setExpanded(false);
+    toggleNav(true);
+    requestAnimationFrame(() => searchBox.current?.focus());
+  }
+  function entityMenu(e: React.MouseEvent, id: string, pin?: string, tab?: boolean) {
+    const subject = (manager ? all : entries).find((x) => x.id === id.replace(/^run:/, ''));
+    if (!subject) return;
+    openMenu(e, [
+      { label: 'Open', icon: 'book', onSelect: () => (tab ? openPage(id) : visit(subject.id)) },
+      subject.typeId === C.MAP_TYPE && { label: 'Map details', icon: 'edit', onSelect: () => openPage(subject.id) },
+      left && left !== id && !small && { label: 'Open in Spread', icon: 'book-open', onSelect: () => openPage(id, true) },
+      tab && { label: 'Close tab', icon: 'close', hint: 'Ctrl W', onSelect: () => dismiss(id) },
+      tab && tabs.length > 1 && { label: 'Close other tabs', onSelect: () => closeOthers(id) },
+      { label: 'Copy name', icon: 'copy', onSelect: () => void navigator.clipboard.writeText(subject.name) },
+      'separator',
+      manager && pin && map && { label: 'Remove pin', icon: 'map-pin', onSelect: () => removePin(pin, subject.id) },
+      manager && { label: 'Move to trash', icon: 'trash', danger: true, onSelect: () => trash(subject.id) },
+    ], subject.name);
+  }
+  const general: (MenuItem | false)[] = [
+    manager && { label: 'New entity', icon: 'plus', hint: 'Ctrl N', onSelect: () => newEntity() },
+    manager && { label: 'New map', icon: 'map', onSelect: () => setPanel('New map') },
+    { label: 'Search', icon: 'search', hint: 'Ctrl K', onSelect: focusSearch },
+    'separator',
+    manager && { label: 'Undo', icon: 'undo', hint: 'Ctrl Z', onSelect: () => undoStep('undo') },
+    manager && { label: 'Redo', icon: 'redo', hint: 'Ctrl Shift Z', onSelect: () => undoStep('redo') },
+    'separator',
+    { label: nav ? 'Hide navigator' : 'Show navigator', icon: 'sidebar', hint: 'Ctrl B', onSelect: () => toggleNav(!nav) },
+    !preview && { label: assistant ? 'Close assistant' : 'Open assistant', icon: 'sparkles', hint: 'Ctrl Space', onSelect: () => showAssistant(!assistant) },
+    !preview && { label: 'Settings', icon: 'settings', hint: 'Ctrl ,', onSelect: () => openSettings('General') },
+  ];
+  const initial = [...meta.name.trim()][0]?.toUpperCase() ?? 'W';
   function setCampaign(day: number) {
     run(() => {
       if (!can()) return;
@@ -440,24 +541,19 @@ function WorkspaceView(props: Viewing) {
   return (
     <div
       onContextMenu={(e) => {
+        if (editable(e.target)) return;
         const target = (e.target as Element).closest<HTMLElement>('[data-entity]');
-        if (!target?.dataset.entity) return;
-        e.preventDefault();
-        setMenu({
-          id: target.dataset.entity,
-          x: e.clientX,
-          y: e.clientY,
-          ...(target.dataset.pin ? { pin: target.dataset.pin } : {}),
-        });
+        if (target?.dataset.entity) entityMenu(e, target.dataset.entity, target.dataset.pin, !!target.closest('.tabs'));
+        else openMenu(e, general);
       }}
-      className={'desk ' + layout + (nav ? '' : ' collapsed') + (focus ? ' focused' : '')}
+      className={'desk ' + layout + (nav ? '' : ' collapsed') + (focus ? ' focused' : '') + (assistant && !preview ? ' docked' : '')}
     >
       <nav aria-label="World navigator" inert={expanded}>
         <header>
           <button onClick={close} title="Close world" className="seal">
-            W
+            {initial}
           </button>
-          <h2>{meta.name}</h2>
+          <h2 title={meta.name} className={meta.name.length > 22 ? 'long' : meta.name.length > 13 ? 'longish' : ''}>{meta.name}</h2>
           <button
             title={nav ? 'Hide navigator' : 'Navigator'}
             aria-expanded={nav}
@@ -465,9 +561,6 @@ function WorkspaceView(props: Viewing) {
           >
             <Icon name="sidebar" />
           </button>
-          {!preview && <button title="Assistant (Ctrl Space)" aria-pressed={assistant} onClick={() => showAssistant(!assistant)}>
-            <Icon name="sticky-note" />
-          </button>}
         </header>
         <ViewAs ctx={ctx}/>
         <label className="search">
@@ -483,11 +576,11 @@ function WorkspaceView(props: Viewing) {
         </label>
         {manager && (
           <div className="row actions">
-            <button className="primary" onClick={() => setPanel('New entity')}>
+            <button className="primary" title="New entity (Ctrl N)" onClick={() => newEntity()}>
               <Icon name="plus" />
               New entity
             </button>
-            <button onClick={() => setPanel('Types')}>
+            <button onClick={() => openSettings('Types')}>
               <Icon name="types" /> Types
             </button>
           </div>
@@ -526,7 +619,7 @@ function WorkspaceView(props: Viewing) {
             .filter((e) => e.typeId === C.MAP_TYPE && matches(e))
             .map((e) => (
               <button
-                data-entity={e.id}
+                data-entity={e.id} draggable
                 key={e.id}
                 className={map?.id === e.id ? 'active' : ''}
                 onClick={() => visit(e.id)}
@@ -580,7 +673,7 @@ function WorkspaceView(props: Viewing) {
                 <span>{mine.length}</span>
               </summary>
               {mine.map((e) => (
-                <button data-entity={e.id} key={e.id} onClick={(ev) => visit(e.id, ev.shiftKey)}>
+                <button data-entity={e.id} draggable key={e.id} onClick={(ev) => visit(e.id, ev.shiftKey)}>
                   <span>{e.name}</span>
                 </button>
               ))}
@@ -594,7 +687,18 @@ function WorkspaceView(props: Viewing) {
               if (query && !group.length) return null;
               return (
                 <details open key={t.id}>
-                  <summary>
+                  <summary
+                    onContextMenu={(e) =>
+                      openMenu(e, [
+                        manager && { label: 'New ' + t.name, icon: 'plus', onSelect: () => newEntity(t.id) },
+                        { label: alphabetical ? 'Sort by date added' : 'Sort A–Z', icon: 'list', onSelect: () => sortByName(!alphabetical) },
+                        { label: 'Collapse all groups', icon: 'shrink', onSelect: () => document.querySelectorAll<HTMLDetailsElement>('.tree details').forEach((d) => (d.open = false)) },
+                        { label: 'Expand all groups', icon: 'expand', onSelect: () => document.querySelectorAll<HTMLDetailsElement>('.tree details').forEach((d) => (d.open = true)) },
+                        manager && 'separator',
+                        manager && { label: 'Edit ' + t.name + ' type', icon: 'types', onSelect: () => openSettings('Types') },
+                      ], t.name)
+                    }
+                  >
                     <Icon name={t.icon} />
                     {t.name}
                     <span className="space" />
@@ -603,7 +707,7 @@ function WorkspaceView(props: Viewing) {
                   </summary>
                   {group.map((e) => (
                     <button
-                      data-entity={e.id}
+                      data-entity={e.id} draggable
                       key={e.id}
                       className={drawer && e.id === left ? 'active' : ''}
                       onClick={(ev) => visit(e.id, ev.shiftKey)}
@@ -617,11 +721,11 @@ function WorkspaceView(props: Viewing) {
             })}
         </div>
         {!preview && <div className="preferences">
-          <button data-world title="Settings" onClick={() => setPanel('World')}>
+          <button data-world title="Settings" onClick={() => openSettings('General')}>
             <Icon name="settings" />
             <span>Settings</span>
           </button>
-          <button title="Account" onClick={() => setPanel('Account')}>
+          <button title="Account" onClick={() => openSettings('Account')}>
             <Icon name="user" />
             <span>Account</span>
           </button>
@@ -650,22 +754,31 @@ function WorkspaceView(props: Viewing) {
           ) : null}
           <span className="space" />
           {saved}
-          {!preview && <button
-            onClick={() =>
-              run(async () => {
-                await world.flush();
-                setSaved('Last manual save · ' + new Date().toLocaleTimeString());
-              })
-            }
-          >
+          {!preview && <button title="Save (Ctrl S)" onClick={save}>
             <Icon name="save" /> {world.health.ok ? 'Save' : 'Retry save'}
           </button>}
         </footer>
       </nav>
-      <main className="canvas" inert={drawer && !leaving && (expanded || layout === 'Spread')}>
+      <main
+        className="canvas"
+        inert={drawer && !leaving && (expanded || layout === 'Spread')}
+        data-drop="Drop to open"
+        {...dropTarget((id) => visit(id))}
+      >
         {cal && (!restricted || campaign) && (
-          <div className="timeline">
-            <button disabled={preview} className="current-date" title="Open calendar" onClick={() => setPanel('Calendar')}>
+          <div
+            className="timeline"
+            onContextMenu={(e) =>
+              !editable(e.target) && openMenu(e, [
+                !preview && { label: 'Open calendar', icon: 'calendar', onSelect: () => openSettings('Calendar') },
+                pin && { label: 'Return to campaign date', icon: 'return', onSelect: () => setPin(undefined) },
+                manager && 'separator',
+                manager && { label: 'Advance campaign 1 day', icon: 'next', onSelect: () => setCampaign(center + 1) },
+                manager && pin && { label: 'Make this the campaign date', icon: 'save', onSelect: () => setCampaign(day) },
+              ], now && cal ? C.formatDate(cal, now) : 'Timeline')
+            }
+          >
+            <button disabled={preview} className="current-date" title="Open calendar" onClick={() => openSettings('Calendar')}>
               <Icon name="calendar" />
               {now ? C.formatDate(cal, now) : 'Set date'}
               <Icon name="down" />
@@ -693,13 +806,23 @@ function WorkspaceView(props: Viewing) {
                   <Icon name="next" />
                   Advance Campaign 1 Day
                 </button>
-                <button onClick={() => (pin ? setCampaign(day) : setPanel('Calendar'))}>
+                <button onClick={() => (pin ? setCampaign(day) : openSettings('Calendar'))}>
                   <Icon name="calendar" />
                   Set Campaign Date
                 </button>
               </div>
             )}
           </div>
+        )}
+        {!preview && (
+          <button
+            className={'floating assistant-toggle' + (assistant ? ' on' : '')}
+            title={assistant ? 'Close assistant' : 'Assistant (Ctrl Space)'}
+            aria-pressed={assistant}
+            onClick={() => showAssistant(!assistant)}
+          >
+            <Icon name="sparkles" />
+          </button>
         )}
         <button
           className="floating fullscreen"
@@ -729,7 +852,7 @@ function WorkspaceView(props: Viewing) {
                 const parent = maps.find(e => e.id === id);
                 return parent && <button key={id} onClick={() => selectMap(id, trail)}>{parent.name} ›</button>;
               })}
-              <button data-entity={map.id} title="Map details" onClick={() => openPage(map.id)}>
+              <button data-entity={map.id} draggable title="Map details" onClick={() => openPage(map.id)}>
                 <Icon name="map" />
                 {map.name}
               </button>
@@ -761,7 +884,7 @@ function WorkspaceView(props: Viewing) {
           </div>
         )}
       </main>
-      {assistant && <Assistant
+      {assistant && !preview && <div className="assistant-dock"><Assistant
           ctx={ctx}
           close={() => showAssistant(false)}
           focusRef={askBox}
@@ -771,7 +894,7 @@ function WorkspaceView(props: Viewing) {
             setBattle(map.id);
             hideDrawer();
           }}
-        />}
+        /></div>}
       {drawer && (
         <section
           className={'drawer' + (expanded ? ' expanded' : '') + (leaving ? ' leaving' : '')}
@@ -784,7 +907,19 @@ function WorkspaceView(props: Viewing) {
             setExpanded(false);
           }}
         >
-          <div className="row drawer-tools">
+          <div
+            className="row drawer-tools"
+            onContextMenu={(e) =>
+              openMenu(e, [
+                { label: links ? 'Hide links' : 'Show links', icon: 'link', onSelect: () => toggleLinks(!links) },
+                { label: expanded ? 'Restore panel' : 'Fullscreen entity', icon: expanded ? 'shrink' : 'expand', onSelect: () => morph(() => setExpanded(!expanded)) },
+                layout === 'Spread' ? { label: 'Single page', icon: 'book', onSelect: () => setMode('Normal') } : !small && { label: 'Two pages (Spread)', icon: 'book-open', onSelect: () => setMode('Spread') },
+                tabs.length > 1 && left && { label: 'Close other tabs', onSelect: () => closeOthers(left) },
+                'separator',
+                { label: 'Close panel', icon: 'close', hint: 'Esc', onSelect: hideDrawer },
+              ])
+            }
+          >
             <button aria-pressed={links} onClick={() => toggleLinks(!links)}>
               <Icon name="link" /> Links
             </button>
@@ -806,81 +941,36 @@ function WorkspaceView(props: Viewing) {
           </div>
         </section>
       )}
-      {menu && (
-        <div
-          ref={menuRef}
-          className="entity-menu"
-          role="menu"
-          hidden={!subject}
-          onClick={() => setMenu(undefined)}
-        >
-          {subject && (
-            <>
-              <small>{subject.name}</small>
-              <button role="menuitem" onClick={() => visit(subject.id)}>
-                <Icon name="book" /> Open
-              </button>
-              {subject.typeId === C.MAP_TYPE && (
-                <button role="menuitem" onClick={() => openPage(subject.id)}>
-                  <Icon name="edit" /> Map details
-                </button>
-              )}
-              {left && left !== subject.id && !small && (
-                <button role="menuitem" onClick={() => openPage(subject.id, true)}>
-                  <Icon name="book-open" /> Open in Spread
-                </button>
-              )}
-              {manager && menu.pin && map && (
-                <button
-                  role="menuitem"
-                  onClick={() =>
-                    run(async () => {
-                      if (!menu.pin || !can()) return;
-                      const gm = await world.named('entity/' + map.id + '/gm');
-                      const source = gm.getMap('map').has(menu.pin) ? gm : await world.entity(map.id);
-                      const data = source.getMap<C.MapPin>('map');
-                      if (can() && data.get(menu.pin)?.entityId === subject.id) data.delete(menu.pin);
-                    })
-                  }
-                >
-                  <Icon name="map-pin" /> Remove pin
-                </button>
-              )}
-              {manager && (
-                <button
-                  role="menuitem"
-                  onClick={() =>
-                    run(async () => {
-                      if (can()) {
-                        await world.trashEntity(subject.id);
-                        dismiss(subject.id);
-                      }
-                    })
-                  }
-                >
-                  <Icon name="trash" /> Move to trash
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      )}
-      <dialog
-        className={panel === 'Calendar' ? 'calendar-editor' : ''}
-        ref={dialog}
-        onClose={() => setPanel('')}
-      >
+      {toast && <div className="toast" role="status" key={toast + Date.now()}>{toast}</div>}
+      <dialog className="settings-dialog" ref={settingsDialog} onClose={() => setSection('')}>
+        {section && (
+          <SettingsPanel
+            {...{ ctx, section, setSection, theme: props.theme, setTheme: props.setTheme, account: props.account, publish }}
+            close={() => setSection('')}
+            layout={mode}
+            setLayout={setMode}
+            snapshot={() =>
+              run(async () => {
+                await world.flush();
+                setSaved('Snapshot ' + (await world.snapshot()));
+                setSection('');
+              })
+            }
+            closeWorld={() => {
+              setSection('');
+              close();
+            }}
+            setPin={selectDate}
+            tabs={map ? [...tabs, map.id] : tabs}
+          />
+        )}
+      </dialog>
+      <dialog ref={dialog} onClose={() => setPanel('')}>
         <div className="row">
-          <h2>{panel === 'World' ? 'World settings' : panel}</h2>
-          <button onClick={() => setPanel('')}>Close</button>
+          <h2>{panel}</h2>
+          <button title="Close" aria-label="Close" className="icon-button" onClick={() => setPanel('')}><Icon name="close" /></button>
         </div>
         {props.error && <p role="alert">{props.error}</p>}
-        {panel === 'Account' && (
-          <>
-            <p>{props.account ? 'Signed in to ' + props.account : 'Working locally. You are signed out.'}</p>
-            <button onClick={close}>Close world and manage account</button>
-          </>
-        )}
         {(panel === 'New entity' || panel === 'New map') && manager && (
           <form
             onSubmit={(e) => {
@@ -904,7 +994,7 @@ function WorkspaceView(props: Viewing) {
               name="type"
               aria-label="Type"
               hidden={panel === 'New map'}
-              defaultValue={panel === 'New map' ? C.MAP_TYPE : undefined}
+              defaultValue={panel === 'New map' ? C.MAP_TYPE : newType || undefined}
             >
               {types.filter((t) => t.id !== C.SESSION_TYPE).map((t) => (
                 <option key={t.id} value={t.id}>
@@ -964,68 +1054,6 @@ function WorkspaceView(props: Viewing) {
             </label>
             <button className="primary">Create battle map</button>
           </form>
-        )}
-        {panel === 'World' && (
-          <>
-            <div className="row">
-              <label>Theme {themeMenu}</label>
-              <label>
-                Layout
-                <select aria-label="Layout" value={mode} onChange={(e) => setMode(e.target.value)}>
-                  {['Normal', 'Spread', 'Compact'].map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <button onClick={() => setPanel('Calendar')}>
-              <Icon name="calendar" /> Calendar
-            </button>
-            <button onClick={() => setPanel('Assistant')}>
-              <Icon name="sticky-note" /> Assistant
-            </button>
-            {manager && (
-              <>
-                <button onClick={() => setPanel('Types')}>
-                  <Icon name="types" /> Types
-                </button>
-                <button onClick={() => setPanel('Trash')}>
-                  <Icon name="trash" /> Trash
-                </button>
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      await world.flush();
-                      setSaved('Snapshot ' + (await world.snapshot()));
-                      setPanel('');
-                    })
-                  }
-                >
-                  <Icon name="snapshot" /> Take snapshot
-                </button>
-                {publish && (
-                  <button data-publish onClick={publish}>
-                    <Icon name="upload" /> Put online
-                  </button>
-                )}
-              </>
-            )}
-            <button
-              onClick={() => {
-                setPanel('');
-                close();
-              }}
-            >
-              Close world
-            </button>
-          </>
-        )}
-        {panel === 'Assistant' && <AssistantSettings ctx={ctx} />}
-        {panel && (
-          <Settings
-            key={panel}
-            {...{ ctx, panel, setPanel, setPin: selectDate, tabs: map ? [...tabs, map.id] : tabs }}
-          />
         )}
       </dialog>
     </div>

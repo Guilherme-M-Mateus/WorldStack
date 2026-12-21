@@ -2,7 +2,7 @@ import * as L from 'leaflet';
 import { TILE_SIZE, tileLevels, type MapBase } from '@worldstack/core';
 import type { WorldStore } from '@worldstack/storage';
 
-type Tiles = NonNullable<MapBase['tiles']>;
+type Tiles = NonNullable<Extract<MapBase, { kind: 'image' }>['tiles']>;
 
 export async function makeTiles(image: HTMLImageElement, world: WorldStore, active: () => boolean) {
   const { naturalWidth: width, naturalHeight: height } = image;

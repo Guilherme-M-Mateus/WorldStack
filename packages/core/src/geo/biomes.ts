@@ -1,4 +1,4 @@
-import { biomeId, type World } from './types.js';
+import { biomeId, biomes, type World } from './types.js';
 
 const id = {
   glacier: biomeId('Glacier'), polar: biomeId('Polar desert'), tundra: biomeId('Tundra'), alpine: biomeId('Alpine'),
@@ -116,8 +116,21 @@ export function classify(w: World, overrides?: Uint8Array): void {
     w.biome[i] = pickBiome(w, i, slope, relief);
   }
   smooth(w);
+  const custom = w.plane.custom, inside = (v: number, r?: [number, number]) => !r || (v >= r[0] && v <= r[1]);
+  if (custom.length)
+    for (let i = 0; i < n; i++) {
+      const b = w.biome[i]!;
+      if (b === 255) continue;
+      for (let k = custom.length - 1; k >= 0; k--) {
+        const c = custom[k]!;
+        if ((!c.replaces?.length || c.replaces.includes(b)) && inside(w.temp[i]!, c.temp) && inside(w.prec[i]!, c.rain) && inside(w.h[i]!, c.height)) {
+          w.biome[i] = biomes.length + k;
+          break;
+        }
+      }
+    }
   if (overrides)
-    for (let i = 0; i < n; i++) if (w.biome[i] !== 255 && overrides[i] !== 255) w.biome[i] = overrides[i]!;
+    for (let i = 0; i < n; i++) if (w.biome[i] !== 255 && overrides[i] !== 255 && overrides[i]! < w.table.length) w.biome[i] = overrides[i]!;
 }
 
 function pickBiome(w: World, i: number, slope: number, relief: number) {

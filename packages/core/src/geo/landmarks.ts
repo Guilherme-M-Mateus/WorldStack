@@ -74,11 +74,12 @@ function text(w: World, kind: LandmarkKind, i: number) {
   }
 }
 
-export function landmarks(w: World, seed: number): void {
+/** abundance scales the landmark count (1 normal). */
+export function landmarks(w: World, seed: number, abundance = 1): void {
   const g = w.grid, rand = rng(seed ^ 0x1a4d), { out } = candidates(w);
   let landCells = 0;
   for (let i = 0; i < g.n; i++) if (w.biome[i] !== 255) landCells++;
-  const cap = Math.max(3, Math.round(landCells / 2500)), minD2 = (8 * g.spacing) ** 2;
+  const cap = Math.round(Math.max(3, landCells / 2500) * abundance), minD2 = (8 * g.spacing) ** 2;
   const shuffle = <T>(a: T[]) => {
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j]!, a[i]!]; }
     return a;

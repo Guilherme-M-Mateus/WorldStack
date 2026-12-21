@@ -3,6 +3,7 @@ import * as C from '@worldstack/core';
 import type * as Y from 'yjs';
 import type { Member } from '@worldstack/sync-client';
 import { RichBody } from './body.js';
+import { editable, openMenu } from './menu.js';
 import type { Context } from './workspace.js';
 
 /** Assigns an entry to current players. A secret entry's owners take effect when it is published. */
@@ -84,8 +85,36 @@ export function Notes({ ctx, userId }: { ctx: Context; userId: string }) {
   }, [world, key, open]);
   const writable = () =>
     mine && !preview && world.health.ok && world.access === 'readwrite' && (!sync || sync.canWrite(key));
+  function share(next: boolean) {
+    run(async () => {
+      setBusy(true);
+      setChecked(next);
+      try {
+        await sync!.shareNotes(next);
+      } catch (error) {
+        setChecked(!next);
+        throw error;
+      } finally {
+        setBusy(false);
+      }
+    });
+  }
   return (
-    <section className="table-pane" aria-label="Notes">
+    <section
+      className="table-pane"
+      aria-label="Notes"
+      onContextMenu={(e) => {
+        if (editable(e.target)) return;
+        const can = mine && !!sync && !busy && loaded && writable();
+        openMenu(e, [
+          can && {
+            label: checked ? 'Stop sharing with GM' : 'Let GM read my notes',
+            icon: checked ? 'shield' : 'eye',
+            onSelect: () => share(!checked),
+          },
+        ], 'Notes');
+      }}
+    >
       <h1>{mine ? 'Notes' : 'Notes · ' + (member?.username ?? '')}</h1>
       {mine && sync && (
         <label>
@@ -93,21 +122,7 @@ export function Notes({ ctx, userId }: { ctx: Context; userId: string }) {
             type="checkbox"
             checked={checked}
             disabled={busy || !loaded || !writable()}
-            onChange={(e) => {
-              const next = e.target.checked;
-              run(async () => {
-                setBusy(true);
-                setChecked(next);
-                try {
-                  await sync.shareNotes(next);
-                } catch (error) {
-                  setChecked(!next);
-                  throw error;
-                } finally {
-                  setBusy(false);
-                }
-              });
-            }}
+            onChange={(e) => share(e.target.checked)}
           />
           GM can read my notes
         </label>

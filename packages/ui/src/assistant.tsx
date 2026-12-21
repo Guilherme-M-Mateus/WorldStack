@@ -1,12 +1,14 @@
 // packages/ui/src/assistant.tsx
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import {
   applyChangeSet, changeSetWriter, countImages, createRequest, MAX_IMAGES, MAX_STEPS, dropChangeSet, handleMcp, listChangeSets, loadSettings, previewChangeSet, providerChat,
   recentGenerated, remainingOps, runAgent, saveChangeSet, setPinPosition, storeSettings, worldPrompt, worldTools, type Card, type ChangeSet, type Extension,
-  type ImagePart, type ImagePort, type Message, type Op, type OpPreview, type OpResult, type ProviderKind, type ProviderStatus, type Tool,
+  type ImagePart, type ImagePort, type Message, type Op, type OpPreview, type ProviderKind, type ProviderStatus, type Tool,
 } from '@worldstack/ai';
+import { editable, openMenu } from './menu.js';
 import { Icon } from './icon.js';
+import { dropped } from './drag.js';
 import { ChatMarkdown } from './markdown.js';
 import { PinPreview } from './pin-preview.js';
 import { attachment, imagePort, shrink } from './vision.js';
@@ -14,7 +16,7 @@ import type { Context } from './workspace.js';
 import { RulesSettings } from './rules.js';
 import { CardView, PartySettings, seedsFor, useTable } from './table.js';
 
-type Line = { kind: 'user' | 'assistant' | 'tool' | 'note'; text: string; images?: string[] } | { kind: 'card'; card: Card; request: string; text: string };
+type Line = { kind: 'user' | 'assistant' | 'note'; text: string; images?: string[] } | { kind: 'tools'; calls: (ReturnType<typeof describe> & { images: string[] })[] } | { kind: 'card'; card: Card; request: string; text: string };
 type Pending = { file: File; part: ImagePart; name: string };
 const dataUrl = (p: ImagePart) => `data:${p.mediaType};base64,${p.data}`;
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -32,15 +34,45 @@ export function toolsFor(ctx: Context, author: string, onProposal?: () => void,
     visible: (e) => ids.has(e.id),
     ...(extra.images && { images: extra.images }),
     ...(extra.attachments && { attachments: extra.attachments }),
+    ...(ctx.fetchImage && { assets: ctx.fetchImage }),
     // One writer per call of toolsFor: everything proposed during one answer lands in one change set.
     ...(ctx.can() && { propose: { author, writer: changeSetWriter(ctx.world, author, onProposal) } }),
   });
 }
 
-const describe = (name: string, input: unknown) => {
-  const i = (input ?? {}) as Record<string, unknown>;
-  return `${name.replace(/_/g, ' ')}${i.query ? ': ' + String(i.query) : i.id ? ': ' + String(i.id) : ''}`;
-};
+function describe(ctx: Context, name: string, input: unknown) {
+  const args = (input ?? {}) as Record<string, unknown>;
+  const ids = ['id', 'entityId', 'mapId', 'ids', 'entityIds', 'target', 'entity', 'map']
+    .flatMap((key) => args[key] ?? []).filter((id): id is string => typeof id === 'string');
+  const entries = ids.map((id) => ctx.entries.find((e) => e.id === id));
+  const target = entries.map((e) => e?.name || 'an entity').join(', ');
+  const [verb = '', ...parts] = name.split('_');
+  const noun = parts.join(' ');
+  const verbs: Record<string, [string, string, string]> = {
+    read: ['Reading', 'Read', 'book'], get: ['Reading', 'Read', 'book'],
+    search: ['Searching', 'Searched', 'search'], find: ['Finding', 'Found', 'search'],
+    list: ['Listing', 'Listed', 'book'], view: ['Viewing', 'Viewed', 'eye'],
+    propose: ['Proposing', 'Proposed', 'edit'], show: ['Preparing', 'Prepared', 'sparkles'],
+    rate: ['Rating', 'Rated', 'sparkles'],
+  };
+  const [active, past, icon] = verbs[verb] ?? ['Checking', 'Checked', 'book'];
+  const subject = typeof args.query === 'string' ? `"${args.query}"`
+    : verb === 'propose' ? noun + (target ? ' for ' + target : '')
+    : name === 'backlinks' ? 'links to ' + (target || 'an entity')
+    : name === 'timeline' && target ? 'timeline for ' + target
+    : target || noun || name;
+  return { phase: `${active} ${subject}…`, text: `${past} ${subject}`, icon, entries };
+}
+
+function Activity({ phase }: { phase: string }) {
+  const [start] = useState(Date.now);
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [start]);
+  return <div className="activity"><span aria-hidden="true"><i /><i /><i /></span>{phase}<time aria-hidden="true">{seconds}s</time></div>;
+}
 
 export function Assistant({ ctx, close, extend, focusRef, placed }: {
   ctx: Context;
@@ -50,9 +82,21 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   placed?: (map: C.BattleMap) => void;
 }) {
   const { ai, world, run } = ctx;
-  const [tab, setTab] = useState<'Chat' | 'Proposals'>('Chat');
+  const [phase, setPhase] = useState('Thinking…');
+  const log = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false);
   const [status, setStatus] = useState<ProviderStatus | null>();
   const [lines, setLines] = useState<Line[]>([]);
+  useLayoutEffect(() => {
+    const node = log.current;
+    if (!node || away) return;
+    const pin = () => { node.scrollTop = node.scrollHeight; };
+    pin();
+    const resize = new ResizeObserver(pin);
+    resize.observe(node);
+    resize.observe(node.firstElementChild!);
+    return () => resize.disconnect();
+  }, [away, status]);
   const [history, setHistory] = useState<Message[]>([]);
   const [busy, setBusy] = useState<AbortController>();
   const [source, setSource] = useState<string>();
@@ -61,7 +105,50 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
   const [refused, setRefused] = useState('');
   // Originals of images sent in this conversation, stored as assets so propose_image can use them.
   const attached = useRef<{ hash: string; name: string }[]>([]);
-  const port = useMemo(() => imagePort(world), [world]);
+  const convo = useRef<{ id: string; title: string } | undefined>(undefined);
+  const port = useMemo(() => imagePort(world, ctx.fetchImage), [world, ctx.fetchImage]);
+  async function save(messages: Message[]) {
+    const c = convo.current;
+    // Local only, so players without edit rights keep their conversations too.
+    if (!c || world.access !== 'readwrite') return;
+    try { await world.saveConversation(c.id, c.title, messages, attached.current); }
+    catch (e) { setLines((l) => [...l, { kind: 'note', text: `Could not save this conversation: ${e instanceof Error ? e.message : e}` }]); }
+  }
+  function history_menu(e: React.MouseEvent) {
+    run(async () => {
+      const list = await world.listConversations();
+      const when = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      openMenu(e, [
+        ...list.map((c) => ({ label: `${c.title} · ${when(c.updated)}`, icon: 'return', disabled: !!busy, onSelect: () => open(c.id, c.title) })),
+        list.length ? 'separator' as const : { label: 'No saved conversations', disabled: true, onSelect() {} },
+        ...list.map((c) => ({ label: `Delete “${c.title}”`, icon: 'trash', danger: true, onSelect: () => run(async () => {
+          await world.deleteConversation(c.id);
+          if (convo.current?.id === c.id) convo.current = undefined;
+        }) })),
+      ], 'Previous conversations');
+    });
+  }
+  function open(id: string, title: string) {
+    if (busy) return;
+    run(async () => {
+      const saved = await world.loadConversation(id);
+      if (!saved) { setLines((l) => [...l, { kind: 'note', text: 'That conversation could not be opened.' }]); return; }
+      const messages = saved.messages as Message[];
+      reset();
+      convo.current = { id, title };
+      attached.current = saved.attachments as typeof attached.current;
+      setHistory(messages);
+      setLines(messages.flatMap((m): Line[] => {
+        const text = m.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('');
+        if (m.role === 'user') {
+          const images = m.parts.flatMap((p) => (p.type === 'image' ? [dataUrl(p)] : []));
+          return text || images.length ? [{ kind: 'user', text, images }] : [];
+        }
+        const calls = m.parts.flatMap((p) => (p.type === 'tool_call' ? [{ ...describe(ctx, p.name, p.input), images: [] }] : []));
+        return [...(text ? [{ kind: 'assistant' as const, text }] : []), ...(calls.length ? [{ kind: 'tools' as const, calls }] : [])];
+      }));
+    });
+  }
   function attach(files: File[]) {
     if (!files.length) return;
     setRefused('');
@@ -94,7 +181,8 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     });
   };
   const [proposals, setProposals] = useState<ChangeSet[]>([]);
-  const refresh = () => run(async () => setProposals(await listChangeSets(world)));
+  const reload = async () => setProposals(await listChangeSets(world));
+  const refresh = () => run(reload);
   useEffect(() => {
     if (ai) run(async () => setStatus(await ai.status()));
     refresh();
@@ -108,23 +196,28 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     setPaused(undefined);
     const settings = loadSettings(status.kind);
     const abort = new AbortController();
+    setPhase('Thinking…');
     setBusy(abort);
     setPending([]);
     setRefused('');
     const task = mode === 'create' ? 'creative' : 'precise';
     const model = settings[task];
     const vision = canSee(status.kind, model);
-    setLines((l) => [...l, ...(resume ? [] : [{ kind: 'user' as const, text, images: images.map((p) => dataUrl(p.part)) }]), { kind: 'assistant', text: '' }]);
-    const append = (t: string) => setLines((l) => {
-      const last = l[l.length - 1]!;
-      return last.kind === 'assistant' ? [...l.slice(0, -1), { ...last, text: last.text + t }] : [...l, { kind: 'assistant', text: t }];
-    });
+    if (!resume) setLines((l) => [...l, { kind: 'user', text, images: images.map((p) => dataUrl(p.part)) }]);
+    const append = (t: string) => {
+      setPhase('Writing…');
+      setLines((l) => {
+        const last = l.at(-1);
+        return last?.kind === 'assistant' ? [...l.slice(0, -1), { ...last, text: last.text + t }] : [...l, { kind: 'assistant', text: t }];
+      });
+    };
     const meta = C.getWorldMeta(world.index);
     run(async () => {
       try {
         let messages = history;
         if (!resume) {
           lastRequest.current = text;
+          convo.current ??= { id: crypto.randomUUID(), title: text.trim().slice(0, 60) || 'Image' };
           // Create mode adds code-drawn seeds and recent results to the user turn, so the system prompt stays cacheable.
           const content = mode === 'create' ? createRequest(text, seedsFor(ctx), await recentGenerated(world)) : text;
           if (ctx.can())
@@ -143,7 +236,13 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
             extra: all.prompt,
           }),
           // A model that cannot see images does not get the view tools.
-          tools: vision ? tools : tools.filter((t) => !t.name.startsWith('view_')),
+          tools: tools.filter((t) => vision || !t.name.startsWith('view_')).map((tool): Tool => ({
+            ...tool,
+            run(input, signal) {
+              setPhase(describe(ctx, tool.name, input).phase);
+              return tool.run(input, signal);
+            },
+          })),
           messages,
           model,
           vision,
@@ -156,13 +255,20 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
           maxTokens: settings.maxTokens,
           signal: abort.signal,
           onText: append,
-          onTool: (call, r) => setLines((l) => [
-            ...l,
-            { kind: 'tool', text: (r.isError ? '⚠ ' : '') + describe(call.name, call.input), images: r.images?.map(dataUrl) ?? [] },
-            { kind: 'assistant', text: '' },
-          ]),
+          onTool: (call, r) => {
+            setPhase('Thinking…');
+            const info = describe(ctx, call.name, call.input);
+            const chip = { ...info, text: (r.isError ? '⚠ ' : '') + info.text, images: r.images?.map(dataUrl) ?? [] };
+            setLines((l) => {
+              const last = l.at(-1);
+              return last?.kind === 'tools'
+                ? [...l.slice(0, -1), { kind: 'tools', calls: [...last.calls, chip] }]
+                : [...l, { kind: 'tools', calls: [chip] }];
+            });
+          },
         });
         setHistory(result.messages);
+        await save(result.messages);
         if (result.stop === 'steps') setPaused({ mode, tools });
         const why = { length: 'The answer was cut off at the output limit.', refusal: 'The model declined this request.', steps: `Paused after ${MAX_STEPS} steps. Continue to let it finish, or ask something else.`, end: '' }[result.stop];
         if (why) setLines((l) => [...l, { kind: 'note', text: why }]);
@@ -174,117 +280,171 @@ export function Assistant({ ctx, close, extend, focusRef, placed }: {
     });
   }
 
+  function reset() {
+    setLines([]);
+    setHistory([]);
+    setPending([]);
+    setRefused('');
+    setPaused(undefined);
+    setAway(false);
+    attached.current = [];
+    convo.current = undefined;
+  }
+  const first = ctx.entries[0];
   return (
-    <section className="assistant floating" aria-label="Assistant">
-      <div className="row">
-        {(['Chat', 'Proposals'] as const).map((t) => (
-          <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>
-            {t}{t === 'Proposals' && proposals.length ? ` · ${proposals.length}` : ''}
-          </button>
-        ))}
+    <section className="assistant" aria-label="Assistant">
+      <div className="row assistant-head">
+        <Icon name="sparkles" /><strong>Assistant</strong>
         <span className="space" />
-        <button title="New conversation" disabled={!!busy} onClick={() => { setLines([]); setHistory([]); setPending([]); setPaused(undefined); attached.current = []; }}>New</button>
+        <button title="Previous conversations" disabled={!!busy} onClick={history_menu}><Icon name="return" /></button>
+        <button title="New conversation" disabled={!!busy} onClick={reset}><Icon name="plus" /></button>
         <button title="Close assistant" onClick={close}><Icon name="close" /></button>
       </div>
-      {tab === 'Chat' ? (
-        !ai ? (
-          <p>The assistant is available in the desktop app.</p>
-        ) : !status ? (
-          <p>Set up a provider under <b>Settings → Assistant</b>.</p>
-        ) : (
-          <>
-            <div className="log" role="log" aria-live="polite">
-              {lines.filter((l) => l.kind === 'card' || l.text).map((l, i) =>
-                l.kind === 'card' ? (
-                  <CardView
-                    key={i}
-                    ctx={ctx}
-                    card={l.card}
-                    placed={(map) => placed?.(map)}
-                    reroll={(nudge) => send(`${l.request}\nMake a different one from "${l.card.kind === 'npc' ? l.card.name : l.card.title}".${nudge ? ' ' + nudge : ''}`, 'create')}
-                  />
-                ) : (
-                  l.kind === 'assistant' || l.kind === 'user' ? (
-                    <div key={i} className={l.kind}>
-                      {l.text && <ChatMarkdown ctx={ctx} text={l.text} openRule={openRule} />}
-                      <Thumbs urls={l.images} open={setZoom} />
-                    </div>
-                  ) : (
-                    <p key={i} className={l.kind}>{l.text}<Thumbs urls={l.images} open={setZoom} /></p>
-                  )
-                ),
+      <div className="conversation">
+        <div className="log" role="log" aria-live="polite" ref={log}
+          onScroll={({ currentTarget: el }) => setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 48)}
+          onContextMenu={(e) => {
+            if (!editable(e.target)) openMenu(e, [{ label: 'New conversation', icon: 'plus', disabled: !!busy, onSelect: reset }]);
+          }}>
+          <div className="messages">
+            {!ai ? <p>The assistant is available in the desktop app.</p>
+              : !status ? <p>Set up a provider under <b>Settings → Assistant</b>.</p>
+              : !lines.length && !busy && (
+                <div className="suggestions">
+                  <Icon name="sparkles" />
+                  <h3>What shall we explore?</h3>
+                  <button onClick={() => send('Summarise my world')}><Icon name="book" />Summarise my world</button>
+                  <button onClick={() => send(first ? `Tell me about ${first.name}` : 'Where should I start?')}>
+                    <Icon name="search" />{first ? `Tell me about ${first.name}` : 'Where should I start?'}
+                  </button>
+                  <button onClick={() => send('Create a tavern NPC', 'create')}><Icon name="edit" />Create a tavern NPC</button>
+                </div>
               )}
-              {paused && !busy && <button className="continue" onClick={() => send('', paused.mode, paused.tools)}>Continue</button>}
-            </div>
-            {(pending.length > 0 || refused) && (
-              <div className="attachments">
-                {pending.map((p, i) => (
-                  <span key={i} className="thumb">
-                    <img src={dataUrl(p.part)} alt={p.name} />
-                    <button type="button" title={'Remove ' + p.name} onClick={() => setPending((was) => was.filter((x) => x !== p))}><Icon name="close" /></button>
-                  </span>
-                ))}
-                {refused && <p role="alert">{refused}</p>}
-              </div>
+            {lines.map((l, i) =>
+              l.kind === 'card' ? (
+                <CardView
+                  key={i}
+                  ctx={ctx}
+                  card={l.card}
+                  placed={(map) => placed?.(map)}
+                  reroll={(nudge) => send(`${l.request}\nMake a different one from "${l.card.kind === 'npc' ? l.card.name : l.card.title}".${nudge ? ' ' + nudge : ''}`, 'create')}
+                />
+              ) : (
+                l.kind === 'tools' ? (
+                  <div className="tool-row" key={i}>
+                    {l.calls.map((call, j) => (
+                      <span className="tool" key={j} onContextMenu={(e) => openMenu(e, call.entries.map((entry) => entry && ({
+                        label: 'Open ' + entry.name, icon: 'book', onSelect: () => ctx.visit(entry.id),
+                      })))}>
+                        <Icon name={call.icon} />{call.text}<Thumbs urls={call.images} open={setZoom} />
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div key={i} className={l.kind === 'assistant' ? 'answer' : l.kind}
+                    data-streaming={!!busy && phase === 'Writing…' && i === lines.length - 1}
+                    onContextMenu={(e) => {
+                      if (!editable(e.target)) openMenu(e, [{ label: 'Copy text', icon: 'copy', onSelect: () => run(() => navigator.clipboard.writeText(l.text)) }]);
+                    }}>
+                    {l.kind === 'note' ? l.text : l.text && <ChatMarkdown ctx={ctx} text={l.text} openRule={openRule} />}
+                    <Thumbs urls={l.images} open={setZoom} />
+                  </div>
+                )
+              ),
             )}
-            <form
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                attach([...e.dataTransfer.files]);
-              }}
-              onSubmit={(e) => {
+            {busy && <Activity phase={phase} />}
+            {paused && !busy && <button className="continue" onClick={() => send('', paused.mode, paused.tools)}>Continue</button>}
+          </div>
+        </div>
+        {away && <button className="jump" onClick={() => {
+          const node = log.current!;
+          node.scrollTo({ top: node.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+        }}><Icon name="down" />Jump to latest</button>}
+      </div>
+      {proposals[0] && <Proposal key={proposals[0].id} ctx={ctx} set={proposals[0]} count={proposals.length}
+        busy={!!busy} refresh={reload} finish={(text) => setLines((l) => [...l, { kind: 'note', text }])} />}
+      {ai && status && (
+        <>
+          {(pending.length > 0 || refused) && (
+            <div className="attachments">
+              {pending.map((p, i) => (
+                <span key={i} className="thumb">
+                  <img src={dataUrl(p.part)} alt={p.name} />
+                  <button type="button" title={'Remove ' + p.name} onClick={() => setPending((was) => was.filter((x) => x !== p))}><Icon name="close" /></button>
+                </span>
+              ))}
+              {refused && <p role="alert">{refused}</p>}
+            </div>
+          )}
+          <form
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
               e.preventDefault();
+              // A dragged entity drops its name into the question; files attach as images.
+              const entity = ctx.entries.find((x) => x.id === dropped(e));
+              if (entity) {
+                const box = e.currentTarget.elements.namedItem('ask') as HTMLTextAreaElement;
+                box.focus();
+                box.setRangeText(entity.name + ' ', box.selectionStart, box.selectionEnd, 'end');
+                box.dispatchEvent(new Event('input', { bubbles: true }));
+              } else attach([...e.dataTransfer.files]);
+            }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (busy) return;
               const create = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'create';
               const box = e.currentTarget.elements.namedItem('ask') as HTMLTextAreaElement;
               send(box.value, create ? 'create' : 'ask');
               box.value = '';
+              box.style.height = '';
             }}>
-              <textarea
-                ref={focusRef}
-                name="ask"
-                aria-label="Ask the assistant"
-                placeholder="Ask about your world…"
-                onPaste={(e) => {
-                  const files = [...e.clipboardData.files];
-                  if (!files.length) return;
+            <textarea
+              ref={focusRef}
+              rows={1}
+              onInput={({ currentTarget: box }) => {
+                box.style.height = 'auto';
+                box.style.height = box.scrollHeight + 'px';
+              }}
+              name="ask"
+              aria-label="Ask the assistant"
+              placeholder="Ask about your world…"
+              onPaste={(e) => {
+                const files = [...e.clipboardData.files];
+                if (!files.length) return;
+                e.preventDefault();
+                attach(files);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  attach(files);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    const form = e.currentTarget.form;
-                    form?.requestSubmit(e.ctrlKey || e.metaKey ? form.querySelector<HTMLButtonElement>('button[value=create]') : undefined);
-                  }
+                  const form = e.currentTarget.form;
+                  form?.requestSubmit(e.ctrlKey || e.metaKey ? form.querySelector<HTMLButtonElement>('button[value=create]') : undefined);
+                }
+              }}
+            />
+            <label className="attach" title="Attach images">
+              <Icon name="plus" />
+              <input
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                aria-label="Attach images"
+                onChange={(e) => {
+                  attach([...(e.target.files ?? [])]);
+                  e.target.value = '';
                 }}
               />
-              <label className="attach" title="Attach images">
-                <Icon name="plus" />
-                <input
-                  type="file"
-                  multiple
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  aria-label="Attach images"
-                  onChange={(e) => {
-                    attach([...(e.target.files ?? [])]);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-              {busy ? (
-                <button type="button" onClick={() => busy.abort()}>Stop</button>
-              ) : (
-                <>
-                  <button className="primary" value="ask" title="Ask (Enter)">Ask</button>
-                  <button value="create" title="Create an encounter, NPC or idea (Ctrl Enter)">Create</button>
-                </>
-              )}
-            </form>
-          </>
-        )
-      ) : (
-        <Proposals ctx={ctx} proposals={proposals} refresh={refresh} />
+            </label>
+            {busy ? (
+              <button type="button" onClick={() => busy.abort()}>Stop</button>
+            ) : (
+              <>
+                <button className="primary" value="ask" title="Ask (Enter)">Ask</button>
+                <button value="create" title="Create an encounter, NPC or idea (Ctrl Enter)">Create</button>
+              </>
+            )}
+          </form>
+        </>
       )}
       {zoom && (
         <div className="source" role="dialog" aria-label="Image">
@@ -314,44 +474,10 @@ function Thumbs({ urls, open }: { urls?: string[] | undefined; open: (url: strin
   );
 }
 
-type Done = OpResult & { title: string };
-function Results({ items }: { items: Done[] }) {
-  return (
-    <ul className="results" aria-label="Results">
-      {items.map((r) => <li key={r.op} className={r.status}>{r.title}: {r.status === 'applied' ? 'done' : r.message}</li>)}
-    </ul>
-  );
-}
-
-function Proposals({ ctx, proposals, refresh }: { ctx: Context; proposals: ChangeSet[]; refresh: () => void }) {
-  // Results of sets that were accepted completely stay visible until the tab is left.
-  const [finished, setFinished] = useState<{ id: string; title: string; items: Done[] }[]>([]);
-  return (
-    <>
-      {finished.filter((f) => !proposals.some((p) => p.id === f.id)).map((f) => (
-        <article key={f.id} className="proposal">
-          <h3>Accepted: {f.title}</h3>
-          <Results items={f.items} />
-        </article>
-      ))}
-      {!proposals.length && <p>No pending proposals.</p>}
-      {proposals.map((set) => (
-        <ChangeSetCard
-          key={set.id}
-          ctx={ctx}
-          set={set}
-          refresh={refresh}
-          finish={(items) => setFinished((was) => [...was.filter((f) => f.id !== set.id), { id: set.id, title: summary(set.ops), items }])}
-        />
-      ))}
-    </>
-  );
-}
-
 const NOUNS: Record<Op['kind'], [string, string]> = {
   edit: ['edit', 'edits'], entity: ['new entity', 'new entities'], type: ['new type', 'new types'], fields: ['field change', 'field changes'],
   page: ['page change', 'page changes'], rename: ['rename', 'renames'], trash: ['move to trash', 'moves to trash'],
-  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'], pins: ['pin', 'pins'], image: ['image', 'images'],
+  restore: ['restore', 'restores'], type_change: ['type change', 'type changes'], pins: ['pin', 'pins'], image: ['image', 'images'], map: ['map change', 'map changes'],
 };
 function summary(ops: Op[]): string {
   const counts = new Map<Op['kind'], number>();
@@ -362,73 +488,87 @@ function summary(ops: Op[]): string {
 }
 /** Page and field edits need the entity's permission; anything that changes the index needs world edit rights. */
 function allowed(ctx: Context, op: Op, entityId?: string): boolean {
-  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' || op.kind === 'pins' || op.kind === 'image' ? ctx.can(entityId) : ctx.can();
+  return op.kind === 'edit' || op.kind === 'fields' || op.kind === 'page' || op.kind === 'pins' || op.kind === 'map' || op.kind === 'image' ? ctx.can(entityId) : ctx.can();
 }
 
-function ChangeSetCard({ ctx, set, refresh, finish }: { ctx: Context; set: ChangeSet; refresh: () => void; finish: (items: Done[]) => void }) {
+function Proposal({ ctx, set, count, busy, refresh, finish }: {
+  ctx: Context; set: ChangeSet; count: number; busy: boolean; refresh: () => Promise<void>; finish: (text: string) => void;
+}) {
   const [previews, setPreviews] = useState<OpPreview[]>();
-  const [picked, pick] = useState<Set<string>>(() => new Set(set.ops.map((op) => op.id)));
-  const [done, setDone] = useState<Done[]>([]);
-  useEffect(() => ctx.run(async () => setPreviews(await previewChangeSet(ctx.world, set))), [set, ctx.revision]);
-  const accept = (ids: string[]) => ctx.run(async () => {
-    const titles = new Map(set.ops.map((op, i) => [op.id, previews?.[i]?.title ?? op.kind]));
-    const results = await applyChangeSet(ctx.world, set, ids, (op, id) => allowed(ctx, op, id));
-    const items = results.filter((r) => ids.includes(r.op)).map((r) => ({ ...r, title: titles.get(r.op)! }));
-    setDone(items);
-    finish(items);
-    // Unticked and failed operations stay for another look; the set leaves once nothing is left.
-    const rest = remainingOps(set, results);
-    if (rest.length) await saveChangeSet(ctx.world, { ...set, ops: rest });
-    else await dropChangeSet(ctx.world, set.id);
-    pick(new Set());
-    refresh();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let current = true;
+    setPreviews(undefined);
+    ctx.run(async () => {
+      const result = await previewChangeSet(ctx.world, set);
+      if (current) setPreviews(result);
+    });
+    return () => { current = false; };
+  }, [set, ctx.revision]);
+  const decide = (accept: boolean) => ctx.run(async () => {
+    setSaving(true);
+    try {
+      if (accept) {
+        const results = await applyChangeSet(ctx.world, set, set.ops.map((op) => op.id), (op, id) => allowed(ctx, op, id));
+        const rest = remainingOps(set, results);
+        if (rest.length) await saveChangeSet(ctx.world, { ...set, ops: rest });
+        else await dropChangeSet(ctx.world, set.id);
+        const applied = set.ops.filter((op) => results.some((r) => r.op === op.id && r.status === 'applied'));
+        const failures = results.filter((r) => r.status !== 'applied').map((r) =>
+          `${previews?.[set.ops.findIndex((op) => op.id === r.op)]?.title ?? 'Change'}: ${r.message}`);
+        finish([applied.length ? 'Accepted: ' + summary(applied) : 'No changes applied.', ...failures].join('\n'));
+      } else await dropChangeSet(ctx.world, set.id);
+      await refresh();
+    } finally {
+      setSaving(false);
+    }
   });
-  const chosen = set.ops.filter((op) => picked.has(op.id)).map((op) => op.id);
+  const warnings = previews?.flatMap((p) => [...(p.stale ? ['Changed since proposed'] : []), ...p.problems]).join(' · ');
   return (
     <article className="proposal">
-      <h3>{summary(set.ops)}</h3>
-      {set.note && <p>{set.note}</p>}
-      <small>From {set.author === 'mcp' ? 'an external assistant (MCP)' : 'the assistant'}</small>
-      {done.length > 0 && <Results items={done} />}
-      <ul className="ops">
-        {set.ops.map((op, i) => {
-          const p = previews?.[i];
-          return (
-            <li key={op.id}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={picked.has(op.id)}
-                  onChange={(e) => pick((was) => { const next = new Set(was); if (e.target.checked) next.add(op.id); else next.delete(op.id); return next; })}
-                />
-                {p?.title ?? '…'}
-              </label>
-              {p?.stale && <p role="alert">Changed since this was proposed. The diff shows the result of merging with the current version.</p>}
-              {p?.problems.map((x) => <p key={x} role="alert">{x}</p>)}
-              {p?.map && (
-                <>
-                  <PinPreview
-                    ctx={ctx}
-                    map={p.map}
-                    move={op.kind === 'pins' && ctx.can(op.mapId) ? (pin, x, y) => ctx.run(async () => {
-                      await saveChangeSet(ctx.world, setPinPosition(set, op.id, pin, x, y));
-                      refresh();
-                    }) : undefined}
-                  />
-                  {ctx.sync && <small>Pins are visible to players in this synced world.</small>}
-                </>
-              )}
-              {p && p.diff.some((l) => l.op !== ' ') && (
-                <pre>{p.diff.filter((l) => l.op !== ' ').map((l, j) => <span key={j} className={l.op === '+' ? 'add' : 'del'}>{l.op} {l.text}{'\n'}</span>)}</pre>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      <div className="proposal-body">
+        {count > 1 && <small>1 of {count}</small>}
+        <h3>{summary(set.ops)}</h3>
+        {set.author === 'mcp' && <small>From an external assistant (MCP)</small>}
+        {set.note && <p>{set.note}</p>}
+        <ul>{set.ops.slice(0, 4).map((op, i) => <li key={op.id}>{previews?.[i]?.title ?? '…'}</li>)}</ul>
+        {set.ops.length > 4 && <small>+{set.ops.length - 4} more</small>}
+        {warnings && <p role="alert" title={warnings}>{warnings}</p>}
+        <details>
+          <summary>Details</summary>
+          <ul className="ops">
+            {set.ops.map((op, i) => {
+              const p = previews?.[i];
+              return (
+                <li key={op.id}>
+                  <strong>{p?.title}</strong>
+                  {p?.stale && <p role="alert">Changed since this was proposed. The diff shows the result of merging with the current version.</p>}
+                  {p?.problems.map((x) => <p key={x} role="alert">{x}</p>)}
+                  {p?.map && (
+                    <>
+                      <PinPreview
+                        ctx={ctx}
+                        map={p.map}
+                        move={!busy && !saving && op.kind === 'pins' && ctx.can(op.mapId) ? (pin, x, y) => ctx.run(async () => {
+                          await saveChangeSet(ctx.world, setPinPosition(set, op.id, pin, x, y));
+                          await refresh();
+                        }) : undefined}
+                      />
+                      {ctx.sync && <small>Pins are visible to players in this synced world.</small>}
+                    </>
+                  )}
+                  {p && p.diff.some((l) => l.op !== ' ') && (
+                    <pre>{p.diff.filter((l) => l.op !== ' ').map((l, j) => <span key={j} className={l.op === '+' ? 'add' : 'del'}>{l.op} {l.text}{'\n'}</span>)}</pre>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      </div>
       <div className="row">
-        <button className="primary" disabled={!ctx.can() || !previews || !chosen.length} onClick={() => accept(chosen)}>Accept selected</button>
-        <button disabled={!ctx.can() || !previews} onClick={() => accept(set.ops.map((op) => op.id))}>Accept all</button>
-        <button onClick={() => ctx.run(async () => { await dropChangeSet(ctx.world, set.id); refresh(); })}>Reject</button>
+        <button className="primary" disabled={busy || saving || !ctx.can() || !previews} onClick={() => decide(true)}>Accept</button>
+        <button disabled={busy || saving} onClick={() => decide(false)}>Deny</button>
       </div>
     </article>
   );
@@ -551,7 +691,7 @@ export function useMcp(ctx: Context, extend?: Extension) {
     let cancelled = false;
     ctx.run(async () => {
       const s = await mcp.start(config.port, config.token, (body) =>
-        handleMcp(body, [...toolsFor(live.current, 'mcp', undefined, { images: imagePort(live.current.world) }), ...(ext.current?.tools ?? [])], { name: 'WorldStack', version: '0.1.0' }));
+        handleMcp(body, [...toolsFor(live.current, 'mcp', undefined, { images: imagePort(live.current.world, live.current.fetchImage) }), ...(ext.current?.tools ?? [])], { name: 'WorldStack', version: '0.1.0' }));
       if (cancelled) await s();
       else stop = s;
     });

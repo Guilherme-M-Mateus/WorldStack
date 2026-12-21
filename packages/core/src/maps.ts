@@ -1,3 +1,4 @@
+import { isCityBase, type CityBase } from './city/index.js';
 import { isTerrain, type TerrainBase } from './terrain.js';
 import type * as Y from 'yjs';
 import { ValidationError, newId } from './schema.js';
@@ -5,19 +6,19 @@ import { isBound, resolver, startOf } from './time.js';
 import type { Bound } from './time.js';
 
 export const MAP_TYPE = '019b1234-57ab-7000-8000-000000000001';
-export type MapBase = TerrainBase | { kind: 'image'; hash: string; tiles?: { width: number; height: number; hashes: string[][] } };
+export type MapBase = CityBase | TerrainBase | { kind: 'image'; hash: string; tiles?: { width: number; height: number; hashes: string[][] } };
 // Fractional image coordinates, measured from the top left.
 // An optional from/to range limits when the pin shows (from inclusive, to exclusive).
 export type MapPin = { type: 'Point'; coordinates: [number, number]; entityId: string; from?: Bound; to?: Bound };
 
 export function isMapBase(value: unknown): value is MapBase {
-  if (isTerrain(value)) return true;
+  if (isTerrain(value) || isCityBase(value)) return true;
   const base = value as MapBase;
   return base?.kind === 'image' && typeof base.hash === 'string' && /^[a-f0-9]{64}$/.test(base.hash)
     && keys(base, 'kind hash tiles') && (!('tiles' in base) || validTiles(base.tiles));
 }
 
-function validTiles(t: MapBase['tiles']) {
+function validTiles(t: Extract<MapBase, { kind: 'image' }>['tiles']) {
   if (!t || !keys(t, 'width height hashes') || ![t.width, t.height].every(n => Number.isInteger(n) && n > 0 && n <= 65536)
     || t.width * t.height > 128 * 1024 * 1024 || !Array.isArray(t.hashes)) return false;
   const levels = tileLevels(t.width, t.height);
@@ -68,7 +69,7 @@ export type MapSettings = {
   y: number;
 };
 export type MapShape =
-  | { type: 'Polygon'; coordinates: MapPoint[]; entityId: string; color: string }
+  | { type: 'Polygon'; territory?: true; coordinates: MapPoint[]; entityId: string; color: string }
   | { type: 'LineString'; entityId?: string; coordinates: MapPoint[]; speed?: number; color: string }
   | { type: 'Label'; coordinates: MapPoint; text: string; color: string }
   | { type: 'Fog'; coordinates: MapPoint[] };
@@ -105,7 +106,7 @@ export function isMapShape(value: unknown): value is MapShape {
   if (!Array.isArray(s.coordinates) || s.coordinates.length > 4096 ||
       s.coordinates.length < (s.type === 'LineString' ? 2 : 3) || !s.coordinates.every(point)) return false;
   if (s.type === 'Fog') return keys(s, 'type coordinates');
-  if (s.type === 'Polygon') return keys(s, 'type coordinates entityId color')
+  if (s.type === 'Polygon') return keys(s, 'type coordinates entityId color territory') && (!('territory' in s) || s.territory === true)
     && typeof s.entityId === 'string' && !!s.entityId && s.entityId.length <= 100;
   return s.type === 'LineString' && keys(s, 'type coordinates speed color entityId') && (!('entityId' in s) || typeof s.entityId === 'string' && !!s.entityId && s.entityId.length <= 100) && (s.speed === undefined || positive(s.speed));
 }

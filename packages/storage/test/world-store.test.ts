@@ -793,3 +793,35 @@ it('moves pre-Plan 9 GM-only values out of public docs once', async () => {
   expect(await r.moveGmValues()).toBe(0);
   await r.close();
 });
+
+describe('conversations', () => {
+  const msg = (text: string) => [{ role: 'user', parts: [{ type: 'text', text }] }, { role: 'assistant', parts: [] }];
+
+  it('saves, lists newest first, reloads across reopen and deletes', async () => {
+    const dir = await tempDir();
+    const world = await WorldStore.create(dir, { name: 'Ashfall' }, nodePlatform);
+    await world.saveConversation('a', 'First', msg('one'), [{ hash: 'h', name: 'x.png' }]);
+    await new Promise((r) => setTimeout(r, 5));
+    await world.saveConversation('b', 'Second', msg('two'));
+    await world.close();
+
+    const again = await WorldStore.open(dir, nodePlatform, quiet);
+    expect((await again.listConversations()).map((c) => c.id)).toEqual(['b', 'a']);
+    expect(await again.loadConversation('a')).toEqual({ messages: msg('one'), attachments: [{ hash: 'h', name: 'x.png' }] });
+    await again.deleteConversation('b');
+    expect(await again.loadConversation('b')).toBeUndefined();
+    expect((await again.listConversations()).map((c) => c.id)).toEqual(['a']);
+    await again.close();
+  });
+
+  it('drops malformed rows, rejects oversized ones and keeps 200', async () => {
+    const world = (await newWorld()).world;
+    await world.saveConversation('bad', 'Bad', [{ role: 'system', parts: [] }]);
+    expect(await world.loadConversation('bad')).toBeUndefined();
+    expect(await world.listConversations()).toEqual([]);
+    await expect(world.saveConversation('big', 'Big', msg('x'.repeat(21_000_000)))).rejects.toBeInstanceOf(StorageError);
+    for (let i = 0; i < 202; i++) await world.saveConversation(`c${i}`, 'T', msg('x'));
+    expect(await world.listConversations()).toHaveLength(200);
+    await world.close();
+  });
+});

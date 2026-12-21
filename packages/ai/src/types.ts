@@ -1,5 +1,5 @@
 // packages/ai/src/types.ts
-import type { BattleGrid } from '@worldstack/core';
+import type { BattleGrid, Climate, Edit, TerrainBase } from '@worldstack/core';
 import type { Db } from '@worldstack/storage';
 
 export type ProviderKind = 'anthropic' | 'openai';
@@ -9,9 +9,15 @@ export type ImagePart = { type: 'image'; mediaType: 'image/jpeg' | 'image/png'; 
 export type ToolOutput = { text: string; images: ImagePart[] };
 
 export type RenderRequest =
-  | { kind: 'map'; hash: string; pins: { x: number; y: number; name?: string }[]; region?: { x0: number; y0: number; x1: number; y1: number } }
+  | ({ kind: 'map'; pins: { x: number; y: number; name?: string }[]; region?: { x0: number; y0: number; x1: number; y1: number };
+      shapes?: { territory?: true; type: 'Polygon' | 'LineString' | 'Label' | 'Fog'; points: [number, number][]; color: string; text?: string }[];
+      /** Players cannot see under fog; the GM sees it tinted. */
+      opaqueFog?: boolean }
+    & ({ hash: string } | { terrain: { base: TerrainBase; edits: Edit[]; climate: Climate } }))
   | { kind: 'image'; hash: string }
-  | { kind: 'battlemap'; hash: string; grid: BattleGrid | null; tokens: { x: number; y: number; cells: number; label: string; color: string }[] };
+  /** Numbered thumbnails from the asset bank, fetched from their source. */
+  | { kind: 'sheet'; items: { url: string; label: string }[] }
+  | { kind: 'battlemap'; hash: string; grid: BattleGrid | null; tokens: { x: number; y: number; cells: number; label: string; color: string; image?: string }[] };
 export type Rendered = { image: ImagePart; width: number; height: number };
 export interface ImagePort {
   render(req: RenderRequest, signal?: AbortSignal): Promise<Rendered>;

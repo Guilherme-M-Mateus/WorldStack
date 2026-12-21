@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "test": "node --test test/"
   },
   "dependencies": {
     "@fontsource-variable/cinzel": "^5.3.1",
