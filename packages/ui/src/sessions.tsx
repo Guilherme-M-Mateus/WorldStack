@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import * as C from '@worldstack/core';
 import type * as Y from 'yjs';
 import { RichBody } from './body.js';
+import { editable, openMenu } from './menu.js';
 import type { Context } from './workspace.js';
 
 const today = () => {
@@ -19,22 +20,31 @@ export function Sessions({ ctx }: { ctx: Context }) {
   const list = ctx.entries
     .filter((e) => e.typeId === C.SESSION_TYPE)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const create = () =>
+    run(async () => {
+      if (!can()) return;
+      const t = C.ensureSessionType(world.index);
+      const { docs, failed } = await world.entityDocsOfType(t.id);
+      if (failed.length) throw Error('Cannot number sessions until all sessions load');
+      const d = await world.createTableEntity(t.id, 'Session ' + C.nextNumber(docs, t));
+      C.setField(world.index, d, t.fields.find((f) => f.label === 'Real date')!.id, date);
+      ctx.visit(C.entityMeta(d).id);
+    });
   return (
-    <section className="table-pane" aria-label="Sessions">
+    <section
+      className="table-pane"
+      aria-label="Sessions"
+      onContextMenu={(e) => {
+        if (editable(e.target) || (e.target instanceof Element && e.target.closest('[data-entity]'))) return;
+        openMenu(e, [writable && { label: 'New session', icon: 'plus', hint: date, onSelect: create }], 'Sessions');
+      }}
+    >
       <h1>Sessions</h1>
       {writable && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            run(async () => {
-              if (!can()) return;
-              const t = C.ensureSessionType(world.index);
-              const { docs, failed } = await world.entityDocsOfType(t.id);
-              if (failed.length) throw Error('Cannot number sessions until all sessions load');
-              const d = await world.createTableEntity(t.id, 'Session ' + C.nextNumber(docs, t));
-              C.setField(world.index, d, t.fields.find((f) => f.label === 'Real date')!.id, date);
-              ctx.visit(C.entityMeta(d).id);
-            });
+            create();
           }}
         >
           <label>
@@ -44,7 +54,7 @@ export function Sessions({ ctx }: { ctx: Context }) {
         </form>
       )}
       {list.map((e) => (
-        <button key={e.id} data-entity={e.id} onClick={() => ctx.visit(e.id)}>
+        <button key={e.id} data-entity={e.id} draggable onClick={() => ctx.visit(e.id)}>
           {e.name}
         </button>
       ))}
@@ -140,7 +150,22 @@ export function RunSession({ ctx, doc, gm, exit }: { ctx: Context; doc: Y.Doc; g
     exit?.();
   }
   return (
-    <section className="run" aria-label="Run session">
+    <section
+      className="run"
+      aria-label="Run session"
+      onContextMenu={(e) => {
+        if (editable(e.target) || (e.target instanceof Element && e.target.closest('[data-entity]'))) return;
+        openMenu(
+          e,
+          [
+            writable() && { label: 'Quick NPC', icon: 'user', hint: 'Ctrl Shift N', onSelect: () => setQuick(true) },
+            writable() && { label: 'End session', icon: 'check', onSelect: () => setEnding(true) },
+            exit && { label: 'Exit run', icon: 'return', onSelect: exit },
+          ],
+          'Run session',
+        );
+      }}
+    >
       <div className="row">
         <h2>Run · {C.getEntry(ctx.view.index, id)?.name}</h2>
         <span className="space" />
@@ -156,7 +181,7 @@ export function RunSession({ ctx, doc, gm, exit }: { ctx: Context; doc: Y.Doc; g
         <div>
           <h3>Mentions</h3>
           {mentioned.map((e) => (
-            <button key={e.id} data-entity={e.id} onClick={() => ctx.visit(e.id, true)}>
+            <button key={e.id} data-entity={e.id} draggable onClick={() => ctx.visit(e.id, true)}>
               {e.name}
             </button>
           ))}

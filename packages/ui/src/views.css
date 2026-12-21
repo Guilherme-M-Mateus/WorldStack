@@ -1,0 +1,12 @@
+/* Live label preview while the Label tool is active: a placed label, faded and gently pulsing. */
+.atlas-label-preview span {
+  opacity: 0.7;
+  animation: label-preview-pulse 1.4s var(--ease-out, ease-out) infinite alternate;
+}
+@keyframes label-preview-pulse {
+  from { opacity: 0.55; }
+  to { opacity: 0.8; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-label-preview span { animation: none; }
+}

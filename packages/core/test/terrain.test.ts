@@ -71,11 +71,15 @@ it('mirrors terrain edits without erasing concurrent ones', () => {
   const { index, doc } = mapDoc();
   const ctx = C.mirrorContext(index),
     op: C.Edit = { tool: 'Raise', cells: [10, 11] };
-  const file = { base, climate: C.defaultClimate, strokes: [op], pins: [] };
+  const plane = C.planePresets[1]!.plane;
+  const file = { base, climate: C.defaultClimate, plane, strokes: [op], pins: [] };
   expect(C.applyMapSidecar(ctx, doc, undefined, file)).toEqual([]);
   const written = C.parseMapSidecar(C.mapSidecar(ctx, doc));
   expect(written.strokes).toEqual([op]);
   expect(written.climate).toEqual(C.defaultClimate);
+  expect(written.plane).toEqual(plane);
+  expect(C.checkEntityDoc(doc, C.entityMeta(doc).id)).toEqual([]);
+  expect(C.applyMapSidecar(ctx, doc, written, { ...written, plane: { ...plane, seaColor: 'red' } })).toContain('Invalid terrain plane');
   doc.getArray('strokes').push([{ ...op, tool: 'Lower' }]);
   expect(C.applyMapSidecar(ctx, doc, written, { ...file, strokes: [] })).toContain('Terrain changed while editing the map file');
   expect(doc.getArray('strokes').length).toBe(2);

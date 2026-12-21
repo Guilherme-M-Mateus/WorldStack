@@ -9,13 +9,18 @@ import {
   putOnline,
   type Keychain,
 } from '@worldstack/sync-client';
-import type { AiPort, McpPort, RulesPort } from '@worldstack/ai';
+import type { AiPort, FetchImage, McpPort, RulesPort } from '@worldstack/ai';
 import { Icon } from './icon.js';
 import { Workspace } from './workspace.js';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/lora';
 import '@fontsource-variable/cinzel';
 import './style.css';
+import './assistant.css';
+import './settings.css';
+import './views.css';
+import { ContextMenuHost } from './menu.js';
+import { installEntityDrag } from './drag.js';
 
 interface Shell {
   platform: Platform;
@@ -26,9 +31,10 @@ interface Shell {
   ai?: AiPort | undefined;
   mcp?: McpPort | undefined;
   rules?: RulesPort | undefined;
+  fetchImage?: FetchImage | undefined;
 }
 export type Run = (work: () => unknown) => void;
-export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules }: Shell) {
+export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules, fetchImage }: Shell) {
   const [world, setWorld] = useState<WorldStore>();
   const [sync, setSync] = useState<WorldSync>();
   const [session, setSession] = useState<Session>();
@@ -41,6 +47,7 @@ export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules 
   const liveSync = useRef(sync);
   liveSync.current = sync;
   const pending = useRef(new Set<Promise<unknown>>());
+  useEffect(installEntityDrag, []);
   const run: Run = (work) => {
     setError('');
     const task = Promise.resolve()
@@ -167,6 +174,7 @@ export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules 
   );
   return (
     <>
+      <ContextMenuHost />
       {error && (
         <div role="alert">
           {error} <button onClick={() => setError('')}>Dismiss</button>
@@ -176,7 +184,7 @@ export function App({ platform, choose, onClose, keychain, send, ai, mcp, rules 
         {world ? (
           <Workspace previewRef={preview}
             account={session?.origin}
-            {...{ world, sync, run, themeMenu, error, mirror, ai, mcp, rules }}
+            {...{ world, sync, run, theme, setTheme, error, mirror, ai, mcp, rules, fetchImage }}
             close={() => run(() => exclusive(close))}
             publish={
               session && !sync

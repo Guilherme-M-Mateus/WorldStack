@@ -5,6 +5,7 @@ import {
   attribution, importDocument, listDocuments, openRules, refreshDocuments, removeDocument, rulesPrompt, rulesTools, setEnabled,
   type Extension, type RulesDocument,
 } from '@worldstack/ai';
+import { editable, openMenu } from './menu.js';
 import type { Context } from './workspace.js';
 
 let shared: Promise<Db> | undefined;
@@ -48,6 +49,30 @@ export function RulesSettings({ ctx }: { ctx: Context }) {
   useEffect(reload, []);
   if (!db || !ctx.rules) return null;
   const fetch = ctx.rules.fetch;
+  const use = (d: RulesDocument, on: boolean) => ctx.run(async () => { await setEnabled(await db, d.key, on); reload(); changed(); });
+  const missing = docs.filter((d) => !d.fetched);
+  const download = (...books: RulesDocument[]) =>
+    ctx.run(async () => {
+      const failures: string[] = [];
+      setBusy('Starting download…');
+      try {
+        const connection = await db;
+        for (const [i, d] of books.entries()) {
+          const count = books.length > 1 ? `${i + 1}/${books.length} · ` : '';
+          try {
+            await importDocument(connection, fetch, d.key, (p) => setBusy(`${count}${d.name}: ${p}`));
+            reload();
+            changed();
+          } catch (error) {
+            failures.push(`${d.name}: ${error instanceof Error ? error.message : error}`);
+          }
+        }
+        if (failures.length) throw new Error(failures.join('\n'));
+      } finally {
+        setBusy('');
+      }
+    });
+  const drop = (d: RulesDocument) => ctx.run(async () => { await removeDocument(await db, d.key); reload(); changed(); });
   return (
     <fieldset className="rules-settings">
       <legend>D&amp;D rules reference (Open5e)</legend>
@@ -56,39 +81,47 @@ export function RulesSettings({ ctx }: { ctx: Context }) {
         Use the D&amp;D knowledge base
       </label>
       <p>Downloaded once and kept on this computer for every world. Only open-licensed books are available; the Player's Handbook and other WotC books are not.</p>
-      <button disabled={!!busy} onClick={() => ctx.run(async () => {
-        setBusy('Fetching the book list…');
-        try { await refreshDocuments(await db, fetch); reload(); } finally { setBusy(''); }
-      })}>{docs.length ? 'Refresh book list' : 'Get the book list'}</button>
+      <div className="row">
+        <button disabled={!!busy} onClick={() => ctx.run(async () => {
+          setBusy('Fetching the book list…');
+          try { await refreshDocuments(await db, fetch); reload(); } finally { setBusy(''); }
+        })}>{docs.length ? 'Refresh book list' : 'Get the book list'}</button>
+        {docs.length > 0 && (
+          <button disabled={!!busy || !missing.length} onClick={() => download(...missing)}>Download all</button>
+        )}
+      </div>
       {busy && <p role="status">{busy}</p>}
       {docs.map((d) => (
-        <details key={d.key}>
+        <details
+          key={d.key}
+          onContextMenu={(e) => {
+            if (editable(e.target)) return;
+            openMenu(e, [
+              !busy && !!d.fetched && { label: d.enabled ? 'Stop using' : 'Use this book', icon: d.enabled ? 'close' : 'check', onSelect: () => use(d, !d.enabled) },
+              !busy && { label: d.fetched ? 'Update' : 'Download', icon: 'upload', onSelect: () => download(d) },
+              !busy && !!d.fetched && 'separator',
+              !busy && !!d.fetched && { label: 'Remove download', icon: 'trash', danger: true, onSelect: () => drop(d) },
+            ], d.name);
+          }}
+        >
           <summary>
             <input
               type="checkbox"
               aria-label={'Use ' + d.name}
               checked={d.enabled}
               disabled={!d.fetched}
-              onChange={(e) => ctx.run(async () => { await setEnabled(await db, d.key, e.target.checked); reload(); changed(); })}
+              onChange={(e) => use(d, e.target.checked)}
             />
             {d.name} <small>{d.gamesystem} · {d.licenses}</small>
             <span className="space" />
             <button disabled={!!busy} onClick={(e) => {
               e.preventDefault();
-              ctx.run(async () => {
-                try {
-                  await importDocument(await db, fetch, d.key, (p) => setBusy(`${d.name}: ${p}`));
-                  reload();
-                  changed();
-                } finally {
-                  setBusy('');
-                }
-              });
+              download(d);
             }}>{d.fetched ? 'Update' : 'Download'}</button>
             {d.fetched && (
               <button disabled={!!busy} onClick={(e) => {
                 e.preventDefault();
-                ctx.run(async () => { await removeDocument(await db, d.key); reload(); changed(); });
+                drop(d);
               }}>Remove</button>
             )}
           </summary>

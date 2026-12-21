@@ -1,7 +1,8 @@
 // packages/ui/src/vision.ts
 import * as C from '@worldstack/core';
-import type { ImagePart, ImagePort, RenderRequest, Rendered } from '@worldstack/ai';
+import type { FetchImage, ImagePart, ImagePort, RenderRequest, Rendered } from '@worldstack/ai';
 import type { WorldStore } from '@worldstack/storage';
+import { terrainBitmap } from './terrain.js';
 
 /** Anthropic's recommended long edge; larger images cost more and are scaled down by the provider anyway. */
 export const MAX_EDGE = 1568;
@@ -101,6 +102,32 @@ function drawMap(img: ImageBitmap, req: Extract<RenderRequest, { kind: 'map' }>,
   }
   ctx.setLineDash([]);
   ctx.textBaseline = 'middle';
+  const trace = (points: [number, number][], close: boolean) => {
+    ctx.beginPath();
+    points.forEach(([x, y], i) => (i ? ctx.lineTo(px(x), py(y)) : ctx.moveTo(px(x), py(y))));
+    if (close) ctx.closePath();
+  };
+  const fog = req.shapes?.filter((s) => s.type === 'Fog') ?? [];
+  for (const s of req.shapes ?? []) {
+    if (s.type === 'Fog') continue;
+    if (s.type === 'Label') {
+      ctx.fillStyle = s.color;
+      label(ctx, s.text ?? '', px(s.points[0]![0]), py(s.points[0]![1]));
+      continue;
+    }
+    trace(s.points, s.type === 'Polygon');
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 3;
+    if (s.type === 'Polygon') {
+      ctx.globalAlpha = 0.2;
+      ctx.fillStyle = s.color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    if (s.territory) ctx.setLineDash([7, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
   for (const pin of req.pins) {
     if (pin.x < r.x0 || pin.x > r.x1 || pin.y < r.y0 || pin.y > r.y1) continue;
     const [x, y] = [px(pin.x), py(pin.y)];
@@ -113,10 +140,19 @@ function drawMap(img: ImageBitmap, req: Extract<RenderRequest, { kind: 'map' }>,
     ctx.stroke();
     if (pin.name) label(ctx, pin.name, x + font * 0.7, y);
   }
+  // Drawn last: for players fog hides everything beneath it, as on their screen.
+  for (const s of fog) {
+    trace(s.points, true);
+    ctx.fillStyle = req.opaqueFog ? '#6b6b6b' : 'rgba(110,110,110,0.45)';
+    ctx.fill();
+  }
   return { canvas, width, height };
 }
 
-function drawBattle(img: ImageBitmap, req: Extract<RenderRequest, { kind: 'battlemap' }>, extra: number) {
+async function drawBattle(world: WorldStore, img: ImageBitmap, req: Extract<RenderRequest, { kind: 'battlemap' }>, extra: number) {
+  const faces = new Map<string, ImageBitmap | undefined>();
+  for (const h of new Set(req.tokens.flatMap((t) => (t.image ? [t.image] : []))))
+    faces.set(h, await decode(await asset(world, h)).catch(() => undefined)); // a missing face falls back to the disc
   const s = fit(img.width, img.height, extra);
   const { canvas, ctx, width, height } = canvasFor(img.width, img.height, s);
   ctx.drawImage(img, 0, 0, width, height);
@@ -135,16 +171,59 @@ function drawBattle(img: ImageBitmap, req: Extract<RenderRequest, { kind: 'battl
     ctx.arc(t.x, t.y, (t.cells * cell) / 2 - cell * 0.06, 0, Math.PI * 2);
     ctx.fillStyle = t.color;
     ctx.fill();
+    const face = t.image ? faces.get(t.image) : undefined;
+    if (face) {
+      const r = (t.cells * cell) / 2 - cell * 0.06;
+      ctx.save();
+      ctx.clip();
+      const k = Math.max((2 * r) / face.width, (2 * r) / face.height);
+      ctx.drawImage(face, t.x - (face.width * k) / 2, t.y - (face.height * k) / 2, face.width * k, face.height * k);
+      ctx.restore();
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, r, 0, Math.PI * 2);
+    }
     ctx.lineWidth = 2 / s;
-    ctx.strokeStyle = '#fff';
+    ctx.strokeStyle = face ? t.color : '#fff';
     ctx.stroke();
-    label(ctx, t.label, t.x, t.y);
+    // The assistant needs names even when a face covers the disc.
+    label(ctx, t.label, t.x, face ? t.y + (t.cells * cell) / 2 + cell * 0.15 : t.y);
   }
+  for (const f of faces.values()) f?.close();
   return { canvas, width, height };
 }
 
-async function draw(world: WorldStore, req: RenderRequest, extra: number, signal?: AbortSignal): Promise<Rendered> {
-  const img = await decode(await asset(world, req.hash));
+/** Numbered thumbnails in a 3-column grid. A thumbnail that fails to load shows as a grey tile. */
+async function drawSheet(fetch: FetchImage | undefined, req: Extract<RenderRequest, { kind: 'sheet' }>, extra: number, signal?: AbortSignal) {
+  if (!fetch) throw new Error('Asset-bank images cannot be downloaded here.');
+  const thumbs = await Promise.all(req.items.map((i) => fetch(i.url).then(decode).catch(() => undefined)));
+  signal?.throwIfAborted();
+  const tile = Math.round(300 * extra), pad = Math.round(28 * extra), cols = Math.min(3, req.items.length);
+  const rows = Math.ceil(req.items.length / cols);
+  const { canvas, ctx, width, height } = canvasFor(cols * tile, rows * (tile + pad), 1);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.font = `600 ${Math.round(14 * extra)}px sans-serif`;
+  ctx.textBaseline = 'middle';
+  req.items.forEach((item, i) => {
+    const x = (i % cols) * tile, y = Math.floor(i / cols) * (tile + pad), img = thumbs[i];
+    if (img) {
+      const k = Math.min((tile - 8) / img.width, (tile - 8) / img.height);
+      ctx.drawImage(img, x + (tile - img.width * k) / 2, y + (tile - img.height * k) / 2, img.width * k, img.height * k);
+      img.close();
+    } else {
+      ctx.fillStyle = '#ccc';
+      ctx.fillRect(x + 4, y + 4, tile - 8, tile - 8);
+    }
+    label(ctx, item.label + (img ? '' : ' (unavailable)'), x + 6, y + tile + pad / 2);
+  });
+  return { image: await encode(canvas, false), width, height };
+}
+
+async function draw(world: WorldStore, req: RenderRequest, extra: number, signal?: AbortSignal, fetch?: FetchImage): Promise<Rendered> {
+  if (req.kind === 'sheet') return drawSheet(fetch, req, extra, signal);
+  const img = req.kind === 'map' && 'terrain' in req
+    ? await terrainBitmap(req.terrain, await asset(world, req.terrain.base.hash))
+    : await decode(await asset(world, req.hash));
   signal?.throwIfAborted();
   try {
     if (req.kind === 'map') {
@@ -152,7 +231,7 @@ async function draw(world: WorldStore, req: RenderRequest, extra: number, signal
       return { image: await encode(canvas, false), width, height };
     }
     if (req.kind === 'battlemap') {
-      const { canvas, width, height } = drawBattle(img, req, extra);
+      const { canvas, width, height } = await drawBattle(world, img, req, extra);
       return { image: await encode(canvas, false), width, height };
     }
     const { canvas, ctx, width, height } = canvasFor(img.width, img.height, fit(img.width, img.height, extra));
@@ -164,14 +243,14 @@ async function draw(world: WorldStore, req: RenderRequest, extra: number, signal
 }
 
 /** Draws what the assistant asked to see. A too-large result is retried once at half size. */
-export function imagePort(world: WorldStore): ImagePort {
+export function imagePort(world: WorldStore, fetch?: FetchImage): ImagePort {
   return {
     async render(req, signal) {
       try {
-        return await draw(world, req, 1, signal);
+        return await draw(world, req, 1, signal, fetch);
       } catch (e) {
         if (!(e instanceof Error) || !e.message.startsWith('The image is too large')) throw e;
-        return draw(world, req, 0.5, signal);
+        return draw(world, req, 0.5, signal, fetch);
       }
     },
   };

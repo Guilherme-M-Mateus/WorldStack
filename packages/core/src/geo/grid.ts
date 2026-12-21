@@ -77,3 +77,48 @@ export function findCell(g: Grid, px: number, py: number, guess = 0) {
   }
   return i;
 }
+
+/** Cells whose centre lies inside the polygon (world units, any winding). */
+export function cellsInPolygon(g: Grid, pts: [number, number][]) {
+  const out: number[] = [];
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) (x0 = Math.min(x0, x)), (x1 = Math.max(x1, x)), (y0 = Math.min(y0, y)), (y1 = Math.max(y1, y));
+  for (let i = 0; i < g.n; i++) {
+    const px = g.x[i]!, py = g.y[i]!;
+    if (px < x0 || px > x1 || py < y0 || py > y1) continue;
+    let hit = false;
+    for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+      const [xa, ya] = pts[a]!, [xb, yb] = pts[b]!;
+      if (ya > py !== yb > py && px < ((xb - xa) * (py - ya)) / (yb - ya) + xa) hit = !hit;
+    }
+    if (hit) out.push(i);
+  }
+  return out;
+}
+
+/** Neighbour-to-neighbour cells from a to b (greedy walk toward b), both included. */
+export function linePath(g: Grid, a: number, b: number) {
+  const path = [a];
+  for (let cur = a; cur !== b && path.length < g.n; ) {
+    let best = cur, bd = (g.x[cur]! - g.x[b]!) ** 2 + (g.y[cur]! - g.y[b]!) ** 2;
+    for (let k = g.start[cur]!; k < g.start[cur + 1]!; k++) {
+      const j = g.adj[k]!, d = (g.x[j]! - g.x[b]!) ** 2 + (g.y[j]! - g.y[b]!) ** 2;
+      if (d < bd) (bd = d), (best = j);
+    }
+    if (best === cur) break;
+    path.push((cur = best));
+  }
+  return path;
+}
+
+/** Connected cells from `start` for which `same` holds. */
+export function flood(g: Grid, start: number, same: (i: number) => boolean) {
+  const seen = new Uint8Array(g.n), out = [start];
+  seen[start] = 1;
+  for (let k = 0; k < out.length; k++)
+    for (let e = g.start[out[k]!]!; e < g.start[out[k]! + 1]!; e++) {
+      const j = g.adj[e]!;
+      if (!seen[j] && same(j)) (seen[j] = 1), out.push(j);
+    }
+  return out;
+}

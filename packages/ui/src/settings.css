@@ -1,0 +1,443 @@
+/* Settings dialog: sidebar + content. Scoped under .settings-dialog. */
+.settings-dialog {
+  padding: 0;
+  width: min(920px, 95vw);
+  height: min(660px, 90vh);
+  overflow: hidden;
+}
+.settings-dialog[open] {
+  display: block;
+}
+.settings-dialog h2,
+.settings-dialog h3 {
+  text-align: left;
+  padding: 0;
+  margin: 0;
+}
+.s-shell {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  height: 100%;
+}
+.s-nav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 10px;
+  background: var(--surface);
+  border-right: 1px solid var(--frame);
+  overflow: auto;
+}
+.s-nav button {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  box-sizing: border-box;
+  justify-content: flex-start;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  text-align: left;
+}
+.s-nav button:hover,
+.s-nav button[aria-current='page'] {
+  color: var(--ink);
+}
+.s-mark {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 16px;
+  height: 38px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: inset 3px 0 0 var(--accent);
+  transform: translateY(calc(var(--i) * 40px));
+  transition: transform 0.25s var(--ease-spring);
+}
+.s-main {
+  position: relative;
+  overflow: auto;
+  min-width: 0;
+}
+.s-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+}
+.s-page {
+  padding: 28px 32px 32px;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  animation: s-rise 0.28s var(--ease-out);
+}
+@keyframes s-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.s-about {
+  margin: -10px 0 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.settings-dialog [role='alert'] {
+  position: static;
+  margin: 0;
+  max-width: none;
+  transform: none;
+}
+.s-card {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.s-card h3 {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.s-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+}
+.s-row + .s-row {
+  border-top: 1px solid var(--border);
+}
+.s-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.s-text span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.s-ctl {
+  flex: none;
+}
+.s-empty {
+  margin: 0;
+  color: var(--muted);
+}
+.s-danger {
+  margin: -4px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  outline: 1px solid var(--accent-strong);
+}
+.settings-dialog button.danger {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+.settings-dialog button.danger:hover {
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+
+/* Segmented control: radios as segments. */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.segmented label {
+  position: relative;
+  margin: 0;
+}
+.segmented input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.segmented span {
+  display: block;
+  padding: 6px 14px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  font-size: 14px;
+  transition: background 0.15s var(--ease-out), color 0.15s var(--ease-out);
+}
+.segmented input:checked + span {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.segmented input:focus-visible + span {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+
+/* Shortcuts */
+.s-keys {
+  width: 100%;
+  border-collapse: collapse;
+}
+.s-keys th {
+  text-align: left;
+  font-weight: 400;
+  padding: 8px 0;
+}
+.s-keys td {
+  text-align: right;
+  white-space: nowrap;
+}
+.s-keys tr + tr > * {
+  border-top: 1px solid var(--border);
+}
+.settings-dialog kbd {
+  display: inline-block;
+  margin: 0 2px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--bg);
+  font: 12px/1.6 inherit;
+  color: var(--ink);
+}
+
+/* Forms inside cards */
+.s-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.s-form > input:not([type]),
+.s-form > input[type='text'] {
+  flex: 1 1 160px;
+}
+.settings-dialog details {
+  margin: 0;
+}
+.settings-dialog summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.settings-dialog .date-picker {
+  display: grid;
+  gap: 10px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.settings-dialog .date-picker label,
+.settings-dialog .calendar-rules label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+.settings-dialog .date-picker output,
+.settings-dialog .calendar-rules output {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.settings-dialog .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.calendar-rules {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}
+.calendar-rules form {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.calendar-rules textarea {
+  font: 13px/1.5 monospace;
+}
+.months {
+  max-height: 32vh;
+  overflow: auto;
+}
+.months > div {
+  display: grid;
+  grid-template-columns: 1fr 76px 60px 40px;
+  gap: 6px;
+  align-items: center;
+  text-align: center;
+  padding: 3px;
+}
+.months > div:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+.months input[type='checkbox'] {
+  justify-self: center;
+}
+
+/* Types editor */
+.s-types {
+  gap: 10px;
+}
+.s-pick {
+  justify-self: start;
+}
+.s-field {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.s-field-main {
+  display: grid;
+  grid-template-columns: auto 1fr 130px auto;
+  gap: 8px;
+  align-items: center;
+}
+.s-field-main > input {
+  grid-column: 2;
+  min-width: 0;
+}
+.s-field-main > small {
+  grid-column: 1;
+  color: var(--muted);
+}
+.s-field-main:not(:has(small)) > input {
+  grid-column: 1 / 3;
+}
+.s-add-field {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.link-types {
+  margin: 4px 0 0 6px;
+}
+.link-types summary {
+  padding: 5px 0;
+  letter-spacing: 0.03em;
+  text-transform: none;
+  font-size: 12px;
+}
+.link-types p {
+  margin: 2px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.link-types label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px 4px 0;
+  font-size: 13px;
+}
+
+/* Assistant forms as rows */
+.s-assistant form,
+.s-assistant fieldset {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin: 0 0 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.s-assistant legend {
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.s-assistant label {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: 12px;
+}
+.s-assistant label:has(> input[type='checkbox']:only-child) {
+  display: flex;
+  gap: 8px;
+}
+.s-assistant small,
+.s-assistant p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.s-assistant code {
+  overflow-wrap: anywhere;
+}
+.s-assistant button {
+  justify-self: start;
+}
+
+@media (max-width: 640px) {
+  .s-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+    min-height: 0;
+  }
+  .s-nav {
+    flex-direction: row;
+    padding: 8px 48px 0 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--frame);
+  }
+  .s-nav button {
+    flex: none;
+    border-radius: 0;
+    border-bottom: 2px solid transparent;
+  }
+  .s-nav button[aria-current='page'] {
+    border-bottom-color: var(--accent);
+  }
+  .s-mark {
+    display: none;
+  }
+  .s-main {
+    min-height: 0;
+  }
+  .s-close {
+    position: fixed;
+    top: 8px;
+    right: 8px;
+  }
+  .s-page {
+    padding: 20px 16px;
+  }
+  .s-row {
+    flex-wrap: wrap;
+  }
+  .s-assistant label {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .s-page {
+    animation: none;
+  }
+  .s-mark,
+  .segmented span {
+    transition: none;
+  }
+}

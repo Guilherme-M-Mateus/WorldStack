@@ -4,7 +4,7 @@ import { classify } from '../src/geo/biomes.js';
 import { decorate } from '../src/geo/decor.js';
 import { landmarks } from '../src/geo/landmarks.js';
 import { stats } from '../src/geo/stats.js';
-import { H, biomeId, biomes, type World } from '../src/geo/types.js';
+import { H, biomeId, biomes, defaultPlane, type World } from '../src/geo/types.js';
 
 
 function fixture(): World {
@@ -15,7 +15,7 @@ function fixture(): World {
     to: new Int32Array(n).fill(-1), q: new Float32Array(n), rivers: [], river: new Int32Array(n).fill(-1),
     lakes: [], lake: new Int32Array(n).fill(-1), biome: new Uint8Array(n), relief: new Uint8Array(n),
     fertility: new Uint8Array(n), fauna: new Uint8Array(n), humidity: new Uint8Array(n), rainfall: new Uint8Array(n),
-    landmarks: [], icons: [], kmPerUnit: 2,
+    landmarks: [], icons: [], kmPerUnit: 2, table: biomes, plane: defaultPlane,
     plates: { plate: new Int32Array(n), volcanic: new Uint8Array(n), boundary: new Float32Array(n) },
   } as World;
   for (let i = 0; i < n; i++) {

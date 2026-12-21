@@ -35,8 +35,8 @@ it('reads only visible entities and proposes instead of writing', async () => {
   });
   const run = (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input).then(textResult);
 
-  expect(tools.map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map', 'list_trash',
-    'propose_image', 'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change', 'propose_pins']);
+  expect(tools.map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map', 'read_city', 'inspect_map', 'find_assets', 'list_trash',
+    'propose_image', 'propose_edit', 'propose_entity', 'propose_type', 'propose_fields', 'propose_page', 'propose_rename', 'propose_trash', 'propose_restore', 'propose_type_change', 'propose_pins', 'propose_map', 'propose_terrain', 'propose_city']);
   expect(JSON.parse(await run('list_entities', {}))).toEqual([{ id: velk, name: 'Velk', type: 'Character' }]);
   expect(JSON.parse(await run('list_types', {}))[0].fields).toEqual([{ label: 'Title', kind: 'text' },{label:'Secret',kind:'text',gmOnly:true}]);
   expect(await run('read_entity', { id: velk })).toContain('name: Velk');
@@ -56,7 +56,7 @@ it('reads only visible entities and proposes instead of writing', async () => {
   expect((await listChangeSets(world))[0]!.ops.map((p) => p.kind)).toEqual(['edit', 'entity', 'type']);
   expect(C.listEntries(world.index)).toHaveLength(2);
 
-  expect(worldTools({ world, visible: () => true }).map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map']);
+  expect(worldTools({ world, visible: () => true }).map((t) => t.name)).toEqual(['search', 'list_types', 'list_entities', 'read_entity', 'timeline', 'backlinks', 'list_maps', 'read_map', 'read_city', 'inspect_map', 'find_assets']);
   await world.close();
 });
 
@@ -246,7 +246,7 @@ it('renders unrounded pins, omits missing targets and hides names on restricted 
   expect(tools.some(t => t.name === 'propose_image')).toBe(false);
   const doc = await world.createEntity(C.ensureMapType(world.index).id, 'Coast');
   const map = C.entityMeta(doc).id;
-  await expect(view('view_map', { map })).rejects.toThrow('This map has no image. Use read_map for its pins.');
+  await expect(view('view_map', { map })).rejects.toThrow('This map has no image or terrain. Use read_map for its pins.');
   await expect(view('view_map', { map: entity })).rejects.toThrow('Expected a map');
   await expect(view('view_map', { map: hidden })).rejects.toThrow('no entity');
   doc.getMap('map').set('base', { kind: 'image', hash });
@@ -256,7 +256,11 @@ it('renders unrounded pins, omits missing targets and hides names on restricted 
   for (const change of [{ x0: -1 }, { x1: 0.149 }, { y1: 1.1 }, { y0: 0.99 }, { y1: -1 }, { x1: NaN }])
     await expect(view('view_map', { map, region: { ...region, ...change } })).rejects.toThrow();
   expect(await view('view_map', { map, region })).toEqual({ text: expect.stringContaining('Coast, 1×1 px sent'), images: [pixel] });
-  expect(requests).toEqual([{ kind: 'map', hash, region, pins: [{ x: 0.12345, y: 0.4, name: 'Velk' }, { x: 0.12345, y: 0.4 }] }]);
+  expect(requests).toEqual([{ kind: 'map', hash, region, shapes: [], opaqueFog: true, pins: [{ x: 0.12345, y: 0.4, name: 'Velk' }, { x: 0.12345, y: 0.4 }] }]);
+  const fog = { type: 'Fog', coordinates: [[0, 0], [1, 0], [1, 1]] };
+  doc.getMap('map').set('shape:' + C.newId(), fog);
+  await view('view_map', { map, clean: true });
+  expect(requests.at(-1)).toMatchObject({ pins: [], opaqueFog: true, shapes: [{ type: 'Fog', points: fog.coordinates }] });
   await world.close();
 });
 
@@ -353,3 +357,110 @@ it('gives vision guidance only with vision', () => {
   expect(worldPrompt(input)).not.toContain('view_map');
   expect(worldPrompt({ ...input, vision: true })).toMatch(/Images cost tokens.*view_map.*labelled grid.*region/);
 });
+
+it('reads, proposes and applies map layers, terrain and claims', async () => {
+  const { world, entity, hidden, run } = await setup();
+  const doc = await world.createEntity(C.ensureMapType(world.index).id, 'Realm');
+  const map = C.entityMeta(doc).id;
+  const square = [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]];
+  await expect(run('propose_map', { map, territories: [{ entity, points: [square[0], square[2], square[1], square[3]] }] })).rejects.toThrow(/Edges 1 and 3 cross/);
+  await expect(run('propose_map', { map, regions: [{ entity: hidden, points: square }], labels: [{ text: '', x: 0.5, y: 0.5 }],
+    claims: [{ entity, x: 0.5, y: 0.5, radius: 0.05 }] })).rejects.toThrow('claims need a generated terrain map');
+  await expect(run('propose_map', { map, regions: [{ entity: hidden, points: square }], labels: [{ text: '', x: 0.5, y: 0.5 }], paths: [{ points: [[0, 0]] }] }))
+    .rejects.toThrow(/regions 1: There is no entity.*paths 1: invalid shape.*labels 1:/);
+  await expect(run('propose_terrain', { map, edits: [{ tool: 'Raise', x: 0.5, y: 0.5, radius: 0.05 }] })).rejects.toThrow('edits need a generated terrain');
+  await expect(run('propose_terrain', { map, generate: { template: 'Nope' } })).rejects.toThrow('generate: template one of');
+  await run('propose_terrain', { map, generate: { template: 'Continents', seed: 7, cells: 10000 } });
+  await run('propose_map', { map, regions: [{ entity, points: square, secret: true }], territories: [{ entity, points: square }], paths: [{ points: [[0.1, 0.5], [0.9, 0.5]], speed: 20 }],
+    labels: [{ text: 'Here be wolves', x: 0.4, y: 0.4 }], fog: [{ points: [[0.6, 0.6], [0.9, 0.6], [0.9, 0.9]] }], scale: { pixels: 10, unit: 'mile' } });
+  const [set] = await listChangeSets(world);
+  const results = await applyChangeSet(world, set!, set!.ops.map(o => o.id), () => true);
+  expect(results.map(r => r.status)).toEqual(['applied', 'applied']);
+  const base = doc.getMap('map').get('base');
+  expect(C.isTerrain(base)).toBe(true);
+  expect(doc.getMap('map').get('settings')).toEqual({ pixels: 10, unit: 'mile', grid: 'none', size: 1, x: 0, y: 0 });
+  const gm = (await world.named('entity/' + map + '/gm')).getMap('map');
+  expect([...gm.values()]).toMatchObject([{ type: 'Polygon', entityId: entity }]);
+  const read = JSON.parse(await run('read_map', { map }));
+  expect(read.terrain).toMatchObject({ template: 'Continents', seed: 7, land_percent: expect.any(Number), biomes: expect.any(Array), landmarks: expect.any(Array) });
+  expect(read.features.map((f: { type: string; secret?: boolean }) => f.type + (f.secret ? '*' : '')).sort()).toEqual(['fog', 'label', 'path', 'region*', 'territory']);
+  const inspected = JSON.parse(await run('inspect_map', { map, x: 0.2, y: 0.2 }));
+  expect(inspected).toMatchObject({ terrain: expect.any(String), elevation_m: expect.any(Number), within: [{ type: 'territory', name: 'Velk' }, { type: 'region', name: 'Velk' }] });
+  // Players see neither the secret region nor what lies under fog.
+  const player = worldTools({ world, visible: () => true, audience: { role: 'player', userId: 'p1' } });
+  const look = (name: string, input: object) => player.find(t => t.name === name)!.run(input).then(textResult);
+  expect(JSON.parse(await look('read_map', { map })).features.map((f: { type: string }) => f.type).sort()).toEqual(['label', 'path', 'territory']);
+  expect(JSON.parse(await look('inspect_map', { map, x: 0.8, y: 0.7 }))).toMatchObject({ hidden: expect.stringContaining('fog') });
+  // Land cells near a coastline-independent point: find one from the landmarks, then claim and grow it.
+  const land = read.terrain.landmarks.find(() => true) ?? { x: 0.5, y: 0.5 };
+  await run('propose_terrain', { map, edits: [{ tool: 'Land', x: land.x, y: land.y, radius: 0.03 }, { tool: 'Biome', x: land.x, y: land.y, radius: 0.02, biome: 'grassland' }] });
+  await run('propose_map', { map, claims: [{ entity, x: land.x, y: land.y, radius: 0.02 }] });
+  const next = (await listChangeSets(world)).at(-1);
+  const fresh = next!.ops.slice(2).map(o => o.id);
+  expect(fresh).toHaveLength(2);
+  expect((await applyChangeSet(world, next!, fresh, () => true)).filter(r => fresh.includes(r.op)).map(r => r.status)).toEqual(['applied', 'applied']);
+  expect(doc.getArray('strokes').toArray().map(e => (e as C.Edit).tool)).toEqual(['Land', 'Biome']);
+  const claim = JSON.parse(await run('read_map', { map })).features.find((f: { type: string }) => f.type === 'claim');
+  expect(claim).toMatchObject({ entityId: entity, cells: expect.any(Number) });
+  await run('propose_map', { map, claims: [{ claim: claim.key, x: land.x, y: land.y, radius: 0.04 }], remove: [read.features.find((f: { type: string }) => f.type === 'label').key] });
+  const grown = (await listChangeSets(world)).at(-1)!.ops.at(-1) as Extract<import('../src/changes/ops.js').Op, { kind: 'map' }>;
+  expect(grown.set![0]!.key).toBe(claim.key);
+  expect((grown.set![0]!.value as C.MapClaim).cells.length).toBeGreaterThan(claim.cells);
+  await run('propose_map', { map, regions: [{ entity, snap: 'land', points: [[0, 0], [1, 0], [1, 1], [0, 1]] }] });
+  const traced = (await listChangeSets(world)).at(-1)!.ops.at(-1) as Extract<import('../src/changes/ops.js').Op, { kind: 'map' }>;
+  expect((traced.set![0]!.value as { coordinates: unknown[] }).coordinates.length).toBeGreaterThan(10);
+  await expect(run('propose_map', { map, remove: ['pin:x'] })).rejects.toThrow('use propose_pins');
+  await world.close();
+}, 30_000);
+
+it('edits terrain by area and defines planes', async () => {
+  const { world, run } = await setup();
+  const doc = await world.createEntity(C.ensureMapType(world.index).id, 'Realm');
+  const map = C.entityMeta(doc).id;
+  const apply = async () => {
+    const set = (await listChangeSets(world)).at(-1)!;
+    const last = set.ops.at(-1)!;
+    expect((await applyChangeSet(world, set, [last.id], () => true)).filter(r => r.op === last.id).map(r => r.status)).toEqual(['applied']);
+    return last as Extract<import('../src/changes/ops.js').Op, { kind: 'map' }>;
+  };
+  await run('propose_terrain', { map, generate: { template: 'Continents', seed: 7, cells: 10000, plane: 'Feywild', peaks: 150 } });
+  const gen = await apply();
+  expect(gen.plane?.name).toBe('Feywild');
+  expect(gen.climate).toEqual({ temperature: 4, humidity: 30 });
+  expect(gen.generate?.shape).toEqual({ ...C.defaultShape, peaks: 150 });
+  expect(doc.getMap('map').get('plane')).toMatchObject({ name: 'Feywild' });
+  const read = JSON.parse(await run('read_map', { map }));
+  expect(read.terrain).toMatchObject({ plane: 'Feywild', custom_biomes: ['Mushroom grove'] });
+  const land = read.terrain.landmarks[0] ?? { x: 0.5, y: 0.5 };
+  const poly = [[0.2, 0.2], [0.6, 0.2], [0.6, 0.6], [0.2, 0.6]];
+  await run('propose_terrain', { map, edits: [
+    { tool: 'Biome', fill: [land.x, land.y], biome: 'Mushroom grove' },
+    { tool: 'Temperature', polygon: poly, value: -12.4 },
+    { tool: 'River', points: [[0.3, 0.3], [0.5, 0.5], [0.5, 0.5], [0.7, 0.4]] },
+    { tool: 'Landmark', x: land.x, y: land.y, landmark: { name: 'Lantern Tree', text: 'Glows at dusk.', icon: C.sprites[0] } },
+  ] });
+  const op = await apply();
+  const [fill, temp, river, mark] = op.edits!;
+  expect(fill).toMatchObject({ tool: 'Biome', biome: C.biomes.length });
+  expect(temp).toMatchObject({ tool: 'Temperature', value: -12 });
+  expect(temp!.cells.length).toBeGreaterThan(50);
+  expect(river!.cells.length).toBeGreaterThan(2);
+  expect(new Set(river!.cells).size).toBe(river!.cells.length);
+  expect(mark).toMatchObject({ tool: 'Landmark', landmark: { name: 'Lantern Tree' } });
+  expect(doc.getArray('strokes').length).toBe(4);
+  await expect(run('propose_terrain', { map, edits: [{ tool: 'Height', polygon: poly }, { tool: 'Biome', x: 0.5, y: 0.5, radius: 0.05, biome: 'Nope' }, { tool: 'Landmark', x: 0.5, y: 0.5, landmark: { name: 'x', icon: 'nope' } }] }))
+    .rejects.toThrow(/edits 1: value must be a number.*edits 2: unknown biome.*edits 3: invalid edit/);
+  // A top-level custom plane, with a biome it defines painted by name in the same proposal.
+  const plane = { name: 'Glass world', sea: 'Void', seaColor: '#101020', custom: [{ name: 'Shardfield', color: '#88ccee', texture: 'rock', density: 0.5, icons: [['k-rocksB', 1]], replaces: ['Grassland'] }] };
+  await run('propose_terrain', { map, plane, edits: [{ tool: 'Biome', x: land.x, y: land.y, radius: 0.03, biome: 'shardfield' }] });
+  const pending = (await listChangeSets(world)).at(-1)!;
+  const lines = (await previewChangeSet(world, pending)).flatMap(p => p.diff.map(d => d.text));
+  expect(lines).toEqual(expect.arrayContaining(['~ plane Glass world (1 custom biomes)', expect.stringMatching(/^~ terrain Biome Shardfield on \d+ cells$/)]));
+  const next = await apply();
+  expect(next.plane).toMatchObject({ name: 'Glass world', sea: 'Void', rivers: 100, custom: [{ name: 'Shardfield', replaces: [C.biomes.findIndex(b => b.name === 'Grassland')] }] });
+  expect(next.edits![0]).toMatchObject({ tool: 'Biome', biome: C.biomes.length });
+  expect(JSON.parse(await run('inspect_map', { map, x: 0.01, y: 0.01 })).terrain).toEqual(expect.any(String));
+  await expect(run('propose_terrain', { map, plane: 'Narnia' })).rejects.toThrow('unknown plane preset');
+  await expect(run('propose_terrain', { map, plane: { name: '' } })).rejects.toThrow('invalid plane');
+  await world.close();
+}, 30_000);

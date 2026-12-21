@@ -14,6 +14,9 @@ export type Op = { id: string } & (
   | { kind: 'rename'; entityId: string; name: string }
   | { kind: 'pins'; mapId: string; add?: { pin: string; entity: string; x: number; y: number }[];
       move?: { pin: string; x: number; y: number }[]; remove?: string[] }
+  | { kind: 'map'; mapId: string; set?: { key: string; value: C.MapShape | C.MapClaim; secret?: boolean }[]; remove?: string[];
+      settings?: C.MapSettings; climate?: C.Climate; generate?: C.TerrainParams; edits?: C.Edit[]; plane?: C.Plane;
+      city?: C.CityParams; site?: C.Site; cityBase?: C.CityBase; cityEdits?: C.CityEdit[]; cityRegenerate?: true }
   | { kind: 'trash'; entityId: string }
   | { kind: 'restore'; entityId: string }
   | { kind: 'type_change'; typeId: string; add?: C.NewFieldDef[]; remove?: string[]; choices?: { fieldId: string; choices: string[] }[] }
@@ -46,7 +49,7 @@ function value(v: unknown, depth = 0): boolean {
 
 export function isOp(v: unknown): v is Op {
   if (!obj(v) || !key(v.id)) return false;
-  if ('entityId' in v && (v.kind === 'type' || v.kind === 'entity' || v.kind === 'type_change' || v.kind === 'pins')) return false;
+  if ('entityId' in v && (v.kind === 'type' || v.kind === 'entity' || v.kind === 'type_change' || v.kind === 'pins' || v.kind === 'map')) return false;
   switch (v.kind) {
     case 'edit': return key(v.entityId) && str(v.base) && str(v.proposed);
     case 'entity': return key(v.ref) && key(v.typeId) && str(v.proposed);
@@ -62,6 +65,19 @@ export function isOp(v: unknown): v is Op {
       && (v.move === undefined || (Array.isArray(v.move) && v.move.length <= 200 && v.move.every(position)))
       && (v.remove === undefined || (Array.isArray(v.remove) && v.remove.length <= 200 && v.remove.every(key)))
       && [v.add, v.move, v.remove].some(a => Array.isArray(a) && a.length > 0);
+    case 'map': return key(v.mapId)
+      && (v.set === undefined || (Array.isArray(v.set) && v.set.length <= 200 && v.set.every(f => obj(f) && typeof f.key === 'string'
+        && C.isMapFeature(f.key, f.value) && !C.isMapPin(f.value) && (f.secret === undefined || typeof f.secret === 'boolean'))))
+      && (v.remove === undefined || (Array.isArray(v.remove) && v.remove.length <= 200 && v.remove.every(key)))
+      && (v.settings === undefined || C.isMapSettings(v.settings)) && (v.climate === undefined || C.isClimate(v.climate))
+      && (v.generate === undefined || (obj(v.generate) && C.isTerrain({ ...v.generate, kind: 'terrain', hash: '0'.repeat(64) })))
+      && (v.edits === undefined || (Array.isArray(v.edits) && v.edits.length <= 256 && v.edits.every(C.isEdit)))
+      && (v.plane === undefined || C.isPlane(v.plane))
+      && (v.city === undefined || C.isCityParams(v.city)) && (v.site === undefined || C.isSite(v.site))
+      && (v.cityBase === undefined || C.isCityBase(v.cityBase))
+      && (v.cityRegenerate === undefined || v.cityRegenerate === true && C.isCityBase(v.cityBase))
+      && (v.cityEdits === undefined || (Array.isArray(v.cityEdits) && v.cityEdits.length <= 256 && Array.from(v.cityEdits).every(C.isCityEdit)))
+      && ([v.set, v.remove, v.edits, v.cityEdits].some(a => Array.isArray(a) && a.length > 0) || [v.settings, v.climate, v.generate, v.plane, v.city, v.site, v.cityBase].some(x => x !== undefined));
     case 'trash': case 'restore': return key(v.entityId);
     case 'type_change': return key(v.typeId) && (v.add === undefined || fields(v.add))
       && (v.remove === undefined || (Array.isArray(v.remove) && v.remove.every(key)))

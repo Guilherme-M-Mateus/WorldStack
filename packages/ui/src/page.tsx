@@ -1,3 +1,4 @@
+import { CreateCityButton } from './city.js';
 import {KnownBox,Reveals} from './secrets.js';
 import {PlayedBy} from './notes.js';
 import {tableView} from '@worldstack/storage';
@@ -8,6 +9,8 @@ import type { Context } from './workspace.js';
 import { Atlas } from './atlas.js';
 import { Icon } from './icon.js';
 import { Body } from './body.js';
+import { editable, openMenu } from './menu.js';
+import { dropTarget } from './drag.js';
 
 type Data = { ctx: Context; doc: Doc; entry: C.IndexEntry };
 export function Page({
@@ -40,6 +43,8 @@ export function Page({
       try {
         const d = await ctx.view.doc(id);
         const g = ctx.view.gm ? await world.named('entity/' + id + '/gm') : undefined;
+        ctx.track(d);
+        if (g) ctx.track(g);
         if (live) setGm(g);
         if (live) load(d);
       } catch (e) {
@@ -123,70 +128,110 @@ export function Page({
     return entries
       .filter((e) => ids.includes(e.id))
       .map((e) => (
-        <button key={e.id} data-entity={e.id} onClick={(ev) => visit(e.id, ev.shiftKey)}>
+        <button key={e.id} data-entity={e.id} draggable onClick={(ev) => visit(e.id, ev.shiftKey)}>
           {e.name}
         </button>
       ));
   }
+  const trash = () =>
+    run(async () => {
+      if (can()) {
+        await world.trashEntity(id);
+        dismiss(id);
+      }
+    });
+  const kicker = (
+    <div className="kicker">
+      <small>{type?.name}</small>
+      {!published && <strong className="badge">{gm ? '🔒 Secret' : 'Known to you'}</strong>}
+      <span className="space" />
+      {can() && type?.name === 'Location' && <CreateCityButton ctx={ctx} entry={entry} />}
+      {gm && can() && published && typeId === C.SESSION_TYPE && <button onClick={() => visit('run:' + id)}>Run</button>}
+      {gm && can() && <Visibility ctx={ctx} id={id} published={published} />}
+      {can() && (
+        <button className="icon-button" title="Move to trash" aria-label="Move to trash" onClick={trash}>
+          <Icon name="trash" />
+        </button>
+      )}
+    </div>
+  );
   return (
     <div className="reading">
-      <article className={visible ? '' : 'past'}>
-        <div className="row">
-          <small>{type?.name}</small>
-          {!published && <strong>{gm ? '🔒 Secret' : 'Known to you'}</strong>}
-          {gm && can() && <Visibility ctx={ctx} id={id} published={published} />}
-          {gm && can() && published && typeId === C.SESSION_TYPE && <button onClick={() => visit('run:' + id)}>Run</button>}
-          {can() && (
-            <button
-              onClick={() =>
-                run(async () => {
-                  if (can()) {
-                    await world.trashEntity(id);
-                    dismiss(id);
-                  }
-                })
-              }
-            >
-              <Icon name="trash" /> Move to trash
-            </button>
-          )}
-        </div>
-        <input
-          key={name}
-          className="title"
-          aria-label="Entity title"
-          readOnly={!can()}
-          defaultValue={name}
-          onBlur={(e) => {
-            const n = e.target.value;
-            if (n !== name && can()) run(() => C.renameEntity(owner!, doc, n));
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur();
-          }}
-        />
-        <div className="ornament">✦</div>
-        {!visible && <p>Outside the viewing date</p>}
-        {entry.exists && can() && (
-          <p>
-            {bound(entry.exists.from)} – {bound(entry.exists.to)} {C.existenceIssues(index, doc).join(', ')}
-          </p>
-        )}
-        {can() && cal && now && (
-          <details>
-            <summary>Existence</summary>
-            <button onClick={() => run(() => C.setExistence(owner!, doc, { ...entry.exists, from: now }))}>
-              Start here
-            </button>
-            <button onClick={() => run(() => C.endExistence(owner!, doc, now))}>End here</button>
-            <button onClick={() => run(() => C.setExistence(owner!, doc, null))}>Timeless</button>
-          </details>
-        )}
-        <PlayedBy ctx={ctx} id={id} />
-        <div className="columns">
+      <article
+        className={visible ? '' : 'past'}
+        onContextMenu={(e) => {
+          const t = e.target as Element;
+          if (editable(t) || t.closest('[data-entity], .field')) return;
+          openMenu(e, [
+            can() && { label: 'Rename', icon: 'edit', onSelect: () => e.currentTarget.querySelector<HTMLTextAreaElement>('.title')?.focus() },
+            { label: 'Copy name', icon: 'copy', onSelect: () => void navigator.clipboard.writeText(name) },
+            gm && can() && published && typeId === C.SESSION_TYPE && { label: 'Run session', icon: 'book-open', onSelect: () => visit('run:' + id) },
+            can() && cal && now && 'separator',
+            can() && cal && now && { label: 'Starts at viewing date', icon: 'timeline', onSelect: () => run(() => C.setExistence(owner!, doc, { ...entry.exists, from: now })) },
+            can() && cal && now && { label: 'Ends at viewing date', icon: 'end', onSelect: () => run(() => C.endExistence(owner!, doc, now)) },
+            can() && cal && entry.exists && { label: 'Make timeless', icon: 'return', onSelect: () => run(() => C.setExistence(owner!, doc, null)) },
+            'separator',
+            can() && { label: 'Move to trash', icon: 'trash', danger: true, onSelect: trash },
+          ], name);
+        }}
+      >
+        <div className={'columns' + (fields.length ? '' : ' single')}>
+          <header className="page-head">
+            {kicker}
+            <textarea
+              key={name}
+              className="title"
+              rows={1}
+              aria-label="Entity title"
+              readOnly={!can()}
+              defaultValue={name}
+              spellCheck={false}
+              ref={(el) => {
+                if (el) fit(el);
+              }}
+              onInput={(e) => fit(e.currentTarget)}
+              onBlur={(e) => {
+                const n = e.target.value.replace(/\s*\n\s*/g, ' ').trim();
+                if (n && n !== name && can()) run(() => C.renameEntity(owner!, doc, n));
+                else e.target.value = name;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+                if (e.key === 'Escape') {
+                  e.currentTarget.value = name;
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <div className="ornament">✦</div>
+            {!visible && <p>Outside the viewing date</p>}
+            {entry.exists && can() && (
+              <p className="existence">
+                <Icon name="timeline" /> {bound(entry.exists.from)} – {bound(entry.exists.to)} {C.existenceIssues(index, doc).join(', ')}
+              </p>
+            )}
+            {can() && cal && now && (
+              <details>
+                <summary>Existence</summary>
+                <button onClick={() => run(() => C.setExistence(owner!, doc, { ...entry.exists, from: now }))}>
+                  Start here
+                </button>
+                <button onClick={() => run(() => C.endExistence(owner!, doc, now))}>End here</button>
+                <button onClick={() => run(() => C.setExistence(owner!, doc, null))}>Timeless</button>
+              </details>
+            )}
+            <PlayedBy ctx={ctx} id={id} />
+          </header>
           {fields.length > 0 && (
-            <aside>
-              {typeof hash === 'string' && <Picture key={hash} ctx={ctx} hash={hash} />}
+            <aside className="infobox">
+              {typeof hash === 'string' ? (
+                <Picture key={hash} ctx={ctx} hash={hash} />
+              ) : (
+                portrait && <div className="portrait-placeholder" aria-hidden="true">{initials(name)}</div>
+              )}
               <h3>{name}</h3>
               {fields.map((f) => (
                 <Field
@@ -233,6 +278,13 @@ export function Page({
   );
 }
 
+/** Grows the title box to fit long names instead of cutting them off. */
+function fit(el: HTMLTextAreaElement) {
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + 'px';
+}
+const initials = (name: string) =>
+  name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]!.toUpperCase()).join('');
 function describe(ctx: Context, v: unknown): string {
   const index = ctx.view.index;
   const cal = C.defaultCalendar(index);
@@ -306,16 +358,36 @@ function Field({
   const linkable = entries.filter(
     (e) => !f.options.allowedTypes?.length || f.options.allowedTypes.includes(e.typeId),
   );
+  const droppable = f.kind === 'link' && writable;
   const warning = gm && raw !== undefined ? C.validateFieldValue(f,raw)
     : can() ? C.attentionFields(index, doc)[f.id] : undefined;
   return (
-    <section className={'field' + (record ? ' recording' : '')}>
+    <section
+      className={'field' + (record ? ' recording' : '') + (droppable ? ' link-drop' : '')}
+      {...(droppable && dropTarget((id) => {
+        if (!linkable.some((e) => e.id === id) || selected.includes(id)) return;
+        commit(f.options.many ? [...selected, id] : [id]);
+      }))}
+      data-drop={droppable ? (f.options.many ? 'Add to ' : 'Set ') + label : undefined}
+      onContextMenu={(e) => {
+        if (editable(e.target) || (e.target as Element).closest('[data-entity]')) return;
+        const reveal = gm && can() && raw !== undefined && C.getEntry(world.index, entry.id);
+        openMenu(e, [
+          current && { label: 'Copy value', icon: 'copy', onSelect: () => void navigator.clipboard.writeText(current) },
+          writable && now && { label: record ? 'Cancel change' : 'Mark change on timeline', icon: 'timeline', onSelect: () => setRecord(!record) },
+          writable && at && value != null && { label: 'End value here', icon: 'end', onSelect: () => run(() => edit((d) => C.endValueAt(index, d, f.id, at))) },
+          reveal && { label: 'Reveal field to everyone', icon: 'eye', onSelect: () => run(() => { if (can() && C.getEntry(world.index, entry.id)) C.publishField(index, doc, gm, f.id); }) },
+          writable && value != null && 'separator',
+          writable && value != null && { label: 'Clear value', icon: 'close', danger: true, onSelect: () => commit(f.options.many || f.kind === 'link' ? [] : null) },
+        ], label);
+      }}
+    >
       <div className="row field-head">
         <span>{label}</span>
         {known && <small>Known to you</small>}
         {gm && <small>GM only</small>}
         {gm && can() && raw!==undefined && C.getEntry(world.index,entry.id) &&
-          <button onClick={()=>run(()=>{if(can() && C.getEntry(world.index,entry.id)) C.publishField(index,doc,gm,f.id);})}>Reveal field to everyone</button>}
+          <button className="icon-button" title="Reveal field to everyone" aria-label="Reveal field to everyone" onClick={()=>run(()=>{if(can() && C.getEntry(world.index,entry.id)) C.publishField(index,doc,gm,f.id);})}><Icon name="eye" /></button>}
         <span className="field-actions">
           {writable && at && value != null && (
             <button
@@ -380,7 +452,7 @@ function Field({
                 className="icon-button"
                 title={'Open ' + e.name}
                 aria-label={'Open ' + e.name}
-                data-entity={e.id}
+                data-entity={e.id} draggable
                 onClick={(ev) => visit(e.id, ev.shiftKey)}
               >
                 <Icon name="next" />
@@ -393,7 +465,7 @@ function Field({
               <div className="chips">
                 {linked.map((e) => (
                   <span key={e.id} className="chip">
-                    <button data-entity={e.id} onClick={(ev) => visit(e.id, ev.shiftKey)}>
+                    <button data-entity={e.id} draggable onClick={(ev) => visit(e.id, ev.shiftKey)}>
                       {e.name}
                     </button>
                     {writable && (

@@ -3,7 +3,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import { Extension, Node } from '@tiptap/core';
-import { Plugin } from '@tiptap/pm/state';
+import { Plugin, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import * as C from '@worldstack/core';
 import * as Y from 'yjs';
@@ -85,6 +85,21 @@ export function RichBody({ctx,fragment,writable,label,onEditor,id}:{
                 filterTransaction: (tr) =>
                   !tr.docChanged || !!tr.getMeta('y-sync$') || (write.current() && editable),
                 props: {
+                  // An entity dragged in from anywhere in the app becomes a mention where it lands.
+                  handleDrop(view, event) {
+                    const id = (event.dataTransfer?.getData('application/worldstack') ?? '').replace(/^run:/, '');
+                    if (!id) return false;
+                    event.preventDefault();
+                    const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+                    const type = view.state.schema.nodes.mention;
+                    if (!at || !type || !write.current() || !editable || !live.current.entries.some((e) => e.id === id)) return true;
+                    // Snap to the nearest text position so a drop between blocks joins a paragraph instead of making one.
+                    const tr = view.state.tr;
+                    tr.setSelection(TextSelection.near(tr.doc.resolve(at.pos), -1));
+                    view.dispatch(tr.replaceSelectionWith(type.create({ entityId: id }), false));
+                    view.focus();
+                    return true;
+                  },
                   decorations(state) {
                     const decorations: Decoration[] = [];
                     state.doc.forEach((node, pos) => {

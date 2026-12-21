@@ -1,4 +1,4 @@
-import { H, W, biomes, rng, type Grid, type LandmarkKind, type River, type World } from './types.js';
+import { H, W, rng, type Grid, type LandmarkKind, type River, type World } from './types.js';
 
 export type Layers = {
   ocean: string; land: string; texture: string; relief: string; lakes: string;
@@ -78,7 +78,7 @@ function curve(g: Grid, ids: number[], closed: boolean, smooth: number, pins?: S
   return closed ? d + 'Z' : d;
 }
 
-function rings(m: Mesh, inside: (i: number) => boolean, smooth = 2, pins?: Set<number>, cells?: number[]) {
+function* boundaries(m: Mesh, inside: (i: number) => boolean, cells?: number[]) {
   const { g, vertex, end, across } = m;
   const next = new Map<number, number>();
   for (let j = 0; j < (cells?.length ?? g.n); j++) {
@@ -89,7 +89,6 @@ function rings(m: Mesh, inside: (i: number) => boolean, smooth = 2, pins?: Set<n
       if (other < 0 || !inside(other)) next.set(vertex[k]!, end[k]!);
     }
   }
-  let d = '';
   for (const start of next.keys()) {
     const ids: number[] = [];
     let a = start;
@@ -99,8 +98,27 @@ function rings(m: Mesh, inside: (i: number) => boolean, smooth = 2, pins?: Set<n
       next.delete(a);
       a = b;
     } while (next.has(a));
-    d += curve(g, ids, true, smooth, pins);
+    yield ids;
   }
+}
+
+/** Largest exterior boundary in fractional map coordinates. A map polygon has a single ring. */
+export function outerBoundary(g: Grid, inside: (i: number) => boolean) {
+  let best: number[] = [], largest = 0;
+  for (const ids of boundaries(topology(g), inside)) {
+    let area = 0, prev = ids.at(-1)!;
+    for (const i of ids) {
+      area += g.vx[prev]! * g.vy[i]! - g.vx[i]! * g.vy[prev]!;
+      prev = i;
+    }
+    if (area > largest) { largest = area; best = ids; }
+  }
+  return best.map((i): [number, number] => [g.vx[i]! / W, g.vy[i]! / H]);
+}
+
+function rings(m: Mesh, inside: (i: number) => boolean, smooth = 2, pins?: Set<number>, cells?: number[]) {
+  let d = '';
+  for (const ids of boundaries(m, inside, cells)) d += curve(m.g, ids, true, smooth, pins);
   return d;
 }
 
@@ -266,14 +284,14 @@ export function render(w: World): Layers {
   let coast = path('coast', shore, ' fill="none"');
   const present = new Set(biome);
   const textures = new Set<string>();
-  for (const [id, def] of biomes.entries()) {
+  for (const [id, def] of w.table.entries()) {
     if (!present.has(id)) continue;
     const d = rings(m, i => biome[i] === id, 2, pins);
     land += path('biome', d, ` fill="${def.color}" stroke="${def.color}" stroke-width="0.6"`);
     textures.add(def.texture);
   }
   for (const key of textures) {
-    const d = rings(m, i => biomes[biome[i]!]?.texture === key, 2, pins);
+    const d = rings(m, i => w.table[biome[i]!]?.texture === key, 2, pins);
     texture += path('texture tex-' + key, d, ` fill="url(#tex-${key})"`);
   }
   for (const [n, level] of [400, 1000, 2000, 3500].entries()) {
@@ -296,8 +314,8 @@ export function render(w: World): Layers {
   const ref = ((flows[mid]! + flows[(flows.length - 1) >> 1]!) / 2) || 1;
   for (const [index, r] of w.rivers.entries()) rivers += path('river', riverPath(m, w, r, index, ref));
   for (const icon of w.icons) icons += use(icon.id, icon.x, icon.y, icon.size);
-  for (const { cell, kind, name, text } of w.landmarks) {
-    const icon = use(symbols[kind], g.x[cell]!, g.y[cell]!, g.spacing * 2);
+  for (const { cell, kind, name, text, icon: sprite } of w.landmarks) {
+    const icon = use(sprite ?? symbols[kind as LandmarkKind] ?? 'k-stones', g.x[cell]!, g.y[cell]!, g.spacing * 2);
     landmarks += `<g class="landmark" data-cell="${cell}"><title>${xml(name)} — ${xml(text)}</title>${icon}</g>`;
   }
   return { ocean, land, texture, relief, lakes, rivers, coast, icons, landmarks };

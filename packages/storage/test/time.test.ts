@@ -37,6 +37,7 @@ async function rewindToV1(dir: string) {
   await db.exec('DROP TABLE IF EXISTS mirror');
   await db.exec('DROP TABLE IF EXISTS battlemaps');
   await db.exec('DROP TABLE IF EXISTS local');
+  await db.exec('DROP TABLE IF EXISTS conversations');
   await db.exec('PRAGMA user_version = 1');
   await db.close();
 }

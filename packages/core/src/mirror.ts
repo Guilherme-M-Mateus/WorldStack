@@ -1,4 +1,5 @@
-import { editLimit, isClimate, isEdit, isTerrain } from './terrain.js';
+import { cityEditLimit, isCityBase, isCityEdit, isCityParams, isSite } from './city/validate.js';
+import { editLimit, isClimate, isEdit, isPlane, isTerrain } from './terrain.js';
 import * as Y from 'yjs';
 import { parse, stringify } from 'yaml';
 import { formatDate } from './calendar.js';
@@ -368,6 +369,10 @@ function mergeBody(ctx: MirrorContext, doc: Y.Doc, baseMd: string, theirsMd: str
 
 export interface MapFile {
   climate?: unknown;
+  plane?: unknown;
+  city?: unknown;
+  site?: unknown;
+  notables?: unknown;
   strokes?: unknown;
   base: unknown;
   pins: unknown[];
@@ -383,7 +388,10 @@ export function mapSidecar(ctx: MirrorContext, doc: Y.Doc): string {
   // Shapes and claims, keyed by feature id.
   const shapes = Object.fromEntries([...map].filter(([key, value]) => !key.startsWith('pin:') && isMapFeature(key, value)));
   return JSON.stringify({ base: isMapBase(base) ? base : null, pins, settings: map.get('settings'),
-    climate: map.get('climate'), strokes: isTerrain(base) ? doc.getArray('strokes').toArray() : undefined,
+    climate: map.get('climate'), plane: map.get('plane'), city: isCityBase(base) ? map.get('city') : undefined,
+    site: isCityBase(base) ? map.get('site') : undefined,
+    notables: isCityBase(base) ? map.get('notables') : undefined,
+    strokes: isTerrain(base) || isCityBase(base) ? doc.getArray('strokes').toArray() : undefined,
     shapes: Object.keys(shapes).length ? shapes : undefined }, null, 2) + '\n';
 }
 
@@ -396,7 +404,7 @@ export function parseMapSidecar(text: string): MapFile {
   }
   if (!isObj(v) || !Array.isArray(v.pins ?? [])) throw new MirrorParseError('A map file needs "base" and a "pins" list');
   if (v.shapes !== undefined && !isObj(v.shapes)) throw new MirrorParseError('Expected shapes keyed by feature id');
-  return { climate:v.climate, strokes:v.strokes, base: v.base ?? null, pins: (v.pins ?? []) as unknown[], settings: v.settings, shapes: v.shapes ?? {} };
+  return { notables: v.notables, city: v.city, site: v.site, climate:v.climate, plane: v.plane, strokes:v.strokes, base: v.base ?? null, pins: (v.pins ?? []) as unknown[], settings: v.settings, shapes: v.shapes ?? {} };
 }
 
 const PIN_ID = /^[a-f0-9-]{36}$/;
@@ -411,14 +419,17 @@ export function applyMapSidecar(ctx: MirrorContext, doc: Y.Doc, base: MapFile | 
   const before = byId(was.pins);
   doc.transact(() => {
     if (!sameValue(was.base, theirs.base) || !sameValue(was.strokes, theirs.strokes)) {
-      const ops = theirs.strokes ?? [];
+      const city = isCityBase(theirs.base);
+      const ops = city ? (theirs.strokes === undefined ? [] : theirs.strokes) : theirs.strokes ?? [];
+      const cityChanged = isCityBase(was.base) || isCityBase(map.get('base'));
       const log = doc.getArray('strokes');
-      if (theirs.base !== null && !isMapBase(theirs.base)) problems.push('base: expected an image, terrain or null');
-      else if (!Array.isArray(ops) || ops.length > editLimit || !ops.every(isEdit) || (ops.length && !isTerrain(theirs.base)))
-        problems.push('Invalid terrain strokes');
-      else if ((isTerrain(was.base) || isTerrain(map.get('base'))) &&
+      if (theirs.base !== null && !isMapBase(theirs.base)) problems.push('base: expected an image, terrain, city or null');
+      else if (!Array.isArray(ops) || (city ? ops.length > cityEditLimit || !ops.every(isCityEdit)
+        : ops.length > editLimit || !ops.every(isEdit) || (ops.length && !isTerrain(theirs.base))))
+        problems.push(city ? 'Invalid city strokes' : 'Invalid terrain strokes');
+      else if ((cityChanged || isTerrain(was.base) || isTerrain(map.get('base'))) &&
         (!sameValue(was.base, map.get('base')) || !sameValue(was.strokes ?? [], log.toArray())))
-        problems.push('Terrain changed while editing the map file');
+        problems.push(cityChanged ? 'City changed while editing the map file' : 'Terrain changed while editing the map file');
       else {
         if (theirs.base === null) map.delete('base');
         else map.set('base', { ...theirs.base });
@@ -427,10 +438,22 @@ export function applyMapSidecar(ctx: MirrorContext, doc: Y.Doc, base: MapFile | 
         if (ops.length) log.push(ops);
       }
     }
+    for (const key of ['city', 'site', 'notables'] as const) {
+      if (sameValue(was[key], theirs[key])) continue;
+      const value = theirs[key];
+      if (value === undefined) map.delete(key);
+      else if (isCityBase(map.get('base')) && (key === 'city' ? isCityParams(value) : key === 'notables' ? value === true : isSite(value))) map.set(key, value);
+      else problems.push(key === 'city' ? 'Invalid city parameters' : 'Invalid city ' + key);
+    }
     if (!sameValue(was.climate, theirs.climate)) {
       if (theirs.climate === undefined) map.delete('climate');
       else if (isClimate(theirs.climate)) map.set('climate', theirs.climate);
       else problems.push('Invalid terrain climate');
+    }
+    if (!sameValue(was.plane, theirs.plane)) {
+      if (theirs.plane === undefined) map.delete('plane');
+      else if (isPlane(theirs.plane)) map.set('plane', theirs.plane);
+      else problems.push('Invalid terrain plane');
     }
     if (!sameValue(was.settings, theirs.settings)) {
       if (theirs.settings === undefined) map.delete('settings');

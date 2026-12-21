@@ -1,4 +1,5 @@
-import { editLimit, isEdit, isClimate, isTerrain, isLegacyMapValue, isLegacyStroke, isLegacyTerrain } from './terrain.js';
+import { cityEditLimit, isCityBase, isCityEdit, isCityParams, isSite } from './city/validate.js';
+import { editLimit, isEdit, isClimate, isPlane, isTerrain, isLegacyMapValue, isLegacyStroke, isLegacyTerrain } from './terrain.js';
 import { MAP_TYPE, isMapBase, isMapFeature, isMapSettings } from './maps.js';
 import * as Y from 'yjs';
 import { validateCalendar } from './calendar.js';
@@ -101,10 +102,6 @@ function checkRoots(doc: Y.Doc, allowed: Record<string, 'map' | 'xml' | 'array'>
     const untyped = type.constructor === Y.AbstractType;
     if (want === 'array') {
       if ((!untyped && !(type instanceof Y.Array)) || hasMapContent(type)) out.push('Invalid stroke array');
-      else {
-        const strokes = doc.getArray(name);
-        if (strokes.length > editLimit || !strokes.toArray().every((s) => isEdit(s) || isLegacyStroke(s))) out.push('Invalid terrain strokes');
-      }
       continue;
     }
     if (want === 'xml') {
@@ -203,14 +200,26 @@ export function checkEntityDoc(doc: Y.Doc, id: string): string[] {
     if (!isText(meta.typeId, 100) || !isText(meta.name)) out.push('meta.typeId and meta.name must be text');
     if (meta.exists !== undefined && !isRange(meta.exists)) out.push('meta.exists must be a date range');
   }
-  if (doc.share.has('strokes') && meta.typeId !== MAP_TYPE) out.push('Only maps have terrain strokes');
-  if (doc.share.has('strokes') && isTerrain(doc.getMap('map').get('base')) && !doc.getArray('strokes').toArray().every(isEdit))
-    out.push('Invalid terrain strokes');
+  if (doc.share.has('strokes')) {
+    if (meta.typeId !== MAP_TYPE) out.push('Only maps have terrain strokes');
+    const base = doc.getMap('map').get('base'), strokes = doc.getArray('strokes');
+    if (isCityBase(base)) {
+      if (strokes.length > cityEditLimit || !strokes.toArray().every(isCityEdit)) out.push('Invalid city strokes');
+    } else {
+      const terrain = isTerrain(base);
+      if (strokes.length > editLimit || !strokes.toArray().every(s => isEdit(s) || (!terrain && isLegacyStroke(s))))
+        out.push('Invalid terrain strokes');
+    }
+  }
   if (doc.share.has('map')) {
     for (const [key, value] of doc.getMap('map')) {
       const valid = key === 'base' ? isMapBase(value) || isLegacyTerrain(value)
+        : key === 'city' ? isCityParams(value)
+        : key === 'site' ? isSite(value)
+        : key === 'notables' ? value === true
         : key === 'settings' ? isMapSettings(value)
         : key === 'climate' ? isClimate(value) || isLegacyMapValue(key, value)
+        : key === 'plane' ? isPlane(value)
         : key === 'checkpoint' ? isLegacyMapValue(key, value)
         : isMapFeature(key, value);
       if (meta.typeId !== MAP_TYPE || !valid) out.push('Invalid public map feature');

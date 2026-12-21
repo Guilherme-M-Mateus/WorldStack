@@ -19,6 +19,14 @@ describe('isBattleMap', () => {
     expect(isBattleMap({ ...valid(), grid: null, tokens: [] })).toBe(true);
   });
 
+  it('accepts a token image hash and rejects a bad one', () => {
+    const m = valid();
+    m.tokens[0] = { ...m.tokens[0]!, image: 'b'.repeat(64) };
+    expect(isBattleMap(m)).toBe(true);
+    m.tokens[0] = { ...m.tokens[0]!, image: '../x.png' };
+    expect(isBattleMap(m)).toBe(false);
+  });
+
   it('rejects malformed maps', () => {
     const bad: unknown[] = [
       { ...valid(), image: '../secret.png' },

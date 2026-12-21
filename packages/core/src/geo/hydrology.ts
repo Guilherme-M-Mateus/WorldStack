@@ -85,7 +85,8 @@ export function erode(g: Grid, h: Float32Array, passes = 3) {
   }
 }
 
-export function hydrology(g: Grid, h: Float32Array, water: Uint8Array, temp: Float32Array, prec: Float32Array, km: number) {
+/** abundance scales how many rivers form (0 none, 1 normal); block marks cells no river may cross. */
+export function hydrology(g: Grid, h: Float32Array, water: Uint8Array, temp: Float32Array, prec: Float32Array, km: number, abundance = 1, block?: Uint8Array) {
   const n = g.n, { w, order } = fill(g, h, water), wat = Uint8Array.from(water);
   const down = new Int32Array(n).fill(-1), to = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
@@ -165,7 +166,9 @@ export function hydrology(g: Grid, h: Float32Array, water: Uint8Array, temp: Flo
 
   // Rivers are cells with q ≥ qMin
   const landQ = Float64Array.from(q.filter((_, i) => water[i] !== 1)).sort();
-  const qMin = Math.max(RIVER_FLOOR, (RIVER_MULT * runoffSum) / Math.max(1, landCells), landQ[Math.floor(landQ.length * (1 - RIVER_SHARE))] ?? 0);
+  const share = Math.min(0.5, RIVER_SHARE * abundance);
+  const qMin = abundance <= 0 ? Infinity
+    : Math.max(RIVER_FLOOR / abundance, (RIVER_MULT * runoffSum) / abundance / Math.max(1, landCells), landQ[Math.floor(landQ.length * (1 - share))] ?? 0);
   for (let i = 0; i < n; i++) {
     // W12: rare small lakes on glaciated shields (sea-level temperature below ~6.5 °C ≈ latitude > 50°)
     if (wat[i] !== 0 || lake[i]! >= 0 || endo[i]! >= 0 || g.border[i] || q[i]! >= qMin || h[i]! >= 600) continue;
@@ -183,7 +186,7 @@ export function hydrology(g: Grid, h: Float32Array, water: Uint8Array, temp: Flo
     lakes.push({ cells: [i], level: h[i]!, outlet: to[i]!, salty: false, dry: false });
   }
 
-  const isR = (c: number) => wat[c] === 0 && lake[c]! < 0 && endo[c]! < 0 && q[c]! >= qMin;
+  const isR = (c: number) => wat[c] === 0 && lake[c]! < 0 && endo[c]! < 0 && q[c]! >= qMin && !block?.[c];
   const rid = new Int32Array(n).fill(-1), ord = new Uint8Array(n), last: number[] = [];
   const raw: { cells: number[]; order: number; mouth: number; joined: boolean }[] = [];
   for (let k = order.length - 1; k >= 0; k--) {

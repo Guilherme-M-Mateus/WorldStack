@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { buildGrid, findCell } from '../src/geo/grid.js';
 import { borders, outline, render } from '../src/geo/render.js';
-import { H, W, type World } from '../src/geo/types.js';
+import { H, W, biomes, defaultPlane, type World } from '../src/geo/types.js';
 
 function island(count: number): World {
   const grid = buildGrid(7, count), { n, x, y, start, adj } = grid;
@@ -49,7 +49,7 @@ function island(count: number): World {
     i = next;
   }
   return {
-    grid, h, water, biome, coast, lake, river, to, q, kmPerUnit: 1,
+    grid, h, water, biome, coast, lake, river, to, q, kmPerUnit: 1, table: biomes, plane: defaultPlane,
     lakes: [{ cells: basin, level: 2800, outlet: -1, salty: true, dry: false }],
     rivers: [{ cells, mouth: cells.at(-1)!, order: 1 }],
     icons: [900, 920, 913].map((x, i) => ({ id: 'k-pine', x, y: 450+i*8, size: 14 })),

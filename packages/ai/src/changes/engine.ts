@@ -2,6 +2,7 @@ import * as Y from 'yjs';
 import * as C from '@worldstack/core';
 import type { WorldStore } from '@worldstack/storage';
 import { imageEntry } from './image.js';
+import { biomeTable, generateHeights, packHeights } from '@worldstack/core/geo';
 import { lineDiff } from '../diff.js';
 import type { Op, OpPreview } from './ops.js';
 
@@ -12,7 +13,7 @@ function clone(doc: Y.Doc) {
 }
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 type Store = Pick<WorldStore, 'index' | 'createTableEntity' | 'named' | 'entity' | 'trashEntity' | 'restoreEntity' | 'listTrash'>
-  & Partial<Pick<WorldStore, 'readAsset'>>;
+  & Partial<Pick<WorldStore, 'readAsset' | 'putAsset'>>;
 
 function resolve(id: string, refs: Map<string, string>) {
   if (!id.startsWith('ref:')) return id;
@@ -122,6 +123,126 @@ async function changePins(store: Store, op: Extract<Op, { kind: 'pins' }>, refs:
   return { title, stale: false, problems, diff, map: { mapId, hash: C.isMapBase(base) && base.kind === 'image' ? base.hash : null, pins } };
 }
 
+const describeFeature = (index: Y.Doc, f: C.MapShape | C.MapClaim) => {
+  const name = 'entityId' in f && f.entityId ? C.getEntry(index, f.entityId)?.name ?? f.entityId : '';
+  if (f.type === 'Claim') return `claim of ${name} (${f.cells.length} cells)`;
+  if (f.type === 'Label') return `label "${f.text}" at ${f.coordinates.join(', ')}`;
+  if (f.type === 'Fog') return `fog (${f.coordinates.length} points)`;
+  return `${f.type === 'Polygon' ? (f.territory ? 'territory' : 'region') : 'path'}${name ? ' ' + name : ''} (${f.coordinates.length} points)`;
+};
+
+/** Shapes, claims, scale, climate and terrain of one map. Secret features live in the map's GM document. */
+async function changeMap(store: Store, op: Extract<Op, { kind: 'map' }>, refs: Map<string, string>): Promise<OpPreview> {
+  const index = await lookupIndex(store);
+  const mapId = resolve(op.mapId, refs);
+  const entry = C.getEntry(index, mapId);
+  if (entry?.typeId !== C.MAP_TYPE) throw new Error('Unknown map');
+  const title = `Change map ${entry.name}`;
+  const doc = await store.entity(mapId);
+  const gm = await store.named('entity/' + mapId + '/gm');
+  const data = doc.getMap('map'), secret = gm.getMap('map'), log = doc.getArray<C.Edit | C.CityEdit>('strokes');
+  const home = (key: string) => (secret.has(key) ? secret : data.has(key) ? data : undefined);
+  const base = data.get('base');
+  const terrain = C.isTerrain(base) || op.generate !== undefined;
+  const problems: string[] = [];
+  const diff: OpPreview['diff'] = [];
+  const set: [Y.Map<unknown>, string, C.MapShape | C.MapClaim][] = [];
+  for (const [i, { key, value, secret: hidden }] of (op.set ?? []).entries()) {
+    try {
+      if (!C.isMapFeature(key, value) || C.isMapPin(value)) throw new Error('invalid feature');
+      if (value.type === 'Claim' && !terrain) throw new Error('claims need a terrain map');
+      if (value.type === 'Fog' && hidden) throw new Error('fog is always public: it hides the map from players');
+      const id = 'entityId' in value && value.entityId ? resolve(value.entityId, refs) : undefined;
+      if (id && !C.getEntry(index, id)) throw new Error('unknown entity');
+      const target = home(key) ?? (hidden ? secret : data);
+      set.push([target, key, id ? { ...value, entityId: id } as typeof value : value]);
+      diff.push({ op: home(key) ? ' ' : '+', text: `${home(key) ? '~ ' : ''}${hidden ? 'secret ' : ''}${describeFeature(index, value)}` });
+    } catch (e) { problems.push(`set ${i + 1}: ${message(e)}`); }
+  }
+  for (const [i, key] of (op.remove ?? []).entries()) {
+    const value = home(key)?.get(key);
+    if (!value || !C.isMapFeature(key, value)) problems.push(`remove ${i + 1}: unknown feature ${key}`);
+    else diff.push({ op: '-', text: C.isMapPin(value) ? 'pin' : describeFeature(index, value) });
+  }
+  if (op.cityBase || op.city || op.site || op.cityEdits?.length) {
+    const creating = op.cityBase && !op.cityRegenerate;
+    const oldCity = data.get('city'), oldSite = data.get('site');
+    const city = op.city ?? oldCity, site = op.site ?? oldSite;
+    if (creating && (base !== undefined || log.length || op.generate))
+      problems.push('City creation needs a map with no base or strokes');
+    else if (!creating && !C.isCityBase(base))
+      problems.push('City changes need a generated city map');
+    else if (!C.isCityParams(city) || !C.isSite(site))
+      problems.push('A city needs valid parameters and site');
+    else {
+      const changed = (text: string) => diff.push({ op: ' ', text: '~ city ' + text });
+      function changes(label: string, before: Record<string, unknown>, after: Record<string, unknown>) {
+        for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+          const old = before[key], next = after[key];
+          if (JSON.stringify(old) === JSON.stringify(next)) continue;
+          const show = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v) ?? 'default';
+          changed(`${label}${key} ${old === undefined ? show(next) : `${show(old)} → ${show(next)}`}`);
+        }
+      }
+      if (creating) {
+        const { tier, wall } = C.planCity(city, site);
+        diff.push({ op: '+', text: `city ${entry.name} (${tier}, ${city.population.toLocaleString('en-US')} people, ${wall.kind === 'none' ? 'no wall' : `${wall.kind} wall, ${wall.gates} gates`})` });
+      } else {
+        if (op.cityBase && C.isCityBase(base)) changed(`seed ${base.seed} → ${op.cityBase.seed}`);
+        if (op.city && C.isCityParams(oldCity)) {
+          const { overrides: prior, economy: priorEconomy, ...basicBefore } = oldCity;
+          const { overrides: next, economy, ...basic } = city;
+          changes('', basicBefore, basic);
+          changes('economy.', priorEconomy, economy);
+          const { counts: priorCounts, ...priorPlan } = prior;
+          const { counts, ...plan } = next;
+          changes('override ', priorPlan, plan);
+          changes('override counts.', priorCounts ?? {}, counts ?? {});
+        }
+        if (op.site) changes('site.', C.isSite(oldSite) ? oldSite : {}, site);
+      }
+      if (log.length + (op.cityEdits?.length ?? 0) > C.cityEditLimit) problems.push('City edit limit reached');
+      for (const edit of op.cityEdits ?? []) changed(`edit ${edit.op}${'kind' in edit && edit.kind ? ' → ' + edit.kind : ''}`);
+    }
+  }
+  if (op.generate) {
+    if (base !== undefined && !C.isLegacyTerrain(base)) problems.push('generate: this map already has a base; only empty maps can be generated');
+    else diff.push({ op: '+', text: `terrain: ${op.generate.template}, seed ${op.generate.seed}, sea ${op.generate.sea}%, ${op.generate.cells} cells` });
+  }
+  if (op.edits?.length) {
+    if (!terrain) problems.push('edits: this map has no terrain');
+    else if (log.length + op.edits.length > C.editLimit) problems.push('edits: terrain edit limit reached');
+    else {
+      const stored = data.get('plane'), table = biomeTable(op.plane ?? (C.isPlane(stored) ? stored : C.defaultPlane));
+      for (const e of op.edits) diff.push({ op: ' ', text: `~ terrain ${e.tool}${e.tool === 'Biome' ? ' ' + (table[e.biome!]?.name ?? C.biomes[e.biome!]?.name ?? `custom biome ${e.biome}`) : ''}${e.value !== undefined ? ' ' + e.value : ''}${e.landmark ? ' ' + e.landmark.name : ''} on ${e.cells.length} cells` });
+    }
+  }
+  if (op.plane) diff.push({ op: ' ', text: `~ plane ${op.plane.name} (${op.plane.custom.length} custom biomes)` });
+  if (op.settings) diff.push({ op: ' ', text: `~ scale ${op.settings.pixels} px per ${op.settings.unit}, grid ${op.settings.grid}` });
+  if (op.climate) diff.push({ op: ' ', text: `~ climate temperature ${op.climate.temperature}, humidity ${op.climate.humidity}` });
+  if (problems.length) return { title, stale: true, problems, diff: [] };
+  // Heights are computed only when applying; drafts have no asset store.
+  const heights = op.generate && store.putAsset ? await store.putAsset(await packHeights(generateHeights(op.generate)), 'gz') : undefined;
+  doc.transact(() => {
+    for (const [target, key, value] of set) target.set(key, value);
+    for (const key of op.remove ?? []) home(key)?.delete(key);
+    if (op.settings) data.set('settings', op.settings);
+    if (op.climate) data.set('climate', op.climate);
+    if (op.plane) data.set('plane', op.plane);
+    if (heights) {
+      for (const key of ['checkpoint', 'climate']) if (!op.climate || key !== 'climate') data.delete(key);
+      if (log.length) log.delete(0, log.length);
+      data.set('base', { ...op.generate, kind: 'terrain', hash: heights });
+    }
+    if (op.edits?.length) log.push(op.edits);
+    if (op.cityBase) data.set('base', op.cityBase);
+    if (op.city) data.set('city', op.city);
+    if (op.site) data.set('site', op.site);
+    if (op.cityEdits?.length) log.push(op.cityEdits);
+  });
+  return { title, stale: false, problems, diff };
+}
+
 export async function execute(store: Store, op: Op, refs: Map<string, string>): Promise<string[]> {
   const { index: publicIndex } = store;
   if (op.kind === 'type') {
@@ -147,6 +268,7 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
     return problems;
   }
   if (op.kind === 'pins') return (await changePins(store, op, refs)).problems;
+  if (op.kind === 'map') return (await changeMap(store, op, refs)).problems;
   const id = resolve(op.entityId, refs);
   if (op.kind === 'restore') {
     if (!(await store.listTrash()).some(t => t.id === id)) throw new Error('the entity is not in the trash');
@@ -201,7 +323,7 @@ export async function execute(store: Store, op: Op, refs: Map<string, string>): 
         } else {
           const field = keys.get(label);
           if (!field) throw new Error('no such field');
-          const parsed = C.parseValue(ctx, field, raw);
+          const parsed = C.parseValue(field.kind === 'link' ? { ...ctx, lookup: ref => ctx.lookup(resolve(ref, refs)) } : ctx, field, raw);
           if (!parsed.ok) throw new Error(parsed.error);
           C.setField(index, doc, field.id, parsed.value);
         }
@@ -228,10 +350,10 @@ const fieldList = (type: C.NewTypeDef) => type.fields.map(f =>
   `field: ${f.label} (${f.kind})${f.options?.choices ? ' ' + f.options.choices.join(', ') : ''}`).join('\n');
 
 /** Replay in order against one copied index and lazy copies of touched documents. */
-export async function draft(world: WorldStore) {
+export async function draft(world: WorldStore, priorRefs?: Map<string, string>) {
   const index = clone(world.index);
   const docs = new Map<string, Y.Doc>();
-  const refs = new Map<string, string>();
+  const refs = new Map(priorRefs);
   const trash = new Map((await world.listTrash()).map(t => [t.id, t]));
   const side = new Map<string, Y.Doc>();
   async function named(key: string) {
@@ -277,6 +399,7 @@ export async function draft(world: WorldStore) {
     let title: string = op.kind;
     try {
       if (op.kind === 'pins') return await changePins(store, op, refs, rows);
+      if (op.kind === 'map') return await changeMap(store, op, refs);
       let before = '';
       let after = '';
       let file = '';

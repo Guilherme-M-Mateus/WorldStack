@@ -37,7 +37,8 @@ export type Plates = {
 export type Lake = { cells: number[]; level: number; outlet: number; salty: boolean; dry: boolean };
 export type River = { cells: number[]; order: number; mouth: number };
 
-export type Landmark = { cell: number; kind: LandmarkKind; name: string; text: string };
+/** icon: sprite id, set on hand-placed landmarks; generated ones draw by kind. */
+export type Landmark = { cell: number; kind: LandmarkKind | 'Landmark'; name: string; text: string; icon?: string };
 export const landmarkKinds = [
   'Volcano', 'Crater lake', 'Waterfall', 'Canyon', 'Geyser field', 'Hot spring', 'Sinkhole',
   'Giant tree', 'Natural arch', 'Fjord', 'Salt flat', 'Oasis', 'Atoll',
@@ -48,6 +49,39 @@ export type LandmarkKind = (typeof landmarkKinds)[number];
 export type Icon = { x: number; y: number; size: number; id: string };
 
 export type Climate = { temperature: number; humidity: number };
+
+/** Sprite ids in the UI's world-art sheets (kenney.svg, drawn.svg). */
+export const sprites = [
+  'd-hill', 'd-hills', 'd-treeDead', 'd-treeJungle', 'd-treeBirch', 'd-treeMangrove', 'd-reeds', 'd-grass', 'd-dunes',
+  'd-glacier', 'd-waterfall', 'd-geyser', 'd-arch', 'd-oasis', 'd-giantTree', 'd-sinkhole', 'd-saltFlat', 'd-canyon',
+  'd-craterLake', 'd-hotSpring', 'k-castle', 'k-tower', 'k-towerWatch', 'k-castleWide', 'k-tent', 'k-pineThin',
+  'k-pineSkinny', 'k-pineSkinny2', 'k-treeRound', 'k-houses', 'k-house', 'k-houseChimney', 'k-houseTall', 'k-houseViking',
+  'k-tipi', 'k-church', 'k-mill', 'k-pines', 'k-graveyard', 'k-ruinsBlocks', 'k-pine', 'k-pineTall', 'k-bush', 'k-mesa',
+  'k-rocks', 'k-peaks', 'k-volcano', 'k-pyramid', 'k-mine', 'k-rocksA', 'k-rocksB', 'k-cactus', 'k-poplars', 'k-palm',
+  'k-palmLarge', 'k-watchtower', 'k-lighthouse', 'k-cactusLarge', 'k-skull', 'k-stones', 'k-well', 'k-waves', 'k-castleBig',
+] as const;
+export const textures = ['grass', 'forest', 'sand', 'dunes', 'rock', 'snow', 'dry', 'mud'] as const;
+
+/** A new biome. It takes land cells whose built-in biome is in `replaces` (any, if empty) and whose
+ * annual mean °C, precipitation mm and elevation m fall inside the given ranges. Later entries win. */
+export type CustomBiome = BiomeDef & {
+  temp?: [number, number]; rain?: [number, number]; height?: [number, number]; replaces?: number[];
+};
+/** How a map's world looks and behaves beyond geography: a plane of existence, or the default Material one. */
+export type Plane = {
+  name: string;
+  /** What the sea and lakes are called and their colour ("Sea", or "Magma sea", "Void"…). */
+  sea: string; seaColor: string; lake: string; lakeColor: string; riverColor: string;
+  /** Percent of normal: seasonal swing, river count and landmark count. */
+  seasons: number; rivers: number; landmarks: number;
+  /** Renames or recolours of built-in biomes, by biome id. */
+  looks: { biome: number; name?: string; color?: string }[];
+  custom: CustomBiome[];
+};
+export const defaultPlane: Plane = {
+  name: 'Material plane', sea: 'Sea', seaColor: '#a9c2c0', lake: 'Lake', lakeColor: '#b9d0cc', riverColor: '#5c8ea0',
+  seasons: 100, rivers: 100, landmarks: 100, looks: [], custom: [],
+};
 export const defaultClimate: Climate = { temperature: 0, humidity: 0 };
 
 export type World = {
@@ -88,9 +122,12 @@ export type World = {
   landmarks: Landmark[];
   icons: Icon[];
   kmPerUnit: number;
+  /** Biomes as this map shows them: built-ins with the plane's looks, then its custom biomes (ids from biomes.length). */
+  table: BiomeDef[];
+  plane: Plane;
 };
 
-export type Texture = 'grass' | 'forest' | 'sand' | 'dunes' | 'rock' | 'snow' | 'dry' | 'mud';
+export type Texture = (typeof textures)[number];
 /** icons: weighted pool of sprite ids (k-* Kenney, d-* drawn); density: icons per cell on average. */
 export type BiomeDef = { name: string; color: string; texture: Texture; density: number; icons: [string, number][] };
 
