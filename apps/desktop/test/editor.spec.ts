@@ -270,6 +270,23 @@ test('create, link, date, snapshot and reopen', async ({ page }) => {
     expect(await original!.evaluate((img) => img.isConnected)).toBe(true);
     expect(await page.screenshot({ clip })).toEqual(clean);
     await page.screenshot({ path: test.info().outputPath('pins.png') });
+    // "Moves from this date": the pin jumps only from the viewing date on.
+    const home = (await portrait.boundingBox())!;
+    await slider.press('ArrowRight');
+    await page.getByLabel('Moves from this date').check();
+    await page.mouse.move(home.x + 15, home.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(home.x + 135, home.y + 15, { steps: 12 });
+    await page.mouse.up();
+    await expect.poll(async () => (await portrait.boundingBox())!.x).toBeGreaterThan(home.x + 100);
+    await slider.press('ArrowLeft');
+    await expect.poll(async () => (await portrait.boundingBox())!.x).toBeLessThan(home.x + 5);
+    await slider.press('ArrowRight');
+    await expect.poll(async () => (await portrait.boundingBox())!.x).toBeGreaterThan(home.x + 100);
+    await page.getByLabel('Moves from this date').uncheck();
+    await page.getByLabel('Open South').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Remove pin' }).click();
+    await page.getByLabel('Return to campaign').click();
     await page.getByLabel('Open South').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Remove pin' }).click();
     await expect(page.getByLabel('Open South')).toHaveCount(0);
